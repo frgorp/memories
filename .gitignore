@@ -1,0 +1,27 @@
+*.iml
+.gradle
+.kotlin
+/local.properties
+/.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+!debug.keystore
+
+# Local secrets and Firebase platform configs (NEVER commit)
+.env
+.env.local
+.env.*.local
+!.env.example
+!local.properties.example
+google-services.json
+app/google-services.json
+app/src/*/google-services.json

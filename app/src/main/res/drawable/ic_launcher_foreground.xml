@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Archival open manuscript book -->
+    <path
+        android:fillColor="#F5ECD9"
+        android:pathData="M28,36 C36,33 46,34 54,40 L54,74 C46,68 36,67 28,70 Z" />
+    <path
+        android:fillColor="#EADBC0"
+        android:pathData="M80,36 C72,33 62,34 54,40 L54,74 C62,68 72,67 80,70 Z" />
+    <!-- Spine and subtle ink lines -->
+    <path
+        android:strokeColor="#9C7A49"
+        android:strokeWidth="2.2"
+        android:pathData="M54,40 L54,74" />
+    <path
+        android:strokeColor="#8A6E4B"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M34,47 L48,49 M34,54 L48,56 M34,61 L46,63" />
+    <path
+        android:strokeColor="#8A6E4B"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M60,49 L74,47 M60,56 L74,54 M62,63 L74,61" />
+    <!-- Warm acoustic wave crest above open book -->
+    <path
+        android:strokeColor="#D4A657"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round"
+        android:fillColor="@android:color/transparent"
+        android:pathData="M45,28 C49,24 59,24 63,28 M40,23 C47,17 61,17 68,23" />
+</vector>

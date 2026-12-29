@@ -1,0 +1,3 @@
+# Copy to `local.properties` (gitignored) and point to your local Android SDK installation.
+# Requires Android SDK Platform 35 and Build-Tools 35.0.0 (or 34.0.0).
+sdk.dir=/path/to/your/Android/sdk

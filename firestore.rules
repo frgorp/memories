@@ -1,0 +1,34 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Each signed-in user can only read and write their own Memories settings,
+    // conversations, and saved primary-source passages/scenes.
+    // Notes:
+    // - No user PII is stored on `/users/{userId}` (profile comes from Firebase Auth on-device).
+    // - BYOK Gemini API keys are local-only and never synced to Firestore.
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+
+      // Syncable non-secret preferences (`users/{userId}/meta/preferences`).
+      match /meta/{docId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+
+      // Conversations with locked VoiceProfiles and sanitized messages (no device-local audio URIs).
+      match /conversations/{conversationId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+
+      // Saved primary-source passages (books) and scenes/plotlines (movies).
+      match /references/{referenceId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+
+      // Legacy/alias collection for saved book passages.
+      match /passages/{passageId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+  }
+}

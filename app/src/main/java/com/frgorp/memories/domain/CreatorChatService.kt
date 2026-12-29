@@ -1,0 +1,47 @@
+package com.frgorp.memories.domain
+
+import com.frgorp.memories.model.ContextReference
+import com.frgorp.memories.model.Conversation
+import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.SourceCitation
+import com.frgorp.memories.model.WorkContext
+
+/**
+ * Structured response from an author or director grounded strictly in primary sources.
+ */
+data class CreatorReply(
+    val replyText: String,
+    val citations: List<SourceCitation> = emptyList(),
+    val reasoningNote: String? = null,
+    val modelUsed: String = "",
+)
+
+/** Compatibility alias for book-author replies. */
+typealias AuthorReply = CreatorReply
+
+/**
+ * Generates multi-turn conversational replies as either a book's author ([WorkType.BOOK])
+ * or a movie's director ([WorkType.MOVIE]), strictly extrapolating from primary sources
+ * (books, letters, journals, films, screenplays, recorded creator interviews/essays)
+ * and explicitly excluding forums, fan theories, and third-party interpretations.
+ */
+interface CreatorChatService {
+    suspend fun generateCreatorReply(
+        conversation: Conversation,
+        userMessage: String,
+        contextReference: ContextReference? = null,
+        apiKey: String,
+        chatModel: String = GeminiModels.DEFAULT_CHAT_MODEL,
+        strictPrimarySourceMode: Boolean = true,
+    ): Result<CreatorReply>
+
+    fun buildSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean = true,
+    ): String
+}
+
+/** Compatibility alias for book-oriented service references. */
+typealias AuthorChatService = CreatorChatService
