@@ -1,0 +1,597 @@
+package com.frgorp.memories.data.firebase
+
+import android.content.Context
+import com.frgorp.memories.domain.CloudSyncService
+import com.frgorp.memories.domain.ConversationRepository
+import com.frgorp.memories.domain.MemoriesException
+import com.frgorp.memories.domain.SettingsRepository
+import com.frgorp.memories.model.AppSettings
+import com.frgorp.memories.model.AuthUser
+import com.frgorp.memories.model.Conversation
+import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.FirestorePaths
+import com.frgorp.memories.model.SavedReference
+import com.frgorp.memories.model.SyncStatus
+import com.frgorp.memories.model.SyncableSettings
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.tasks.await
+import java.io.IOException
+import java.time.Instant
+
+/**
+ * Abstraction over Firebase Auth and Cloud Firestore operations so [FirebaseCloudSyncService]
+ * can execute real Android Firebase calls in production and deterministic fakes in JVM unit tests.
+ */
+internal interface CloudSyncBackend {
+    val isConfigured: Boolean
+
+    fun reconfigure(config: FirebaseConfig, onAuthStateChanged: (AuthUser?) -> Unit): Boolean
+
+    fun currentUser(): AuthUser?
+
+    suspend fun signInWithGoogleIdToken(idToken: String): AuthUser
+
+    suspend fun signInAnonymously(): AuthUser
+
+    suspend fun signOut()
+
+    suspend fun fetchPreferences(uid: String): Map<String, Any?>?
+
+    suspend fun upsertPreferences(uid: String, data: Map<String, Any?>)
+
+    suspend fun fetchConversations(uid: String): List<Map<String, Any?>>
+
+    suspend fun upsertConversationsBatch(uid: String, items: List<Pair<String, Map<String, Any?>>>)
+
+    suspend fun fetchReferences(uid: String): List<Map<String, Any?>>
+
+    suspend fun upsertReferencesBatch(uid: String, items: List<Pair<String, Map<String, Any?>>>)
+}
+
+/**
+ * Production Android Firebase SDK backend powered by [FirebaseRuntimeManager].
+ *
+ * Firestore paths match [FirestorePaths] and `firestore.rules` 1:1:
+ * - `users/{uid}/meta/preferences` (`SetOptions.merge()`, non-secret [SyncableSettings] only)
+ * - `users/{uid}/conversations/{conversationId}` (sanitized, chunked `WriteBatch <= 450`)
+ * - `users/{uid}/references/{referenceId}` (chunked `WriteBatch <= 450`)
+ *
+ * Zero PII is written to `users/{uid}` root documents.
+ */
+internal class AndroidFirebaseBackend(
+    private val runtimeManager: FirebaseRuntimeManager,
+) : CloudSyncBackend {
+
+    private val listenerLock = Any()
+    private var attachedAuth: FirebaseAuth? = null
+    private var authStateListener: FirebaseAuth.AuthStateListener? = null
+
+    override val isConfigured: Boolean
+        get() = runtimeManager.isConfigured
+
+    override fun reconfigure(
+        config: FirebaseConfig,
+        onAuthStateChanged: (AuthUser?) -> Unit,
+    ): Boolean {
+        synchronized(listenerLock) {
+            detachAuthListenerLocked()
+            val active = runtimeManager.reconfigure(config)
+            if (!active) {
+                return false
+            }
+            val auth = runtimeManager.getAuth() ?: return false
+            val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                onAuthStateChanged(firebaseAuth.currentUser?.toAuthUser())
+            }
+            auth.addAuthStateListener(listener)
+            attachedAuth = auth
+            authStateListener = listener
+            return true
+        }
+    }
+
+    override fun currentUser(): AuthUser? =
+        runtimeManager.getAuth()?.currentUser?.toAuthUser()
+
+    override suspend fun signInWithGoogleIdToken(idToken: String): AuthUser {
+        val auth = requireAuth()
+        val credential = GoogleAuthProvider.getCredential(idToken, null)
+        val result = auth.signInWithCredential(credential).await()
+        return (result.user ?: auth.currentUser)?.toAuthUser()
+            ?: throw MemoriesException.SyncError("Firebase Google Sign-In completed without a user.")
+    }
+
+    override suspend fun signInAnonymously(): AuthUser {
+        val auth = requireAuth()
+        val result = auth.signInAnonymously().await()
+        return (result.user ?: auth.currentUser)?.toAuthUser()
+            ?: throw MemoriesException.SyncError("Firebase anonymous sign-in completed without a user.")
+    }
+
+    override suspend fun signOut() {
+        runtimeManager.getAuth()?.signOut()
+    }
+
+    override suspend fun fetchPreferences(uid: String): Map<String, Any?>? {
+        val db = requireFirestore()
+        val snapshot = db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.META_SUBCOLLECTION)
+            .document(FirestorePaths.PREFERENCES_DOC)
+            .get()
+            .await()
+        return if (snapshot.exists()) snapshot.data else null
+    }
+
+    override suspend fun upsertPreferences(uid: String, data: Map<String, Any?>) {
+        require(!FirestoreCodec.containsForbiddenCloudKey(data)) {
+            "Refusing to write forbidden secret or local-only keys to Firestore preferences."
+        }
+        val db = requireFirestore()
+        db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.META_SUBCOLLECTION)
+            .document(FirestorePaths.PREFERENCES_DOC)
+            .set(data, SetOptions.merge())
+            .await()
+    }
+
+    override suspend fun fetchConversations(uid: String): List<Map<String, Any?>> {
+        val db = requireFirestore()
+        val snapshot = db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.CONVERSATIONS_SUBCOLLECTION)
+            .get()
+            .await()
+        return snapshot.documents.mapNotNull { it.data }
+    }
+
+    override suspend fun upsertConversationsBatch(
+        uid: String,
+        items: List<Pair<String, Map<String, Any?>>>,
+    ) {
+        if (items.isEmpty()) return
+        val db = requireFirestore()
+        val collectionRef = db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.CONVERSATIONS_SUBCOLLECTION)
+
+        for (chunk in SyncMergeEngine.chunkForWriteBatch(items)) {
+            val batch = db.batch()
+            for ((docId, data) in chunk) {
+                require(!FirestoreCodec.containsForbiddenCloudKey(data)) {
+                    "Refusing to write forbidden secret or local-only keys to Firestore conversation $docId."
+                }
+                batch.set(collectionRef.document(docId), data, SetOptions.merge())
+            }
+            batch.commit().await()
+        }
+    }
+
+    override suspend fun fetchReferences(uid: String): List<Map<String, Any?>> {
+        val db = requireFirestore()
+        val snapshot = db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.REFERENCES_SUBCOLLECTION)
+            .get()
+            .await()
+        return snapshot.documents.mapNotNull { it.data }
+    }
+
+    override suspend fun upsertReferencesBatch(
+        uid: String,
+        items: List<Pair<String, Map<String, Any?>>>,
+    ) {
+        if (items.isEmpty()) return
+        val db = requireFirestore()
+        val collectionRef = db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.REFERENCES_SUBCOLLECTION)
+
+        for (chunk in SyncMergeEngine.chunkForWriteBatch(items)) {
+            val batch = db.batch()
+            for ((docId, data) in chunk) {
+                require(!FirestoreCodec.containsForbiddenCloudKey(data)) {
+                    "Refusing to write forbidden secret or local-only keys to Firestore reference $docId."
+                }
+                batch.set(collectionRef.document(docId), data, SetOptions.merge())
+            }
+            batch.commit().await()
+        }
+    }
+
+    private fun requireAuth(): FirebaseAuth =
+        runtimeManager.getAuth() ?: throw MemoriesException.FirebaseNotConfigured()
+
+    private fun requireFirestore(): FirebaseFirestore =
+        runtimeManager.getFirestore() ?: throw MemoriesException.FirebaseNotConfigured()
+
+    private fun detachAuthListenerLocked() {
+        val auth = attachedAuth
+        val listener = authStateListener
+        if (auth != null && listener != null) {
+            runCatching { auth.removeAuthStateListener(listener) }
+        }
+        attachedAuth = null
+        authStateListener = null
+    }
+
+    private fun FirebaseUser.toAuthUser(): AuthUser = AuthUser(
+        uid = uid,
+        email = email,
+        displayName = displayName,
+        photoUrl = photoUrl?.toString(),
+        isAnonymous = isAnonymous,
+    )
+}
+
+/**
+ * Production implementation of [CloudSyncService] mirroring Penpal's local-first, zero-PII,
+ * zero-secret-sync, per-setting LWW Firebase architecture.
+ */
+class FirebaseCloudSyncService internal constructor(
+    private val backend: CloudSyncBackend,
+    private val settingsRepository: SettingsRepository,
+    private val conversationRepository: ConversationRepository,
+    initialConfig: FirebaseConfig = settingsRepository.effectiveFirebaseConfig.value,
+    private val clock: () -> Instant = { Instant.now() },
+) : CloudSyncService {
+
+    constructor(
+        context: Context,
+        settingsRepository: SettingsRepository,
+        conversationRepository: ConversationRepository,
+        initialConfig: FirebaseConfig = settingsRepository.effectiveFirebaseConfig.value,
+        clock: () -> Instant = { Instant.now() },
+    ) : this(
+        backend = AndroidFirebaseBackend(FirebaseRuntimeManager(context)),
+        settingsRepository = settingsRepository,
+        conversationRepository = conversationRepository,
+        initialConfig = initialConfig,
+        clock = clock,
+    )
+
+    constructor(
+        runtimeManager: FirebaseRuntimeManager,
+        settingsRepository: SettingsRepository,
+        conversationRepository: ConversationRepository,
+        initialConfig: FirebaseConfig = settingsRepository.effectiveFirebaseConfig.value,
+        clock: () -> Instant = { Instant.now() },
+    ) : this(
+        backend = AndroidFirebaseBackend(runtimeManager),
+        settingsRepository = settingsRepository,
+        conversationRepository = conversationRepository,
+        initialConfig = initialConfig,
+        clock = clock,
+    )
+
+    private val syncMutex = Mutex()
+
+    private val _authUser = MutableStateFlow<AuthUser?>(null)
+    override val authUser: StateFlow<AuthUser?> = _authUser.asStateFlow()
+
+    private val _syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.Disabled)
+    override val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
+
+    override val isConfigured: Boolean
+        get() = backend.isConfigured
+
+    init {
+        reconfigure(initialConfig)
+    }
+
+    override fun reconfigure(config: FirebaseConfig) {
+        val active = backend.reconfigure(config) { updatedUser ->
+            handleAuthStateChanged(updatedUser)
+        }
+        if (!active) {
+            _authUser.value = null
+            _syncStatus.value = SyncStatus.Disabled
+            return
+        }
+        val current = backend.currentUser()
+        _authUser.value = current
+        _syncStatus.value = if (current == null) {
+            SyncStatus.SignedOut
+        } else {
+            SyncStatus.OfflineLocal("Signed in — ready to sync")
+        }
+    }
+
+    override suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> {
+        if (!isConfigured) {
+            _syncStatus.value = SyncStatus.Disabled
+            return Result.failure(MemoriesException.FirebaseNotConfigured())
+        }
+        val trimmed = idToken.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(
+                MemoriesException.SyncError(
+                    message = "Google Sign-In ID token was empty.",
+                    isRetryable = false,
+                ),
+            )
+        }
+        return try {
+            val user = backend.signInWithGoogleIdToken(trimmed)
+            _authUser.value = user
+            _syncStatus.value = SyncStatus.OfflineLocal("Signed in — ready to sync")
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val mapped = mapSyncFailure("Google Sign-In failed", e)
+            _syncStatus.value = SyncStatus.Error(mapped.message, mapped.isRetryable)
+            Result.failure(mapped)
+        }
+    }
+
+    override suspend fun signInAnonymously(): Result<AuthUser> {
+        if (!isConfigured) {
+            _syncStatus.value = SyncStatus.Disabled
+            return Result.failure(MemoriesException.FirebaseNotConfigured())
+        }
+        return try {
+            val user = backend.signInAnonymously()
+            _authUser.value = user
+            _syncStatus.value = SyncStatus.OfflineLocal("Signed in anonymously — ready to sync")
+            Result.success(user)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val mapped = mapSyncFailure("Anonymous Firebase sign-in failed", e)
+            _syncStatus.value = SyncStatus.Error(mapped.message, mapped.isRetryable)
+            Result.failure(mapped)
+        }
+    }
+
+    override suspend fun signOut() {
+        if (isConfigured) {
+            runCatching { backend.signOut() }
+        }
+        _authUser.value = null
+        _syncStatus.value = if (isConfigured) SyncStatus.SignedOut else SyncStatus.Disabled
+    }
+
+    override suspend fun syncSettings(localSettings: AppSettings): Result<SyncableSettings> =
+        syncMutex.withLock {
+            if (!isConfigured) {
+                _syncStatus.value = SyncStatus.Disabled
+                return@withLock Result.success(localSettings.toSyncableSettings())
+            }
+            if (!localSettings.firebaseSyncEnabled) {
+                _syncStatus.value = SyncStatus.OfflineLocal("Cloud sync is paused in Settings")
+                return@withLock Result.success(localSettings.toSyncableSettings())
+            }
+            val user = resolveSignedInUser() ?: run {
+                _syncStatus.value = SyncStatus.SignedOut
+                return@withLock Result.success(localSettings.toSyncableSettings())
+            }
+
+            _syncStatus.value = SyncStatus.Syncing("Syncing settings…")
+            try {
+                val merged = syncSettingsInternal(user.uid, localSettings)
+                _syncStatus.value = SyncStatus.Synced(user, clock().toEpochMilli())
+                Result.success(merged)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleSyncException("Failed to sync settings", e)
+            }
+        }
+
+    override suspend fun syncConversations(
+        localConversations: List<Conversation>,
+    ): Result<List<Conversation>> = syncMutex.withLock {
+        if (!isConfigured) {
+            _syncStatus.value = SyncStatus.Disabled
+            return@withLock Result.success(localConversations)
+        }
+        if (!settingsRepository.settings.value.firebaseSyncEnabled) {
+            _syncStatus.value = SyncStatus.OfflineLocal("Cloud sync is paused in Settings")
+            return@withLock Result.success(localConversations)
+        }
+        val user = resolveSignedInUser() ?: run {
+            _syncStatus.value = SyncStatus.SignedOut
+            return@withLock Result.success(localConversations)
+        }
+
+        _syncStatus.value = SyncStatus.Syncing("Syncing conversations…")
+        try {
+            val merged = syncConversationsInternal(user.uid, localConversations)
+            _syncStatus.value = SyncStatus.Synced(user, clock().toEpochMilli())
+            Result.success(merged)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleSyncException("Failed to sync conversations", e)
+        }
+    }
+
+    override suspend fun syncSavedReferences(
+        localReferences: List<SavedReference>,
+    ): Result<List<SavedReference>> = syncMutex.withLock {
+        if (!isConfigured) {
+            _syncStatus.value = SyncStatus.Disabled
+            return@withLock Result.success(localReferences)
+        }
+        if (!settingsRepository.settings.value.firebaseSyncEnabled) {
+            _syncStatus.value = SyncStatus.OfflineLocal("Cloud sync is paused in Settings")
+            return@withLock Result.success(localReferences)
+        }
+        val user = resolveSignedInUser() ?: run {
+            _syncStatus.value = SyncStatus.SignedOut
+            return@withLock Result.success(localReferences)
+        }
+
+        _syncStatus.value = SyncStatus.Syncing("Syncing saved references…")
+        try {
+            val merged = syncSavedReferencesInternal(user.uid, localReferences)
+            _syncStatus.value = SyncStatus.Synced(user, clock().toEpochMilli())
+            Result.success(merged)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleSyncException("Failed to sync saved references", e)
+        }
+    }
+
+    override suspend fun syncAll(): Result<Unit> = syncMutex.withLock {
+        if (!isConfigured) {
+            _syncStatus.value = SyncStatus.Disabled
+            return@withLock Result.success(Unit)
+        }
+        val localSettings = settingsRepository.settings.value
+        if (!localSettings.firebaseSyncEnabled) {
+            _syncStatus.value = SyncStatus.OfflineLocal("Cloud sync is paused in Settings")
+            return@withLock Result.success(Unit)
+        }
+        val user = resolveSignedInUser() ?: run {
+            _syncStatus.value = SyncStatus.SignedOut
+            return@withLock Result.success(Unit)
+        }
+
+        _syncStatus.value = SyncStatus.Syncing("Syncing Memories with Firebase…")
+        try {
+            syncSettingsInternal(user.uid, localSettings)
+            syncConversationsInternal(user.uid, conversationRepository.conversations.value)
+            syncSavedReferencesInternal(user.uid, conversationRepository.savedReferences.value)
+            _syncStatus.value = SyncStatus.Synced(user, clock().toEpochMilli())
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleSyncException("Firebase sync failed", e)
+        }
+    }
+
+    private suspend fun syncSettingsInternal(
+        uid: String,
+        localSettings: AppSettings,
+    ): SyncableSettings {
+        val remoteRaw = backend.fetchPreferences(uid)
+        val remoteSyncable = remoteRaw?.let(FirestoreCodec::fromFirestoreSettingsMap)
+        val mergeResult = SyncMergeEngine.mergeSettings(
+            local = localSettings,
+            remote = remoteSyncable,
+            nowIso = clock().toString(),
+        )
+        if (mergeResult.localChanged) {
+            settingsRepository.mergeCloudSettings(mergeResult.mergedSyncable)
+        }
+        if (mergeResult.shouldPushToRemote) {
+            val payload = FirestoreCodec.toFirestoreMap(mergeResult.mergedSyncable)
+            backend.upsertPreferences(uid, payload)
+        }
+        return mergeResult.mergedSyncable
+    }
+
+    private suspend fun syncConversationsInternal(
+        uid: String,
+        localConversations: List<Conversation>,
+    ): List<Conversation> {
+        val remoteDocs = backend.fetchConversations(uid)
+        val remoteConversations = remoteDocs.mapNotNull(FirestoreCodec::fromFirestoreConversationMap)
+        val mergeResult = SyncMergeEngine.mergeConversations(
+            local = localConversations,
+            remote = remoteConversations,
+        )
+        if (mergeResult.localChanged) {
+            conversationRepository.upsertFromCloud(mergeResult.mergedLocal)
+        }
+        if (mergeResult.conversationsToPush.isNotEmpty()) {
+            val batchItems = mergeResult.conversationsToPush.map { conv ->
+                conv.id to FirestoreCodec.toFirestoreMap(conv)
+            }
+            backend.upsertConversationsBatch(uid, batchItems)
+        }
+        return mergeResult.mergedLocal
+    }
+
+    private suspend fun syncSavedReferencesInternal(
+        uid: String,
+        localReferences: List<SavedReference>,
+    ): List<SavedReference> {
+        val remoteDocs = backend.fetchReferences(uid)
+        val remoteReferences = remoteDocs.mapNotNull(FirestoreCodec::fromFirestoreReferenceMap)
+        val mergeResult = SyncMergeEngine.mergeSavedReferencesDetailed(
+            local = localReferences,
+            remote = remoteReferences,
+        )
+        if (mergeResult.localChanged) {
+            conversationRepository.upsertReferencesFromCloud(mergeResult.merged)
+        }
+        if (mergeResult.referencesToPush.isNotEmpty()) {
+            val batchItems = mergeResult.referencesToPush.map { ref ->
+                ref.id to FirestoreCodec.toFirestoreMap(ref)
+            }
+            backend.upsertReferencesBatch(uid, batchItems)
+        }
+        return mergeResult.merged
+    }
+
+    private fun resolveSignedInUser(): AuthUser? {
+        val current = _authUser.value ?: backend.currentUser()
+        if (current != null && _authUser.value != current) {
+            _authUser.value = current
+        }
+        return current
+    }
+
+    private fun handleAuthStateChanged(user: AuthUser?) {
+        _authUser.value = user
+        if (!isConfigured) {
+            _syncStatus.value = SyncStatus.Disabled
+        } else if (user == null) {
+            _syncStatus.value = SyncStatus.SignedOut
+        } else if (_syncStatus.value is SyncStatus.SignedOut || _syncStatus.value is SyncStatus.Disabled) {
+            _syncStatus.value = SyncStatus.OfflineLocal("Signed in — ready to sync")
+        }
+    }
+
+    private fun <T> handleSyncException(prefix: String, error: Exception): Result<T> {
+        val mapped = mapSyncFailure(prefix, error)
+        if (isOfflineError(error)) {
+            _syncStatus.value = SyncStatus.OfflineLocal("Offline — changes saved locally")
+        } else {
+            _syncStatus.value = SyncStatus.Error(mapped.message, mapped.isRetryable)
+        }
+        return Result.failure(mapped)
+    }
+
+    private fun isOfflineError(error: Throwable): Boolean {
+        if (error is IOException) return true
+        if (error is FirebaseFirestoreException &&
+            error.code == FirebaseFirestoreException.Code.UNAVAILABLE
+        ) {
+            return true
+        }
+        val msg = error.message.orEmpty().lowercase()
+        return msg.contains("offline") ||
+            msg.contains("unavailable") ||
+            msg.contains("unable to resolve host") ||
+            msg.contains("network")
+    }
+
+    private fun mapSyncFailure(prefix: String, error: Exception): MemoriesException {
+        if (error is MemoriesException) return error
+        val detail = error.message?.trim()?.takeIf { it.isNotEmpty() }
+        val message = if (detail != null) "$prefix: $detail" else prefix
+        return MemoriesException.SyncError(
+            message = message,
+            isRetryable = isOfflineError(error) || error !is SecurityException,
+            cause = error,
+        )
+    }
+}

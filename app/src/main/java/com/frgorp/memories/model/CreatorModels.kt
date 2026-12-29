@@ -35,7 +35,19 @@ enum class WorkType(
 }
 
 /**
- * Classification of verified primary sources that an author or director may draw from.
+ * Active speaker perspective within a conversation:
+ * - [CREATOR]: the book's author or film's director.
+ * - [TRANSLATOR]: for translated books, the edition's translator discussing original-language nuance,
+ *   lexical choices, and what primary textual evidence suggests the author was thinking.
+ */
+@Serializable
+enum class SpeakerPerspective(val displayName: String) {
+    CREATOR("Author / Director"),
+    TRANSLATOR("Translator"),
+}
+
+/**
+ * Classification of verified primary sources that an author, director, or translator may draw from.
  * Secondary commentary, forums, fan theories, and "ending explained" summaries are strictly excluded.
  */
 @Serializable
@@ -50,6 +62,8 @@ enum class PrimarySourceType(val displayLabel: String) {
     DIRECTOR_INTERVIEW("Director Interview / Commentary"),
     DIRECTOR_ESSAY_OR_BOOK("Director Essay / Book"),
     PRODUCTION_NOTE("Production Note / Storyboard"),
+    TRANSLATOR_NOTES("Translator Introduction / Notes"),
+    ORIGINAL_LANGUAGE_TEXT("Original-Language Text / Lexicon"),
     EXTRAPOLATION_FROM_CORPUS("Extrapolation from Primary Corpus"),
 }
 
@@ -80,7 +94,8 @@ data class ContextReference(
 typealias PassageReference = ContextReference
 
 /**
- * Metadata describing the specific book or film the user is reading or watching.
+ * Metadata describing the specific book (including optional ISBN and translation edition)
+ * or film the user is reading or watching.
  */
 @Serializable
 data class WorkContext(
@@ -93,7 +108,25 @@ data class WorkContext(
     val mediumSpecificNotes: String = "",
     val summary: String = "",
     val activeReference: ContextReference? = null,
-)
+    val isbn: String = "",
+    val editionLabel: String = "",
+    val originalLanguage: String = "",
+    val translatorName: String = "",
+    val translatorPrimarySources: List<String> = emptyList(),
+    val translatorNotes: String = "",
+) {
+    val isTranslation: Boolean
+        get() = workType == WorkType.BOOK && translatorName.isNotBlank()
+
+    val normalizedIsbn: String
+        get() = IsbnUtils.normalizeIsbn(isbn)
+
+    val formattedIsbn: String
+        get() = IsbnUtils.formatIsbnDisplay(isbn)
+
+    val disambiguationKey: String
+        get() = IsbnUtils.disambiguationKey(title = title, creatorName = creatorName, isbn = isbn)
+}
 
 /** Compatibility alias for book-oriented contexts. */
 typealias BookContext = WorkContext

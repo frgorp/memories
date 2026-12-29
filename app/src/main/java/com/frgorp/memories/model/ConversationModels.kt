@@ -26,15 +26,19 @@ data class ChatMessage(
     val reasoningNote: String? = null,
     val localAudioPath: String? = null,
     val voiceSignature: String? = null,
+    val speakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
+    val speakerDisplayName: String = "",
 )
 
 /**
- * Persistent conversation with a single [CreatorPersona] about a specific [WorkContext] (book or film).
+ * Persistent conversation with a single [CreatorPersona] (and optional edition translator
+ * for translated books) about a specific [WorkContext] (book or film).
  *
  * Voice Consistency Invariant:
- * [lockedVoiceProfile] is assigned once at conversation creation and persisted so every
- * Gemini TTS call in this conversation uses the exact same voice name, seed, language code,
- * sticky TTS model, and accent directive.
+ * [lockedVoiceProfile] (and [lockedTranslatorVoiceProfile] when the work is a translation)
+ * is assigned once at conversation creation and persisted so every Gemini TTS call in this
+ * conversation uses the exact same voice name, seed, language code, sticky TTS model, and
+ * accent directive for that speaker.
  */
 @Serializable
 data class Conversation(
@@ -48,7 +52,18 @@ data class Conversation(
     val updatedAtEpochMs: Long,
     val updatedAtIso: String,
     val isArchived: Boolean = false,
+    val lockedTranslatorVoiceProfile: VoiceProfile? = null,
+    val activeSpeakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
 ) {
+    val supportsTranslatorPerspective: Boolean
+        get() = work.isTranslation && lockedTranslatorVoiceProfile != null
+
+    fun voiceProfileFor(perspective: SpeakerPerspective = activeSpeakerPerspective): VoiceProfile =
+        if (perspective == SpeakerPerspective.TRANSLATOR && lockedTranslatorVoiceProfile != null) {
+            lockedTranslatorVoiceProfile
+        } else {
+            lockedVoiceProfile
+        }
     /**
      * Returns a copy safe to upload to Firestore, stripping all device-local audio cache paths
      * while preserving conversation text, citations, context references, and locked voice settings.

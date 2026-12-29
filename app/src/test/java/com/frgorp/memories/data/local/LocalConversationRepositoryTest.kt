@@ -1,0 +1,227 @@
+package com.frgorp.memories.data.local
+
+import com.frgorp.memories.model.AppSettings
+import com.frgorp.memories.model.ChatMessage
+import com.frgorp.memories.model.ContextReference
+import com.frgorp.memories.model.CuratedCatalog
+import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.SavedReference
+import com.frgorp.memories.model.WorkType
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.time.Instant
+
+class LocalConversationRepositoryTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun persistsConversationsMessagesVoiceDesignAndReferencesAcrossReInstantiation() = runTest {
+        val dir = tempFolder.newFolder("memories_store")
+        var now = Instant.parse("2026-12-29T10:00:00Z")
+
+        val repo1 = LocalConversationRepository(storageDir = dir, clock = { now })
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val rashomon = kurosawa.defaultWorks.first()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = kurosawa,
+            conversationId = "conv-kurosawa-1",
+            settings = AppSettings(),
+        )
+
+        val created = repo1.createConversation(
+            creator = kurosawa,
+            work = rashomon,
+            lockedVoiceProfile = lockedVoice,
+            conversationId = "conv-kurosawa-1",
+        )
+        assertEquals("conv-kurosawa-1", created.id)
+        assertEquals("conv-kurosawa-1", repo1.observeConversation("conv-kurosawa-1").first()?.id)
+
+        // Append user + creator messages
+        now = Instant.parse("2026-12-29T10:01:00Z")
+        repo1.appendMessage(
+            conversationId = "conv-kurosawa-1",
+            message = ChatMessage(
+                id = "m1",
+                role = MessageRole.USER,
+                text = "Why do the testimonies contradict one another?",
+                createdAtEpochMs = now.toEpochMilli(),
+            ),
+        )
+
+        now = Instant.parse("2026-12-29T10:02:00Z")
+        repo1.appendMessage(
+            conversationId = "conv-kurosawa-1",
+            message = ChatMessage(
+                id = "m2",
+                role = MessageRole.CREATOR,
+                text = "Human beings cannot be honest with themselves about themselves.",
+                createdAtEpochMs = now.toEpochMilli(),
+            ),
+        )
+
+        // Update local audio path & voice signature
+        val signature = lockedVoice.signature()
+        repo1.updateMessageAudioPath(
+            conversationId = "conv-kurosawa-1",
+            messageId = "m2",
+            localAudioPath = "/cache/conv-kurosawa-1/m2.wav",
+            voiceSignature = signature,
+        )
+
+        // Pin active movie scene reference
+        val sceneRef = ContextReference(
+            workType = WorkType.MOVIE,
+            workTitle = "Rashomon",
+            sectionOrScene = "Rain gate shelter",
+            pageOrTimestamp = "00:05:12",
+            excerptOrPlotline = "Woodcutter and priest debate human truth.",
+        )
+        now = Instant.parse("2026-12-29T10:03:00Z")
+        repo1.updateActiveReference("conv-kurosawa-1", sceneRef)
+
+        // Set and then clear optional Gemini 3.8 prompted voice design without mutating base lock
+        now = Instant.parse("2026-12-29T10:04:00Z")
+        repo1.updateLockedVoiceProfileDesign(
+            conversationId = "conv-kurosawa-1",
+            designedVoiceId = "voice_kurosawa_custom",
+            expiresAtIso = "2027-01-15T00:00:00Z",
+        )
+        assertEquals(
+            "voice_kurosawa_custom",
+            repo1.conversations.value.single().lockedVoiceProfile.designedVoiceId,
+        )
+
+        now = Instant.parse("2026-12-29T10:05:00Z")
+        repo1.updateLockedVoiceProfileDesign(
+            conversationId = "conv-kurosawa-1",
+            designedVoiceId = null,
+            expiresAtIso = null,
+        )
+
+        // Save a reference
+        val savedRef = SavedReference(
+            id = "ref-rashomon-1",
+            creatorId = kurosawa.id,
+            creatorName = kurosawa.name,
+            workType = WorkType.MOVIE,
+            reference = sceneRef,
+            savedAtEpochMs = now.toEpochMilli(),
+            updatedAtIso = now.toString(),
+        )
+        repo1.saveReference(savedRef)
+
+        // Re-instantiate repository from the same directory to verify atomic disk persistence
+        val repo2 = LocalConversationRepository(storageDir = dir, clock = { now })
+        assertEquals(1, repo2.conversations.value.size)
+        val reloaded = repo2.conversations.value.single()
+        assertEquals(2, reloaded.messages.size)
+        assertEquals("/cache/conv-kurosawa-1/m2.wav", reloaded.messages[1].localAudioPath)
+        assertEquals(signature, reloaded.messages[1].voiceSignature)
+        assertEquals(sceneRef, reloaded.work.activeReference)
+
+        // Locked voice design was cleared while base immutable voice fields stayed intact
+        assertNull(reloaded.lockedVoiceProfile.designedVoiceId)
+        assertNull(reloaded.lockedVoiceProfile.designedVoiceExpiresAtIso)
+        assertEquals(lockedVoice.prebuiltVoiceName, reloaded.lockedVoiceProfile.prebuiltVoiceName)
+        assertEquals(lockedVoice.voiceSeed, reloaded.lockedVoiceProfile.voiceSeed)
+        assertEquals(lockedVoice.accentDirective, reloaded.lockedVoiceProfile.accentDirective)
+        assertEquals(lockedVoice.ttsModel, reloaded.lockedVoiceProfile.ttsModel)
+
+        assertEquals(1, repo2.savedReferences.value.size)
+        assertEquals("ref-rashomon-1", repo2.savedReferences.value.single().id)
+
+        // Verify delete operations persist across restart
+        repo2.deleteSavedReference("ref-rashomon-1")
+        repo2.deleteConversation("conv-kurosawa-1")
+        val repo3 = LocalConversationRepository(storageDir = dir, clock = { now })
+        assertTrue(repo3.conversations.value.isEmpty())
+        assertTrue(repo3.savedReferences.value.isEmpty())
+    }
+
+    @Test
+    fun upsertFromCloudPreservesLocalAudioPathsAndMergesRemoteMessages() = runTest {
+        val dir = tempFolder.newFolder("memories_cloud_upsert")
+        val now = Instant.parse("2026-12-29T12:00:00Z")
+        val repo = LocalConversationRepository(storageDir = dir, clock = { now })
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-marcus", AppSettings())
+
+        val created = repo.createConversation(marcus, meditations, lockedVoice, conversationId = "conv-marcus")
+        val m1 = ChatMessage(
+            id = "m1",
+            role = MessageRole.CREATOR,
+            text = "You have power over your mind—not outside events.",
+            createdAtEpochMs = 10_000L,
+        )
+        repo.appendMessage("conv-marcus", m1)
+        repo.updateMessageAudioPath(
+            conversationId = "conv-marcus",
+            messageId = "m1",
+            localAudioPath = "/data/user/0/com.frgorp.memories/files/audio_cache/conv-marcus/m1.wav",
+            voiceSignature = lockedVoice.signature(),
+        )
+
+        // Cloud copy arrives with localAudioPath stripped and a new message m2 from another device
+        val remoteConversation = created.copy(
+            messages = listOf(
+                m1.copy(localAudioPath = null),
+                ChatMessage(
+                    id = "m2",
+                    role = MessageRole.USER,
+                    text = "How do you practice this under stress?",
+                    createdAtEpochMs = 20_000L,
+                ),
+            ),
+            updatedAtEpochMs = 20_000L,
+            updatedAtIso = "2026-12-29T12:05:00Z",
+        )
+
+        repo.upsertFromCloud(listOf(remoteConversation))
+
+        val merged = repo.observeConversation("conv-marcus").first()
+        assertNotNull(merged)
+        assertEquals(listOf("m1", "m2"), merged!!.messages.map { it.id })
+        assertEquals(
+            "/data/user/0/com.frgorp.memories/files/audio_cache/conv-marcus/m1.wav",
+            merged.messages[0].localAudioPath,
+        )
+        assertEquals(lockedVoice.signature(), merged.messages[0].voiceSignature)
+        assertNull(merged.messages[1].localAudioPath)
+
+        // Also verify upsertReferencesFromCloud persists
+        val remoteRef = SavedReference(
+            id = "ref-cloud-1",
+            creatorId = marcus.id,
+            creatorName = marcus.name,
+            workType = WorkType.BOOK,
+            reference = ContextReference(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                sectionOrScene = "Book VI, §50",
+            ),
+            savedAtEpochMs = 25_000L,
+            updatedAtIso = "2026-12-29T12:06:00Z",
+        )
+        repo.upsertReferencesFromCloud(listOf(remoteRef))
+
+        val reloaded = LocalConversationRepository(storageDir = dir, clock = { now })
+        assertEquals(2, reloaded.conversations.value.single().messages.size)
+        assertEquals(
+            "/data/user/0/com.frgorp.memories/files/audio_cache/conv-marcus/m1.wav",
+            reloaded.conversations.value.single().messages[0].localAudioPath,
+        )
+        assertEquals("ref-cloud-1", reloaded.savedReferences.value.single().id)
+    }
+}

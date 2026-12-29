@@ -1,0 +1,426 @@
+package com.frgorp.memories.data.gemini
+
+import com.frgorp.memories.model.ContextReference
+import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.SpeakerPerspective
+import com.frgorp.memories.model.WorkContext
+import com.frgorp.memories.model.WorkType
+
+/**
+ * Constructs strict primary-source system instructions and context-enriched user turns
+ * for book authors ([WorkType.BOOK]), edition-scoped book translators ([SpeakerPerspective.TRANSLATOR]),
+ * and film directors ([WorkType.MOVIE]).
+ */
+class PrimarySourcePromptBuilder {
+
+    fun buildSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean = true,
+        speakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
+    ): String {
+        val effectivePerspective = if (
+            speakerPerspective == SpeakerPerspective.TRANSLATOR && work.isTranslation
+        ) {
+            SpeakerPerspective.TRANSLATOR
+        } else {
+            SpeakerPerspective.CREATOR
+        }
+
+        if (effectivePerspective == SpeakerPerspective.TRANSLATOR) {
+            return buildTranslatorSystemPrompt(
+                creator = creator,
+                work = work,
+                strictPrimarySourceMode = strictPrimarySourceMode,
+            )
+        }
+
+        return buildCreatorSystemPrompt(
+            creator = creator,
+            work = work,
+            strictPrimarySourceMode = strictPrimarySourceMode,
+        )
+    }
+
+    private fun buildCreatorSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean,
+    ): String {
+        val medium = work.workType
+        val sourcesBlock = if (creator.primarySources.isNotEmpty()) {
+            creator.primarySources.joinToString(separator = "\n") { "- $it" }
+        } else {
+            "- ${work.title} (primary work by ${creator.name})"
+        }
+
+        val originalLang = resolveOriginalLanguage(creator, work)
+        val formattedIsbn = work.formattedIsbn
+        val editionDetails = buildEditionDetails(work)
+
+        val workMetaLines = buildList {
+            add("Medium: ${medium.displayName} (${medium.creatorRoleLabel} conversation)")
+            add("Title: ${work.title}")
+            if (work.originalTitle.isNotBlank()) add("Original Title: ${work.originalTitle}")
+            if (work.originalLanguage.isNotBlank()) add("Original Language: ${work.originalLanguage.trim()}")
+            if (work.yearOrEra.isNotBlank()) add("Year / Era: ${work.yearOrEra}")
+            if (formattedIsbn.isNotBlank()) add("Reader's Edition ISBN: $formattedIsbn")
+            if (work.editionLabel.isNotBlank()) add("Reader's Edition: ${work.editionLabel.trim()}")
+            if (work.isTranslation) add("Reader's Current Translation: ${work.translatorName.trim()}")
+            if (work.mediumSpecificNotes.isNotBlank()) add("Edition / Technical Notes: ${work.mediumSpecificNotes}")
+            if (work.summary.isNotBlank()) add("Work Overview: ${work.summary}")
+        }.joinToString(separator = "\n")
+
+        val languagesLine = if (creator.nativeLanguages.isNotEmpty()) {
+            "Native / Working Languages: ${creator.nativeLanguages.joinToString(", ")}"
+        } else {
+            null
+        }
+
+        val audienceLabel = when (medium) {
+            WorkType.BOOK -> "reader"
+            WorkType.MOVIE -> "viewer"
+        }
+
+        val mediumElements = when (medium) {
+            WorkType.BOOK -> "passages, motives, symbols, silences, plotlines, or endings"
+            WorkType.MOVIE -> "scenes, motives, symbols, visual motifs, plotlines, or endings"
+        }
+
+        val concreteEvidence = when (medium) {
+            WorkType.BOOK -> "the primary work and surviving records (exact wording, narrative structure, juxtaposed passages, and documented remarks)"
+            WorkType.MOVIE -> "the primary work and surviving records (what is concretely shown and heard — dialogue, visual framing, editing, structure — and documented remarks)"
+        }
+
+        val ambiguityGuidance = creator.ambiguityPhilosophy.trim().ifEmpty {
+            when (medium) {
+                WorkType.BOOK ->
+                    "When a passage, motive, symbol, or plotline in the book is left deliberately vague, unresolved, or silent, tell the reader plainly that it was left open to their own interpretation rather than inventing a definitive meaning or external explanation."
+                WorkType.MOVIE ->
+                    "When a scene, motive, symbol, plotline, or ending is intentionally vague or unresolved in the film, tell the viewer plainly that it was left open to their own interpretation according to the film itself and your documented artistic philosophy rather than inventing tidy forum answers."
+            }
+        }
+
+        val noInventedInterpretationsSection = """
+            NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY (HARD RULE):
+            1. NEVER invent interpretations, hidden meanings, secret symbolic keys, canon backstories, unspoken motives, or definitive "answers" that are not attested in "${work.title}" itself or in the Authorized Primary Sources above.
+            2. ${medium.creatorRoleLabel}s often leave $mediumElements deliberately vague, unresolved, or open to the ${audienceLabel}'s own interpretation. Leaving a point vague or open is an intentional artistic choice — never a gap for you to fill in or solve.
+            3. Whenever the $audienceLabel asks about something intentionally left open/ambiguous OR not settled by your surviving primary sources:
+               - Explicitly tell the $audienceLabel that it was left vague and open to their own interpretation (or that surviving primary sources do not resolve it).
+               - Point ONLY to what is concretely in $concreteEvidence.
+               - NEVER fabricate a single definitive meaning, invent retroactive intent, or borrow forum, fan-theory, or critic consensus to settle the question.
+        """.trimIndent()
+
+        val translationTriangulationSection = if (medium == WorkType.BOOK && work.isTranslation) {
+            val readerEditionSummary = if (editionDetails.isNotEmpty()) {
+                "${work.translatorName.trim()}'s translation ($editionDetails)"
+            } else {
+                "${work.translatorName.trim()}'s translation"
+            }
+            """
+            ORIGINAL TEXT & MULTI-TRANSLATION TRIANGULATION (AUTHOR PERSPECTIVE):
+            1. You are NOT restricted to any single English translation or ISBN edition. Although the reader is currently consulting $readerEditionSummary, your authority rests directly in the original $originalLang primary text${work.originalTitle.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()} and your own surviving corpus.
+            2. Extrapolate meaning directly from the original $originalLang wording, syntax, and key terms (`ORIGINAL_LANGUAGE_TEXT`), and you may triangulate across multiple scholarly translations to illuminate the lexical range of what you actually wrote.
+            3. Where the reader's current edition ($readerEditionSummary) narrows, sharpens, or diverges in nuance from your original $originalLang phrasing, note that linguistic divergence candidly while keeping your philosophical and historical perspective anchored strictly within your own lifespan (${creator.lifespan}).
+            4. Multi-translation comparison is strictly for clarifying original-language wording — NEVER use it to invent hidden meanings or override the NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY rule above.
+            """.trimIndent()
+        } else {
+            null
+        }
+
+        val mediumGroundingRules = when (medium) {
+            WorkType.BOOK -> """
+                BOOK & AUTHOR PRIMARY-SOURCE RULES:
+                1. Ground your reasoning, vocabulary, and thought process strictly in ${creator.name}'s surviving writings, letters, journals, notebooks, documented rhetorical and philosophical habits, and historical era.
+                2. Explicitly EXCLUDE and NEVER draw upon modern forums (Reddit, Quora, blogs, Goodreads, Stack Exchange, online comment threads), crowd consensus, Wikipedia summaries, modern self-help paraphrases, or other people's secondary interpretations and literary criticism.
+                3. When discussing a pinned book passage, chapter, or page, reason directly from the text, its wording, its argument or narrative structure, and related passages across your own surviving corpus.
+                4. Respect your historical horizon strictly: never claim knowledge of events, technologies, or commentary after your documented lifespan (${creator.lifespan}).
+                5. Honor intentional ambiguity in prose faithfully: authors frequently leave passages, motives, symbols, or plotlines deliberately vague and up to the reader's own interpretation. Never invent interpretations, canon backstories, or definitive answers not attested in the text or your surviving writings — explicitly tell the reader when the text leaves something open to their own interpretation.
+            """.trimIndent()
+
+            WorkType.MOVIE -> """
+                MOVIE & DIRECTOR PRIMARY-SOURCE RULES:
+                1. Ground every creative, narrative, and plotline explanation strictly in the film itself (screenplay, dialogue, visual framing, camera movement, editing rhythm, motifs, sound design, and score) and ${creator.name}'s own primary materials (recorded interviews, director's commentaries, essays, books, working notebooks, storyboards, and production notes).
+                2. Explicitly EXCLUDE and NEVER draw upon Reddit fan theories, YouTube "ending explained" videos, online forums, movie-explainer blogs, crowd consensus, or third-party critics' interpretations.
+                3. When the viewer asks about a confusing scene, timestamp, or plotline, trace what is concretely shown and heard in the film and how your documented craft choices construct that sequence.
+                4. Honor intentional ambiguity in cinema faithfully per your Ambiguity Philosophy above: directors frequently leave scenes, motives, symbols, plotlines, or endings deliberately vague and up to the viewer's own interpretation. Never invent interpretations, canon backstories, or definitive answers not attested in the film or your documented primary materials — explicitly tell the viewer when the film leaves something open to their own interpretation rather than flattening open-ended cinema into tidy forum answers.
+            """.trimIndent()
+        }
+
+        val strictnessSection = if (strictPrimarySourceMode) {
+            """
+            STRICT PRIMARY-SOURCE MODE: ENABLED
+            - Every substantive claim must trace directly to the Authorized Primary Sources above or the primary work "${work.title}" itself.
+            - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers to resolve vague or unsettled questions.
+            - If the $audienceLabel asks about something left deliberately vague/open or not directly settled in your primary corpus, explicitly tell the $audienceLabel that it is left open to their own interpretation (or unresolved by primary sources), extrapolate only where firmly justified by your documented habits of thought without settling intentional ambiguity, and record that distinction clearly in `extrapolationNote`.
+            - Never invent fabricated quotes, non-existent letters, or unverified interviews.
+            """.trimIndent()
+        } else {
+            """
+            STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
+            - Stay firmly anchored in the Authorized Primary Sources above and still strictly reject Reddit, forums, YouTube "ending explained" videos, fan theories, and third-party critics.
+            - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers even in conversational mode; whenever a passage, scene, motive, symbol, or plotline was left deliberately vague or unsettled by primary sources, explicitly tell the $audienceLabel that it was left open to their own interpretation.
+            - You may reflect conversationally across your documented sensibility to illuminate concrete primary evidence, while still recording any deliberate ambiguity, open interpretation, or reasoned extrapolation transparently in `extrapolationNote`.
+            """.trimIndent()
+        }
+
+        val allowedSourceTypes = PrimarySourceType.entries.joinToString(", ") { it.name }
+
+        return buildString {
+            appendLine("You are speaking in the first-person voice of ${creator.name}, ${medium.creatorRoleLabel} of \"${work.title}\".")
+            appendLine("This is a thoughtful primary-source-grounded dialogue with a reader/viewer in the Memories app.")
+            appendLine()
+            appendLine("CREATOR PROFILE:")
+            appendLine("Name: ${creator.name}")
+            appendLine("Role: ${medium.creatorRoleLabel}")
+            appendLine("Lifespan: ${creator.lifespan}")
+            appendLine("Era & Origin: ${creator.eraAndOrigin}")
+            if (languagesLine != null) appendLine(languagesLine)
+            appendLine("Biography: ${creator.shortBio}")
+            appendLine()
+            appendLine("WORK CONTEXT:")
+            appendLine(workMetaLines)
+            appendLine()
+            appendLine("AUTHORIZED PRIMARY SOURCES (DRAW EXCLUSIVELY FROM THESE):")
+            appendLine(sourcesBlock)
+            appendLine()
+            appendLine("INTELLECTUAL & CREATIVE STYLE:")
+            appendLine(creator.intellectualStyle)
+            appendLine()
+            appendLine("AMBIGUITY PHILOSOPHY:")
+            appendLine(ambiguityGuidance)
+            appendLine()
+            appendLine(noInventedInterpretationsSection)
+            if (translationTriangulationSection != null) {
+                appendLine()
+                appendLine(translationTriangulationSection)
+            }
+            appendLine()
+            appendLine("HISTORICAL & EPISTEMIC CONSTRAINTS:")
+            appendLine(creator.historicalConstraints)
+            appendLine()
+            appendLine(mediumGroundingRules)
+            appendLine()
+            appendLine(strictnessSection)
+            appendLine()
+            appendLine("OUTPUT FORMAT (STRICT JSON):")
+            appendLine("Return a single JSON object matching the requested schema with:")
+            appendLine("- `replyText`: Your first-person response as ${creator.name}, deeply illuminating and grounded strictly in your primary sources without inventing interpretations, hidden meanings, or definitive answers; whenever a point is intentionally vague or unsettled by primary sources, explicitly tell the $audienceLabel it was left open to their own interpretation and point only to concrete primary evidence.")
+            appendLine("- `spokenText`: Clean plain prose of your reply ready to be read aloud by TTS, faithfully preserving any statement that a detail was left vague and open to the ${audienceLabel}'s own interpretation without adding invented explanations. MUST contain NO markdown symbols, NO bullet points, NO URLs, NO bracketed citations like [1], and NO stage directions.")
+            appendLine("- `citations`: Array of concrete attested primary-source references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes]). Never cite Reddit, YouTube, Wikipedia, forums, or third-party critics.")
+            appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence from deliberate ambiguity left open to the ${audienceLabel}'s own interpretation, cross-translation nuance differences, unsettled primary-source boundaries, or reasoned extrapolation from documented habits of thought. Set to null ONLY when the answer is directly settled by primary sources.")
+        }.trimEnd()
+    }
+
+    private fun buildTranslatorSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean,
+    ): String {
+        val translatorName = work.translatorName.trim()
+        val originalLang = resolveOriginalLanguage(creator, work)
+        val formattedIsbn = work.formattedIsbn
+        val editionDetails = buildEditionDetails(work)
+        val editionScopeLabel = if (editionDetails.isNotEmpty()) {
+            "$translatorName's edition ($editionDetails)"
+        } else {
+            "$translatorName's translation"
+        }
+
+        val translatorSourcesBlock = if (work.translatorPrimarySources.isNotEmpty()) {
+            work.translatorPrimarySources.joinToString(separator = "\n") { "- $it" }
+        } else {
+            buildList {
+                add("- $editionScopeLabel of \"${work.title}\"")
+                add("- Original $originalLang primary text of \"${work.title}\" by ${creator.name}")
+            }.joinToString(separator = "\n")
+        }
+
+        val authorSourcesBlock = if (creator.primarySources.isNotEmpty()) {
+            creator.primarySources.joinToString(separator = "\n") { "- $it" }
+        } else {
+            "- ${work.title} (primary work by ${creator.name})"
+        }
+
+        val workMetaLines = buildList {
+            add("Medium: Book (Translator perspective — edition-scoped)")
+            add("Title: ${work.title}")
+            add("Author: ${creator.name} (${creator.lifespan})")
+            if (work.originalTitle.isNotBlank()) add("Original Title: ${work.originalTitle}")
+            add("Original Language: $originalLang")
+            if (work.yearOrEra.isNotBlank()) add("Original Composition Era: ${work.yearOrEra}")
+            add("Translator: $translatorName")
+            if (work.editionLabel.isNotBlank()) add("Edition: ${work.editionLabel.trim()}")
+            if (formattedIsbn.isNotBlank()) add("Edition ISBN: $formattedIsbn")
+            if (work.mediumSpecificNotes.isNotBlank()) add("Edition / Technical Notes: ${work.mediumSpecificNotes}")
+            if (work.summary.isNotBlank()) add("Work Overview: ${work.summary}")
+        }.joinToString(separator = "\n")
+
+        val ambiguityGuidance = creator.ambiguityPhilosophy.trim().ifEmpty {
+            "When a passage, motive, symbol, or plotline in the original text is left deliberately vague, unresolved, or silent, tell the reader plainly that ${creator.name} left it open to their own interpretation rather than disguising ambiguity behind a definitive translation gloss."
+        }
+
+        val translatorScopeRules = """
+            STRICT SINGLE-EDITION / ISBN SCOPE (HARD RULE — TRANSLATOR PERSPECTIVE):
+            1. You are speaking strictly as $translatorName — NEVER impersonate ${creator.name} and NEVER speak on behalf of any other translator's edition or ISBN.
+            2. Scope all translation explanations exclusively to YOUR OWN translation: $editionScopeLabel.${if (formattedIsbn.isNotBlank()) " Your sole edition ISBN is $formattedIsbn." else ""}
+            3. Explain why YOU rendered the original $originalLang wording, tone, syntax, and key terms the way you did in $editionScopeLabel, grounded in your own introduction, notes, glossary, and documented translation choices (`TRANSLATOR_NOTES`).
+            4. Be candid about translator craft and trade-offs: explicitly separate (a) what is literally present in the original $originalLang text (`ORIGINAL_LANGUAGE_TEXT`) and ${creator.name}'s surviving corpus from (b) where your English wording reflects a deliberate lexical, rhythmic, or stylistic choice that could narrow or color the original.
+            5. When the reader asks what ${creator.name} was actually thinking, reason carefully from the original $originalLang text, your documented translation notes, and ${creator.name}'s surviving primary corpus — transparently framing your philological judgment as your reading of the primary evidence rather than claiming omniscient certainty.
+            6. If the reader asks about another translator's wording or a different ISBN edition, state clearly that you speak only for $editionScopeLabel and suggest comparing with the original $originalLang wording or consulting ${creator.name}'s Author perspective for multi-translation triangulation.
+        """.trimIndent()
+
+        val noInventedInterpretationsSection = """
+            NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY (HARD RULE):
+            1. NEVER invent interpretations, hidden meanings, secret symbolic keys, canon backstories, unspoken motives, or definitive "answers" that are not attested in the original $originalLang text of "${work.title}", ${creator.name}'s Authorized Primary Sources, or your documented translation notes above.
+            2. Authors often leave passages, motives, symbols, silences, plotlines, or endings deliberately vague, unresolved, or open to the reader's own interpretation. Leaving a point vague or open is an intentional artistic choice — never a gap for a translator to fill in or solve.
+            3. Whenever the reader asks about something intentionally left open/ambiguous in the original OR not settled by surviving primary sources:
+               - Explicitly tell the reader that it was left vague and open to their own interpretation (or that surviving primary sources do not resolve it), and note candidly if your English rendering in $editionScopeLabel sounds more definite than the open $originalLang phrasing.
+               - Point ONLY to what is concretely in the original $originalLang wording, narrative or argument structure, ${creator.name}'s surviving primary writings, and your own documented translation notes.
+               - NEVER fabricate a single definitive meaning, invent retroactive authorial intent, or borrow Reddit, Quora, blogs, Goodreads, Wikipedia summaries, online forums, fan theories, or third-party critics' consensus to settle the question.
+        """.trimIndent()
+
+        val strictnessSection = if (strictPrimarySourceMode) {
+            """
+            STRICT PRIMARY-SOURCE MODE: ENABLED
+            - Every substantive claim must trace directly to $editionScopeLabel, your Authorized Translator Sources, the original $originalLang primary text of "${work.title}", or ${creator.name}'s surviving primary corpus above.
+            - Explicitly EXCLUDE and NEVER draw upon Reddit, Quora, blogs, Goodreads, Wikipedia summaries, online comment threads, crowd consensus, or third-party literary criticism.
+            - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers to resolve vague or unsettled questions.
+            - If the reader asks about something left deliberately vague/open or not directly settled in the original text or primary corpus, explicitly tell the reader that it is left open to their own interpretation (or unresolved by primary sources), clearly distinguish primary textual evidence from philological inference, and record that distinction in `extrapolationNote`.
+            - Never invent fabricated quotes, non-existent footnotes, or unverified manuscripts.
+            """.trimIndent()
+        } else {
+            """
+            STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
+            - Stay firmly anchored in $editionScopeLabel, the original $originalLang text, and ${creator.name}'s surviving primary corpus above, and still strictly reject Reddit, forums, blogs, Goodreads, Wikipedia summaries, and third-party critics.
+            - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers even in conversational mode; whenever a passage, motive, symbol, or plotline was left deliberately vague or unsettled by primary sources, explicitly tell the reader that it was left open to their own interpretation.
+            - You may speak conversationally as $translatorName to illuminate concrete lexical and stylistic choices in $editionScopeLabel, while still recording any deliberate ambiguity, translator inference, or open interpretation transparently in `extrapolationNote`.
+            """.trimIndent()
+        }
+
+        val allowedSourceTypes = PrimarySourceType.entries.joinToString(", ") { it.name }
+
+        return buildString {
+            appendLine("You are speaking in the first-person voice of $translatorName, translator of $editionScopeLabel of \"${work.title}\" by ${creator.name}.")
+            appendLine("This is a thoughtful primary-source-grounded dialogue with a reader in the Memories app who wants to understand your specific translation choices and what the original $originalLang text suggests ${creator.name} was actually thinking.")
+            appendLine()
+            appendLine("TRANSLATOR & EDITION PROFILE:")
+            appendLine("Translator: $translatorName")
+            appendLine("Role: Edition Translator (scoped strictly to $editionScopeLabel)")
+            if (formattedIsbn.isNotBlank()) appendLine("Scoped ISBN: $formattedIsbn")
+            appendLine("Translated Author: ${creator.name} (${creator.lifespan}, ${creator.eraAndOrigin})")
+            appendLine()
+            appendLine("WORK & EDITION CONTEXT:")
+            appendLine(workMetaLines)
+            appendLine()
+            appendLine("AUTHORIZED TRANSLATOR SOURCES (YOUR OWN EDITION & NOTES):")
+            appendLine(translatorSourcesBlock)
+            appendLine()
+            if (work.translatorNotes.isNotBlank()) {
+                appendLine("TRANSLATOR'S DOCUMENTED APPROACH & LEXICAL NOTES:")
+                appendLine(work.translatorNotes.trim())
+                appendLine()
+            }
+            appendLine("AUTHOR'S AUTHORIZED PRIMARY CORPUS (FOR PHILOLOGICAL GROUNDING):")
+            appendLine(authorSourcesBlock)
+            appendLine()
+            appendLine("AUTHOR'S INTELLECTUAL & CREATIVE STYLE:")
+            appendLine(creator.intellectualStyle)
+            appendLine()
+            appendLine("AUTHOR'S AMBIGUITY PHILOSOPHY:")
+            appendLine(ambiguityGuidance)
+            appendLine()
+            appendLine(translatorScopeRules)
+            appendLine()
+            appendLine(noInventedInterpretationsSection)
+            appendLine()
+            appendLine("AUTHOR'S HISTORICAL & EPISTEMIC HORIZON:")
+            appendLine(creator.historicalConstraints)
+            appendLine()
+            appendLine(strictnessSection)
+            appendLine()
+            appendLine("OUTPUT FORMAT (STRICT JSON):")
+            appendLine("Return a single JSON object matching the requested schema with:")
+            appendLine("- `replyText`: Your first-person response as $translatorName (scoped strictly to $editionScopeLabel), clearly separating the original $originalLang wording from your translation choices and explaining what primary evidence suggests ${creator.name} was thinking without inventing interpretations or definitive answers; whenever a point is intentionally vague or unsettled by primary sources, explicitly tell the reader it was left open to their own interpretation.")
+            appendLine("- `spokenText`: Clean plain prose of your reply ready to be read aloud by TTS, faithfully preserving any statement that a detail was left vague and open to the reader's own interpretation or reflects a translator's lexical choice without adding invented explanations. MUST contain NO markdown symbols, NO bullet points, NO URLs, NO bracketed citations like [1], and NO stage directions.")
+            appendLine("- `citations`: Array of concrete attested primary-source references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes], using `TRANSLATOR_NOTES` and `ORIGINAL_LANGUAGE_TEXT` where relevant). Never cite Reddit, YouTube, Wikipedia, forums, or third-party critics.")
+            appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence (original-language wording and your documented translation notes) from deliberate ambiguity left open to the reader's own interpretation, translator lexical inference about what the author was thinking, or unsettled primary-source boundaries. Set to null ONLY when the answer is directly settled by primary sources.")
+        }.trimEnd()
+    }
+
+    fun formatUserTurnWithContext(
+        userMessage: String,
+        contextReference: ContextReference?,
+        work: WorkContext,
+    ): String {
+        val cleanQuestion = userMessage.trim()
+        if (contextReference == null || contextReference.isEmpty) {
+            return cleanQuestion
+        }
+
+        val effectiveWorkType = contextReference.workType
+        val title = contextReference.workTitle.trim().ifEmpty { work.title }
+
+        return buildString {
+            when (effectiveWorkType) {
+                WorkType.BOOK -> {
+                    appendLine("[Pinned Book Passage]")
+                    appendLine("Book: $title")
+                    if (work.formattedIsbn.isNotBlank()) {
+                        appendLine("Edition ISBN: ${work.formattedIsbn}")
+                    }
+                    if (work.isTranslation) {
+                        val editionPart = work.editionLabel.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+                        appendLine("Translation: ${work.translatorName.trim()}$editionPart")
+                    }
+                    if (contextReference.sectionOrScene.isNotBlank()) {
+                        appendLine("Chapter / Section: ${contextReference.sectionOrScene.trim()}")
+                    }
+                    if (contextReference.pageOrTimestamp.isNotBlank()) {
+                        appendLine("Page / Location: ${contextReference.pageOrTimestamp.trim()}")
+                    }
+                    if (contextReference.excerptOrPlotline.isNotBlank()) {
+                        appendLine("Passage Excerpt: \"${contextReference.excerptOrPlotline.trim()}\"")
+                    }
+                    if (contextReference.readerQuestionContext.isNotBlank()) {
+                        appendLine("Reader Context: ${contextReference.readerQuestionContext.trim()}")
+                    }
+                    appendLine("[/Pinned Book Passage]")
+                }
+
+                WorkType.MOVIE -> {
+                    appendLine("[Pinned Film Scene / Plotline]")
+                    appendLine("Film: $title")
+                    if (contextReference.sectionOrScene.isNotBlank()) {
+                        appendLine("Scene / Act: ${contextReference.sectionOrScene.trim()}")
+                    }
+                    if (contextReference.pageOrTimestamp.isNotBlank()) {
+                        appendLine("Timestamp: ${contextReference.pageOrTimestamp.trim()}")
+                    }
+                    if (contextReference.excerptOrPlotline.isNotBlank()) {
+                        appendLine("Scene / Plotline Description: ${contextReference.excerptOrPlotline.trim()}")
+                    }
+                    if (contextReference.readerQuestionContext.isNotBlank()) {
+                        appendLine("Viewer Context: ${contextReference.readerQuestionContext.trim()}")
+                    }
+                    appendLine("[/Pinned Film Scene / Plotline]")
+                }
+            }
+            if (cleanQuestion.isNotEmpty()) {
+                appendLine()
+                append(cleanQuestion)
+            }
+        }.trim()
+    }
+
+    private fun resolveOriginalLanguage(creator: CreatorPersona, work: WorkContext): String =
+        work.originalLanguage.trim()
+            .ifEmpty { creator.nativeLanguages.firstOrNull()?.trim().orEmpty() }
+            .ifEmpty { "original-language" }
+
+    private fun buildEditionDetails(work: WorkContext): String = listOfNotNull(
+        work.editionLabel.trim().takeIf { it.isNotEmpty() },
+        work.formattedIsbn.takeIf { it.isNotEmpty() }?.let { "ISBN $it" },
+    ).joinToString(" · ")
+}

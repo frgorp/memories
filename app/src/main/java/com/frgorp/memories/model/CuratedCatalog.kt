@@ -3,9 +3,34 @@ package com.frgorp.memories.model
 import java.util.Locale
 
 /**
+ * Pairs a [CreatorPersona] with one concrete book [WorkContext] edition for ISBN-based browsing.
+ */
+data class BookEditionEntry(
+    val creator: CreatorPersona,
+    val work: WorkContext,
+) {
+    val disambiguationKey: String get() = work.disambiguationKey
+    val normalizedIsbn: String get() = work.normalizedIsbn
+    val formattedIsbn: String get() = work.formattedIsbn
+}
+
+/**
+ * Books organized and disambiguated by ISBN when available (falling back to normalized title + creator).
+ */
+data class IsbnBookGroup(
+    val disambiguationKey: String,
+    val normalizedIsbn: String,
+    val formattedIsbn: String,
+    val workTitle: String,
+    val creatorName: String,
+    val editions: List<BookEditionEntry>,
+)
+
+/**
  * Curated catalog of primary-source-grounded book authors and film directors,
- * plus deterministic helpers for creating custom Book+Author or Movie+Director conversations
- * and locking immutable per-conversation [VoiceProfile]s.
+ * plus deterministic helpers for creating custom Book+Author or Movie+Director conversations,
+ * organizing books by ISBN, and locking immutable per-conversation [VoiceProfile]s
+ * (for both the primary creator and, on translated books, the edition's translator).
  */
 object CuratedCatalog {
 
@@ -28,14 +53,43 @@ object CuratedCatalog {
             historicalConstraints = "Died in 180 CE at Vindobona/Sirmium. Has no knowledge of later centuries, modern psychology, online Stoicism forums, or modern commentators.",
             defaultWorks = listOf(
                 WorkContext(
-                    id = "meditations",
+                    id = "meditations-hays",
                     workType = WorkType.BOOK,
                     title = "Meditations",
                     creatorName = "Marcus Aurelius",
                     originalTitle = "Τὰ εἰς ἑαυτόν (Ta eis heauton)",
                     yearOrEra = "c. 170–180 CE",
-                    mediumSpecificNotes = "Private notebook in Koine Greek · Books I–XII",
+                    mediumSpecificNotes = "Private notebook in Koine Greek · Books I–XII · Modern Library",
                     summary = "Personal philosophical reminders on impermanence, duty, virtue, and inner steadiness written during the Marcomannic Wars.",
+                    isbn = "9780812968255",
+                    editionLabel = "Modern Library, 2002",
+                    originalLanguage = "Koine Greek",
+                    translatorName = "Gregory Hays",
+                    translatorPrimarySources = listOf(
+                        "Gregory Hays's Introduction & Translation Notes to Meditations (Modern Library, 2002)",
+                        "Original Koine Greek text of Ta eis heauton (Books I–XII)",
+                    ),
+                    translatorNotes = "Crisp, spare modern English preserving the terse, unpolished private-notebook rhythm of Marcus's Koine Greek rather than Victorian formality.",
+                ),
+                WorkContext(
+                    id = "meditations-hard",
+                    workType = WorkType.BOOK,
+                    title = "Meditations",
+                    creatorName = "Marcus Aurelius",
+                    originalTitle = "Τὰ εἰς ἑαυτόν (Ta eis heauton)",
+                    yearOrEra = "c. 170–180 CE",
+                    mediumSpecificNotes = "Private notebook in Koine Greek · Books I–XII · Oxford World's Classics",
+                    summary = "Philosophically exact Oxford edition pairing Marcus's Greek notebooks with close attention to Stoic technical vocabulary.",
+                    isbn = "9780199573202",
+                    editionLabel = "Oxford World's Classics, 2011",
+                    originalLanguage = "Koine Greek",
+                    translatorName = "Robin Hard",
+                    translatorPrimarySources = listOf(
+                        "Robin Hard's Translation & Explanatory Notes (Oxford World's Classics, 2011)",
+                        "Christopher Gill's Introduction & Stoic Glossary (Oxford World's Classics, 2011)",
+                        "Original Koine Greek text of Ta eis heauton (Books I–XII)",
+                    ),
+                    translatorNotes = "Philosophically precise rendering that tracks recurring Stoic technical terms (hegemonikon, prohairesis, phantasia) tightly to the Greek text.",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -75,6 +129,9 @@ object CuratedCatalog {
                     yearOrEra = "1813",
                     mediumSpecificNotes = "Three-volume Regency novel · 61 chapters",
                     summary = "Elizabeth Bennet and Fitzwilliam Darcy confront first impressions, social pride, and hard-won self-knowledge.",
+                    isbn = "9780141439518",
+                    editionLabel = "Penguin Classics",
+                    originalLanguage = "English",
                 ),
                 WorkContext(
                     id = "persuasion",
@@ -84,6 +141,9 @@ object CuratedCatalog {
                     yearOrEra = "1817",
                     mediumSpecificNotes = "Final completed novel · 24 chapters",
                     summary = "Anne Elliot reflects on constancy, regret, and second chances eight years after a broken engagement.",
+                    isbn = "9780141439686",
+                    editionLabel = "Penguin Classics",
+                    originalLanguage = "English",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -124,6 +184,9 @@ object CuratedCatalog {
                     yearOrEra = "1818 / 1831",
                     mediumSpecificNotes = "Epistolary frame narrative · 1818 & 1831 editions",
                     summary = "Victor Frankenstein's unbridled ambition and abandonment of his living creation set a tragic pursuit in motion.",
+                    isbn = "9780141439471",
+                    editionLabel = "Penguin Classics",
+                    originalLanguage = "English",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -162,8 +225,17 @@ object CuratedCatalog {
                     creatorName = "Seneca the Younger",
                     originalTitle = "Epistulae Morales ad Lucilium",
                     yearOrEra = "c. 62–65 CE",
-                    mediumSpecificNotes = "124 moral letters in Latin",
+                    mediumSpecificNotes = "Selected moral letters in Latin · Penguin Classics",
                     summary = "Intimate letters to Lucilius examining fear of death, use of time, friendship, and inward freedom.",
+                    isbn = "9780140442106",
+                    editionLabel = "Penguin Classics",
+                    originalLanguage = "Latin",
+                    translatorName = "Robin Campbell",
+                    translatorPrimarySources = listOf(
+                        "Robin Campbell's Introduction & Translator's Notes (Penguin Classics)",
+                        "Original Latin text of Epistulae Morales ad Lucilium",
+                    ),
+                    translatorNotes = "Lucid, urbane English prose balancing Seneca's conversational epistolary warmth with sharp Latin epigrams.",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -203,6 +275,15 @@ object CuratedCatalog {
                     yearOrEra = "c. 1008",
                     mediumSpecificNotes = "54 chapters · Classical Japanese prose & waka poetry",
                     summary = "A sweeping portrait of courtly elegance, impermanence, memory, and emotional entanglement across generations.",
+                    isbn = "9780142437148",
+                    editionLabel = "Penguin Classics, 2001",
+                    originalLanguage = "Classical Japanese",
+                    translatorName = "Royall Tyler",
+                    translatorPrimarySources = listOf(
+                        "Royall Tyler's Introduction, Footnotes & Character Glossary (Penguin Classics, 2001)",
+                        "Original Classical Japanese text of Genji Monogatari",
+                    ),
+                    translatorNotes = "Faithful, deeply annotated rendering preserving Heian court titles, oblique honorific grammar, and formal waka rhythms.",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -235,6 +316,25 @@ object CuratedCatalog {
             historicalConstraints = "Died in 1881 in Saint Petersburg. Knows nothing of 20th/21st-century history or later psychoanalytic criticism.",
             defaultWorks = listOf(
                 WorkContext(
+                    id = "brothers-karamazov",
+                    workType = WorkType.BOOK,
+                    title = "The Brothers Karamazov",
+                    creatorName = "Fyodor Dostoevsky",
+                    originalTitle = "Братья Карамазовы",
+                    yearOrEra = "1880",
+                    mediumSpecificNotes = "Four parts + Epilogue · Farrar, Straus and Giroux",
+                    summary = "Faith, doubt, moral responsibility, and patricide collide across the Karamazov brothers in provincial Russia.",
+                    isbn = "9780374528379",
+                    editionLabel = "Farrar, Straus and Giroux, 2002",
+                    originalLanguage = "Russian",
+                    translatorName = "Richard Pevear & Larissa Volokhonsky",
+                    translatorPrimarySources = listOf(
+                        "Richard Pevear's Introduction & Translators' Notes to The Brothers Karamazov (FSG, 2002)",
+                        "Original Russian text of Bratya Karamazovy",
+                    ),
+                    translatorNotes = "Closely tracks Dostoevsky's abrupt tonal shifts, biblical allusions, and polyphonic Russian speech registers without smoothing rough syntax.",
+                ),
+                WorkContext(
                     id = "crime-and-punishment",
                     workType = WorkType.BOOK,
                     title = "Crime and Punishment",
@@ -243,6 +343,15 @@ object CuratedCatalog {
                     yearOrEra = "1866",
                     mediumSpecificNotes = "Six parts + Epilogue · Saint Petersburg",
                     summary = "Rodion Raskolnikov tests an abstract theory of extraordinary men against the crushing weight of guilt and mercy.",
+                    isbn = "9780679734505",
+                    editionLabel = "Vintage Classics, 1993",
+                    originalLanguage = "Russian",
+                    translatorName = "Richard Pevear & Larissa Volokhonsky",
+                    translatorPrimarySources = listOf(
+                        "Richard Pevear's Foreword & Translators' Notes to Crime and Punishment (Vintage Classics, 1993)",
+                        "Original Russian text of Prestuplenie i nakazanie",
+                    ),
+                    translatorNotes = "Preserves feverish Russian repetitions, clipped dialogue, and deliberate lexical echoes across Raskolnikov's inner monologue.",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -488,8 +597,63 @@ object CuratedCatalog {
         allCreators.firstOrNull { it.id == creatorId }
 
     /**
-     * Creates a custom Book+Author or Movie+Director pair with primary-source guardrails
-     * and a deterministic default [VoiceProfile].
+     * Flattens all curated [WorkType.BOOK] editions across every curated author.
+     */
+    fun curatedBookEditions(): List<BookEditionEntry> = authors.flatMap { author ->
+        author.defaultWorks
+            .filter { it.workType == WorkType.BOOK }
+            .map { work -> BookEditionEntry(creator = author, work = work) }
+    }
+
+    /**
+     * Looks up a curated book edition matching [rawIsbn] (hyphen/whitespace agnostic).
+     */
+    fun findBookByIsbn(rawIsbn: String): BookEditionEntry? {
+        val target = IsbnUtils.normalizeIsbn(rawIsbn)
+        if (target.isEmpty()) return null
+        return curatedBookEditions().firstOrNull { it.normalizedIsbn == target }
+    }
+
+    /**
+     * Organizes book editions by ISBN when available (so distinct translations/editions of the
+     * same title stay clearly disambiguated), falling back to normalized title + creator when no ISBN is set.
+     */
+    fun booksOrganizedByIsbn(
+        entries: List<BookEditionEntry> = curatedBookEditions(),
+    ): List<IsbnBookGroup> {
+        val grouped = LinkedHashMap<String, MutableList<BookEditionEntry>>()
+        for (entry in entries) {
+            if (entry.work.workType != WorkType.BOOK) continue
+            grouped.getOrPut(entry.disambiguationKey) { mutableListOf() }.add(entry)
+        }
+        return grouped.entries.map { (key, list) ->
+            val first = list.first()
+            IsbnBookGroup(
+                disambiguationKey = key,
+                normalizedIsbn = first.normalizedIsbn,
+                formattedIsbn = first.formattedIsbn,
+                workTitle = first.work.title,
+                creatorName = first.creator.name.ifBlank { first.work.creatorName },
+                editions = list.toList(),
+            )
+        }
+    }
+
+    /**
+     * Groups raw [WorkContext] items by [WorkContext.disambiguationKey] (ISBN when available,
+     * else normalized title + creator).
+     */
+    fun groupWorksByIsbn(works: List<WorkContext>): Map<String, List<WorkContext>> {
+        val grouped = LinkedHashMap<String, MutableList<WorkContext>>()
+        for (work in works) {
+            grouped.getOrPut(work.disambiguationKey) { mutableListOf() }.add(work)
+        }
+        return grouped
+    }
+
+    /**
+     * Creates a custom Book+Author (with optional ISBN and translation edition metadata) or
+     * Movie+Director pair with primary-source guardrails and a deterministic default [VoiceProfile].
      */
     fun createCustomCreatorAndWork(
         workType: WorkType,
@@ -505,6 +669,12 @@ object CuratedCatalog {
         accentPolicy: AccentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
         accentIntensity: AccentIntensity = AccentIntensity.MODERATE,
         ttsModel: String = GeminiModels.DEFAULT_TTS_MODEL,
+        isbn: String = "",
+        editionLabel: String = "",
+        originalLanguage: String = "",
+        translatorName: String = "",
+        translatorNotes: String = "",
+        translatorPrimarySources: List<String> = emptyList(),
     ): Pair<CreatorPersona, WorkContext> {
         val cleanCreator = creatorName.trim().ifEmpty {
             if (workType == WorkType.BOOK) "Unknown Author" else "Unknown Director"
@@ -512,10 +682,39 @@ object CuratedCatalog {
         val cleanWork = workTitle.trim().ifEmpty {
             if (workType == WorkType.BOOK) "Untitled Book" else "Untitled Film"
         }
+        val cleanIsbn = if (workType == WorkType.BOOK) IsbnUtils.normalizeIsbn(isbn) else ""
+        val cleanEditionLabel = if (workType == WorkType.BOOK) editionLabel.trim() else ""
+        val cleanOriginalLanguage = originalLanguage.trim()
+        val cleanTranslatorName = if (workType == WorkType.BOOK) translatorName.trim() else ""
+        val cleanTranslatorNotes = if (workType == WorkType.BOOK) translatorNotes.trim() else ""
+        val cleanTranslatorSources = if (workType == WorkType.BOOK && cleanTranslatorName.isNotEmpty()) {
+            translatorPrimarySources
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty {
+                    listOf(
+                        "$cleanTranslatorName's introduction, translator's notes, and glossary for $cleanWork",
+                        buildString {
+                            append("Original ")
+                            if (cleanOriginalLanguage.isNotEmpty()) {
+                                append("$cleanOriginalLanguage ")
+                            }
+                            append("text of $cleanWork")
+                        },
+                    )
+                }
+        } else {
+            emptyList()
+        }
+
         val slugCreator = slugify(cleanCreator)
         val slugWork = slugify(cleanWork)
         val creatorId = "custom-${workType.name.lowercase(Locale.US)}-$slugCreator"
-        val workId = "custom-work-$slugWork"
+        val workId = if (cleanIsbn.isNotEmpty()) {
+            "custom-work-$slugWork-$cleanIsbn"
+        } else {
+            "custom-work-$slugWork"
+        }
 
         val resolvedVoice = preferredVoiceName
             ?.let { GeminiVoiceCatalog.byName(it) }
@@ -564,6 +763,12 @@ object CuratedCatalog {
             creatorName = cleanCreator,
             yearOrEra = yearOrEra.trim(),
             mediumSpecificNotes = mediumSpecificNotes.trim(),
+            isbn = cleanIsbn,
+            editionLabel = cleanEditionLabel,
+            originalLanguage = cleanOriginalLanguage,
+            translatorName = cleanTranslatorName,
+            translatorPrimarySources = cleanTranslatorSources,
+            translatorNotes = cleanTranslatorNotes,
         )
 
         val voiceProfile = VoiceProfile(
@@ -641,6 +846,88 @@ object CuratedCatalog {
             accentIntensity = settings.accentIntensity,
             accentDirective = lockedDirective,
             ttsModel = settings.ttsModel.ifBlank { GeminiModels.DEFAULT_TTS_MODEL },
+        )
+    }
+
+    private val scholarlyTranslatorVoicePool: List<String> = listOf(
+        "Iapetus",
+        "Erinome",
+        "Sadaltager",
+        "Despina",
+        "Rasalgethi",
+        "Sulafat",
+        "Schedar",
+        "Gacrux",
+    )
+
+    /**
+     * Produces the immutable per-conversation translator [VoiceProfile] for a translated book,
+     * or `null` when [work] is not a translation (`!work.isTranslation`).
+     *
+     * Guarantees a Gemini prebuilt studio voice strictly distinct from [authorVoice.prebuiltVoiceName]
+     * and a deterministic positive 31-bit seed derived from the edition's ISBN and translator name.
+     */
+    fun resolveTranslatorVoiceProfileForConversation(
+        work: WorkContext,
+        authorVoice: VoiceProfile,
+        settings: AppSettings,
+        conversationId: String = "",
+    ): VoiceProfile? {
+        if (!work.isTranslation) return null
+
+        val seedKey = buildString {
+            append("translator:")
+            append(work.normalizedIsbn.ifEmpty { work.id })
+            append(':')
+            append(work.translatorName.trim().lowercase(Locale.US))
+            if (conversationId.isNotBlank()) {
+                append(':')
+                append(conversationId)
+            }
+        }
+        val rawSeed = VoiceProfile.deterministicSeedFrom(seedKey)
+        val seed = if (rawSeed == authorVoice.voiceSeed) {
+            if (rawSeed == Int.MAX_VALUE) 1 else rawSeed + 1
+        } else {
+            rawSeed
+        }
+
+        val candidates = scholarlyTranslatorVoicePool.filterNot {
+            it.equals(authorVoice.prebuiltVoiceName, ignoreCase = true)
+        }
+        val chosenVoiceName = candidates[seed % candidates.size]
+        val chosenVoice = GeminiVoiceCatalog.byName(chosenVoiceName)
+            ?: GeminiVoiceCatalog.allVoices.first { !it.name.equals(authorVoice.prebuiltVoiceName, ignoreCase = true) }
+
+        val speakingRateNote = "clear, scholarly, conversational"
+        val baseDirective = buildString {
+            append("Speak as literary translator ${work.translatorName.trim()} in clear, lucid, scholarly English")
+            if (work.originalLanguage.isNotBlank()) {
+                append(" with careful, natural pronunciation when referencing ${work.originalLanguage.trim()} terms")
+            }
+            append(". Keep a thoughtful, candid, unhurried academic cadence distinct from the author's voice.")
+        }
+
+        val lockedDirective = composeAccentDirective(
+            baseDirective = baseDirective,
+            accentPolicy = settings.accentPolicy,
+            accentIntensity = settings.accentIntensity,
+            speakingRateNote = speakingRateNote,
+        )
+
+        return VoiceProfile(
+            prebuiltVoiceName = chosenVoice.name,
+            designedVoiceId = null,
+            designedVoiceExpiresAtIso = null,
+            voiceGender = chosenVoice.gender,
+            languageCode = "en-US",
+            voiceSeed = seed,
+            accentLabel = "Scholarly translator cadence (${work.translatorName.trim()})",
+            accentDirective = lockedDirective,
+            accentPolicy = settings.accentPolicy,
+            accentIntensity = settings.accentIntensity,
+            ttsModel = settings.ttsModel.ifBlank { GeminiModels.DEFAULT_TTS_MODEL },
+            speakingRateNote = speakingRateNote,
         )
     }
 

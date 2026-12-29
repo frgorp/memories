@@ -2,6 +2,14 @@ package com.frgorp.memories.di
 
 import android.content.Context
 import com.frgorp.memories.BuildConfig
+import com.frgorp.memories.data.audio.AndroidAudioPlayer
+import com.frgorp.memories.data.audio.AndroidVoiceRecognizer
+import com.frgorp.memories.data.audio.AudioCacheStore
+import com.frgorp.memories.data.firebase.FirebaseCloudSyncService
+import com.frgorp.memories.data.gemini.GeminiCreatorChatService
+import com.frgorp.memories.data.gemini.GeminiTtsServiceImpl
+import com.frgorp.memories.data.local.DataStoreSettingsRepository
+import com.frgorp.memories.data.local.LocalConversationRepository
 import com.frgorp.memories.domain.AudioPlayer
 import com.frgorp.memories.domain.CloudSyncService
 import com.frgorp.memories.domain.ConversationRepository
@@ -10,11 +18,14 @@ import com.frgorp.memories.domain.GeminiTtsService
 import com.frgorp.memories.domain.SettingsRepository
 import com.frgorp.memories.domain.VoiceRecognizer
 import com.frgorp.memories.model.FirebaseConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
- * Manual dependency injection contract for Memories.
- * Wave 2 layers (`data/gemini`, `data/audio`, `data/firebase`, `data/local`, `ui/`)
- * implement these domain interfaces independently and are wired here during integration.
+ * Manual dependency injection contract for **Memories**.
  */
 interface AppContainer {
     val defaultGeminiApiKey: String
@@ -29,51 +40,99 @@ interface AppContainer {
 }
 
 /**
- * Default container populated with BuildConfig defaults and Phase 1 stubs.
+ * Production DI container wiring all Wave 2 implementations with BuildConfig defaults
+ * and reactive Firebase reconfiguration whenever [SettingsRepository.effectiveFirebaseConfig] changes.
  */
 class DefaultAppContainer(
-    @Suppress("UNUSED_PARAMETER") private val appContext: Context,
+    context: Context,
+    override val defaultGeminiApiKey: String = BuildConfig.GEMINI_API_KEY,
+    override val defaultFirebaseConfig: FirebaseConfig = buildDefaultFirebaseConfig(),
+    private val containerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : AppContainer {
 
-    override val defaultGeminiApiKey: String = BuildConfig.GEMINI_API_KEY
+    private val appContext: Context = context.applicationContext
 
-    override val defaultFirebaseConfig: FirebaseConfig = FirebaseConfig(
-        apiKey = BuildConfig.FIREBASE_API_KEY,
-        projectId = BuildConfig.FIREBASE_PROJECT_ID,
-        appId = BuildConfig.FIREBASE_APP_ID,
-        storageBucket = BuildConfig.FIREBASE_STORAGE_BUCKET,
-        messagingSenderId = BuildConfig.FIREBASE_MESSAGING_SENDER_ID,
-        googleWebClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID,
-    )
+    val audioCacheStore: AudioCacheStore by lazy {
+        AudioCacheStore(appContext)
+    }
 
     override val settingsRepository: SettingsRepository by lazy {
-        InMemorySettingsRepository(
+        DataStoreSettingsRepository(
+            context = appContext,
             defaultApiKey = defaultGeminiApiKey,
             defaultFirebaseConfig = defaultFirebaseConfig,
+            scope = containerScope,
         )
     }
 
     override val conversationRepository: ConversationRepository by lazy {
-        InMemoryConversationRepository()
+        LocalConversationRepository(context = appContext)
     }
 
     override val creatorChatService: CreatorChatService by lazy {
-        StubCreatorChatService()
+        GeminiCreatorChatService()
     }
 
     override val geminiTtsService: GeminiTtsService by lazy {
-        StubGeminiTtsService()
+        GeminiTtsServiceImpl()
     }
 
-    override val audioPlayer: AudioPlayer by lazy {
-        StubAudioPlayer()
+    private val audioPlayerLazy: Lazy<AndroidAudioPlayer> = lazy {
+        AndroidAudioPlayer(context = appContext)
+    }
+    override val audioPlayer: AudioPlayer
+        get() = audioPlayerLazy.value
+
+    private val voiceRecognizerLazy: Lazy<AndroidVoiceRecognizer> = lazy {
+        AndroidVoiceRecognizer(context = appContext)
+    }
+    override val voiceRecognizer: VoiceRecognizer
+        get() = voiceRecognizerLazy.value
+
+    private val cloudSyncServiceLazy: Lazy<FirebaseCloudSyncService> = lazy {
+        val initialConfig = settingsRepository.effectiveFirebaseConfig.value
+        val service = FirebaseCloudSyncService(
+            context = appContext,
+            settingsRepository = settingsRepository,
+            conversationRepository = conversationRepository,
+            initialConfig = initialConfig,
+        )
+        var lastAppliedConfig = initialConfig
+        containerScope.launch {
+            settingsRepository.effectiveFirebaseConfig.collect { updatedConfig ->
+                if (updatedConfig != lastAppliedConfig) {
+                    lastAppliedConfig = updatedConfig
+                    service.reconfigure(updatedConfig)
+                }
+            }
+        }
+        service
+    }
+    override val cloudSyncService: CloudSyncService
+        get() = cloudSyncServiceLazy.value
+
+    /**
+     * Releases initialized runtime resources and cancels the container scope.
+     * Intended for process teardown or test cleanup (not Activity recreation).
+     */
+    fun close() {
+        if (audioPlayerLazy.isInitialized()) {
+            audioPlayerLazy.value.release()
+        }
+        if (voiceRecognizerLazy.isInitialized()) {
+            voiceRecognizerLazy.value.release()
+        }
+        containerScope.cancel()
     }
 
-    override val voiceRecognizer: VoiceRecognizer by lazy {
-        StubVoiceRecognizer()
-    }
-
-    override val cloudSyncService: CloudSyncService by lazy {
-        NoOpCloudSyncService(defaultFirebaseConfig)
+    companion object {
+        fun buildDefaultFirebaseConfig(): FirebaseConfig = FirebaseConfig(
+            apiKey = BuildConfig.FIREBASE_API_KEY,
+            projectId = BuildConfig.FIREBASE_PROJECT_ID,
+            appId = BuildConfig.FIREBASE_APP_ID,
+            storageBucket = BuildConfig.FIREBASE_STORAGE_BUCKET,
+            messagingSenderId = BuildConfig.FIREBASE_MESSAGING_SENDER_ID,
+            googleWebClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID,
+        )
     }
 }

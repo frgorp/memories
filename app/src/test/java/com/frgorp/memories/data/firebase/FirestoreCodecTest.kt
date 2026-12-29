@@ -1,0 +1,312 @@
+package com.frgorp.memories.data.firebase
+
+import com.frgorp.memories.model.AccentIntensity
+import com.frgorp.memories.model.AccentPolicy
+import com.frgorp.memories.model.AppSettings
+import com.frgorp.memories.model.ChatMessage
+import com.frgorp.memories.model.ContextReference
+import com.frgorp.memories.model.Conversation
+import com.frgorp.memories.model.CuratedCatalog
+import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.SavedReference
+import com.frgorp.memories.model.SourceCitation
+import com.frgorp.memories.model.SpeakerPerspective
+import com.frgorp.memories.model.SyncableSettings
+import com.frgorp.memories.model.WorkType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FirestoreCodecTest {
+
+    @Test
+    fun syncableSettingsRoundTripExcludesSecretsAndPii() {
+        val localSettings = AppSettings(
+            geminiApiKey = "AIza-TOP-SECRET-KEY",
+            chatModel = GeminiModels.HIGH_REASONING_CHAT_MODEL,
+            ttsModel = GeminiModels.STUDIO_TTS_MODEL,
+            autoSpeakReplies = false,
+            accentPolicy = AccentPolicy.SUBTLE_HINT,
+            accentIntensity = AccentIntensity.EXPRESSIVE,
+            usePromptedVoiceDesign = true,
+            showPrimarySourceCitations = false,
+            strictPrimarySourceMode = true,
+            speechLocale = "en-GB",
+            firebaseSyncEnabled = true,
+            settingUpdatedAt = mapOf(
+                SyncableSettings.Keys.CHAT_MODEL to "2026-12-29T10:00:00Z",
+                SyncableSettings.Keys.ACCENT_POLICY to "2026-12-29T10:05:00Z",
+            ),
+            settingsUpdatedAt = "2026-12-29T10:05:00Z",
+            firebaseConfigOverride = FirebaseConfig(
+                apiKey = "fb-secret",
+                projectId = "memories-dev",
+                appId = "1:2:android:3",
+            ),
+        )
+
+        val syncable = localSettings.toSyncableSettings()
+        val encoded = FirestoreCodec.toFirestoreMap(syncable)
+
+        assertFalse("Forbidden secret keys must never appear in settings cloud map", FirestoreCodec.containsForbiddenCloudKey(encoded))
+        assertFalse(encoded.containsKey("geminiApiKey"))
+        assertFalse(encoded.containsKey("firebaseConfigOverride"))
+        assertFalse(encoded.containsKey("email"))
+        assertFalse(encoded.containsKey("displayName"))
+        assertFalse(encoded.containsKey("photoUrl"))
+        assertFalse(encoded.toString().contains("AIza-TOP-SECRET-KEY"))
+        assertFalse(encoded.toString().contains("fb-secret"))
+
+        val decoded = FirestoreCodec.fromFirestoreSettingsMap(encoded)
+        assertEquals(syncable, decoded)
+    }
+
+    @Test
+    fun bookConversationRoundTripPreservesLockedVoiceAndStripsLocalAudioPath() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = marcus,
+            conversationId = "conv-book-1",
+            settings = AppSettings(accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC),
+        ).copy(
+            designedVoiceId = "voice_marcus_01",
+            designedVoiceExpiresAtIso = "2027-02-01T00:00:00Z",
+        )
+
+        val conversation = Conversation(
+            id = "conv-book-1",
+            title = "Marcus Aurelius — Meditations",
+            creator = marcus,
+            work = meditations.copy(
+                activeReference = ContextReference(
+                    workType = WorkType.BOOK,
+                    workTitle = "Meditations",
+                    sectionOrScene = "Book IV, §3",
+                    pageOrTimestamp = "p. 34",
+                    excerptOrPlotline = "Men seek retreats for themselves...",
+                    readerQuestionContext = "How does this reconcile with public duty?",
+                ),
+            ),
+            lockedVoiceProfile = lockedVoice,
+            messages = listOf(
+                ChatMessage(
+                    id = "m1",
+                    role = MessageRole.USER,
+                    text = "How do you balance duty with inward stillness?",
+                    createdAtEpochMs = 1_700_000_000_000L,
+                    contextReference = ContextReference(
+                        workType = WorkType.BOOK,
+                        workTitle = "Meditations",
+                        sectionOrScene = "Book IV, §3",
+                    ),
+                ),
+                ChatMessage(
+                    id = "m2",
+                    role = MessageRole.CREATOR,
+                    text = "Retreat is not an escape from Rome; it is a renewal of judgment.",
+                    createdAtEpochMs = 1_700_000_005_000L,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Meditations",
+                            location = "Book IV, §3",
+                            note = "The inner citadel metaphor",
+                            sourceType = PrimarySourceType.JOURNAL_OR_NOTEBOOK,
+                        ),
+                    ),
+                    reasoningNote = "Grounded directly in Book IV notebook entries.",
+                    localAudioPath = "/data/user/0/com.frgorp.memories/files/audio_cache/conv-book-1/m2.wav",
+                    voiceSignature = lockedVoice.signature(),
+                ),
+            ),
+            createdAtEpochMs = 1_700_000_000_000L,
+            updatedAtEpochMs = 1_700_000_005_000L,
+            updatedAtIso = "2026-12-29T12:00:00Z",
+            isArchived = false,
+        )
+
+        val encoded = FirestoreCodec.toFirestoreMap(conversation)
+
+        assertFalse(
+            "localAudioPath and secrets must never appear in serialized conversation map",
+            FirestoreCodec.containsForbiddenCloudKey(encoded),
+        )
+        assertFalse(encoded.toString().contains("localAudioPath"))
+        assertFalse(encoded.toString().contains("/audio_cache/"))
+
+        val decoded = FirestoreCodec.fromFirestoreConversationMap(encoded)
+        assertNotNull(decoded)
+        assertEquals(conversation.sanitizedForCloud(), decoded)
+        assertNull(decoded!!.messages[1].localAudioPath)
+        assertEquals(lockedVoice, decoded.lockedVoiceProfile)
+        assertEquals(WorkType.BOOK, decoded.work.workType)
+    }
+
+    @Test
+    fun movieConversationRoundTripPreservesDirectorMetadataAndFilmCitations() {
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val rashomon = kurosawa.defaultWorks.first()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = kurosawa,
+            conversationId = "conv-movie-1",
+            settings = AppSettings(
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            ),
+        )
+
+        val conversation = Conversation(
+            id = "conv-movie-1",
+            title = "Akira Kurosawa — Rashomon",
+            creator = kurosawa,
+            work = rashomon.copy(
+                activeReference = ContextReference(
+                    workType = WorkType.MOVIE,
+                    workTitle = "Rashomon",
+                    sectionOrScene = "Woodcutter's walk into the grove",
+                    pageOrTimestamp = "00:11:40",
+                    excerptOrPlotline = "Camera tilts straight into the sun through the leaves.",
+                ),
+            ),
+            lockedVoiceProfile = lockedVoice,
+            messages = listOf(
+                ChatMessage(
+                    id = "m1",
+                    role = MessageRole.CREATOR,
+                    text = "We pointed the lens into the sun because human ego distorts even clear light.",
+                    createdAtEpochMs = 1_700_000_100_000L,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Something Like an Autobiography",
+                            location = "Rashomon chapter",
+                            note = "Shooting directly into sunlight in Nara forest",
+                            sourceType = PrimarySourceType.DIRECTOR_ESSAY_OR_BOOK,
+                        ),
+                    ),
+                    localAudioPath = "/tmp/local-clip.wav",
+                    voiceSignature = lockedVoice.signature(),
+                ),
+            ),
+            createdAtEpochMs = 1_700_000_100_000L,
+            updatedAtEpochMs = 1_700_000_100_000L,
+            updatedAtIso = "2026-12-29T13:00:00Z",
+        )
+
+        val encoded = FirestoreCodec.toFirestoreMap(conversation)
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(encoded))
+
+        val decoded = FirestoreCodec.fromFirestoreConversationMap(encoded)
+        assertNotNull(decoded)
+        assertEquals(conversation.sanitizedForCloud(), decoded)
+        assertEquals(WorkType.MOVIE, decoded!!.creator.workType)
+        assertEquals(WorkType.MOVIE, decoded.work.workType)
+        assertEquals(PrimarySourceType.DIRECTOR_ESSAY_OR_BOOK, decoded.messages.single().citations.single().sourceType)
+        assertNull(decoded.messages.single().localAudioPath)
+    }
+
+    @Test
+    fun savedReferenceRoundTripWorksForBothBooksAndMovies() {
+        val movieRef = SavedReference(
+            id = "ref-stalker-1",
+            creatorId = "andrei-tarkovsky",
+            creatorName = "Andrei Tarkovsky",
+            workType = WorkType.MOVIE,
+            reference = ContextReference(
+                workType = WorkType.MOVIE,
+                workTitle = "Stalker",
+                sectionOrScene = "Rain inside the Zone",
+                pageOrTimestamp = "01:48:00",
+                excerptOrPlotline = "Long take over submerged relics under shallow water.",
+                readerQuestionContext = "Why linger so long on objects beneath water?",
+            ),
+            savedAtEpochMs = 1_700_000_500_000L,
+            updatedAtIso = "2026-12-29T14:00:00Z",
+        )
+
+        val encoded = FirestoreCodec.toFirestoreMap(movieRef)
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(encoded))
+        val decoded = FirestoreCodec.fromFirestoreReferenceMap(encoded)
+        assertEquals(movieRef, decoded)
+    }
+
+    @Test
+    fun containsForbiddenCloudKeyDetectsNestedSecrets() {
+        val nested = mapOf(
+            "id" to "c1",
+            "messages" to listOf(
+                mapOf("id" to "m1", "localAudioPath" to "/cache/m1.wav"),
+            ),
+        )
+        assertTrue(FirestoreCodec.containsForbiddenCloudKey(nested))
+        assertTrue(FirestoreCodec.containsForbiddenCloudKey(mapOf("geminiApiKey" to "secret")))
+        assertTrue(FirestoreCodec.containsForbiddenCloudKey(mapOf("firebaseConfigOverride" to emptyMap<String, Any>())))
+    }
+
+    @Test
+    fun translatedBookConversationRoundTripsIsbnTranslatorVoiceAndPerspective() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val haysEdition = CuratedCatalog.findBookByIsbn("9780812968255")!!.work
+        val settings = AppSettings()
+        val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-isbn-1", settings)
+        val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
+            work = haysEdition,
+            authorVoice = authorVoice,
+            settings = settings,
+            conversationId = "conv-isbn-1",
+        )!!
+
+        val conversation = Conversation(
+            id = "conv-isbn-1",
+            title = "Marcus Aurelius — Meditations (Gregory Hays)",
+            creator = marcus,
+            work = haysEdition,
+            lockedVoiceProfile = authorVoice,
+            lockedTranslatorVoiceProfile = translatorVoice,
+            activeSpeakerPerspective = SpeakerPerspective.TRANSLATOR,
+            messages = listOf(
+                ChatMessage(
+                    id = "m-trans-1",
+                    role = MessageRole.CREATOR,
+                    text = "In Greek, Marcus writes tersely without rhetorical polish; I kept the English equally spare.",
+                    createdAtEpochMs = 1_700_000_200_000L,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Meditations (Modern Library, 2002)",
+                            location = "Introduction",
+                            note = "Hays on rendering Koine Greek notebook syntax",
+                            sourceType = PrimarySourceType.TRANSLATOR_NOTES,
+                        ),
+                    ),
+                    localAudioPath = "/cache/m-trans-1.wav",
+                    voiceSignature = translatorVoice.signature(),
+                    speakerPerspective = SpeakerPerspective.TRANSLATOR,
+                    speakerDisplayName = "Gregory Hays",
+                ),
+            ),
+            createdAtEpochMs = 1_700_000_200_000L,
+            updatedAtEpochMs = 1_700_000_200_000L,
+            updatedAtIso = "2026-12-29T23:40:00Z",
+        )
+
+        val encoded = FirestoreCodec.toFirestoreMap(conversation)
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(encoded))
+
+        val decoded = FirestoreCodec.fromFirestoreConversationMap(encoded)
+        assertNotNull(decoded)
+        assertEquals(conversation.sanitizedForCloud(), decoded)
+        assertEquals("9780812968255", decoded!!.work.normalizedIsbn)
+        assertEquals("Gregory Hays", decoded.work.translatorName)
+        assertEquals("Koine Greek", decoded.work.originalLanguage)
+        assertEquals(translatorVoice, decoded.lockedTranslatorVoiceProfile)
+        assertEquals(SpeakerPerspective.TRANSLATOR, decoded.activeSpeakerPerspective)
+        assertEquals(SpeakerPerspective.TRANSLATOR, decoded.messages.single().speakerPerspective)
+        assertEquals("Gregory Hays", decoded.messages.single().speakerDisplayName)
+        assertNull(decoded.messages.single().localAudioPath)
+    }
+}

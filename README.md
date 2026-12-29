@@ -1,0 +1,104 @@
+# Memories
+
+> **AI-Generated Project & Runtime AI Disclaimer:** This project — including its source code, Jetpack Compose UI, curated archive metadata, and documentation — is **AI-generated**, guided by human product direction and review. At runtime, Memories uses the **Google Gemini API** (Bring Your Own Key) to extrapolate conversational replies strictly from primary sources and synthesize speech via Gemini TTS. Responses and spoken voices are AI-generated interpretive companions — **never** real communications or verbatim transcripts from historical or living authors, directors, or translators — and may occasionally contain inaccuracies.
+
+An Android voice-and-text companion for talking directly with the **author of a book you are reading** (with **side-by-side Translator Perspective** organized by **ISBN** for translated editions, such as Marcus Aurelius's *Meditations* in Gregory Hays's vs. Robin Hard's translation) or the **director of a movie you are watching** (such as Akira Kurosawa on *Rashomon* or Andrei Tarkovsky on *Stalker*). Pin a passage or confusing scene, ask your question aloud or in text, and hear a primary-source-grounded response delivered in a **strictly consistent Gemini TTS voice** with dignified, historically grounded accents.
+
+## Screenshots
+
+| Archive · Books (by ISBN) & Movies | Side-by-Side Author & Translator (*Meditations*) | Movie Chat · Akira Kurosawa (*Rashomon*) | Settings · Voice, Firebase Sync & AI Disclosure |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/01_library_books_movies.png" alt="Memories Archive screen showing All, Books, and Movies filters, ISBN search, subtle AI primary-source notice, recent dialogues, and curated books disambiguated by ISBN alongside film directors" width="240" /> | <img src="docs/screenshots/02_chat_book_author.png" alt="Book conversation with Marcus Aurelius showing the side-by-side Author (Charon, Original Koine Greek) and Translator (Gregory Hays, Iapetus, ISBN 978-0-8129-6825-5) switcher, pinned passage, inline Gemini TTS players, primary-source citations, and extrapolation note" width="240" /> | <img src="docs/screenshots/03_chat_movie_director.png" alt="Movie conversation with Akira Kurosawa about Rashomon showing locked Sadaltager voice bar, pinned Grove Testimony scene, primary-source citations, and extrapolation note honoring intentional ambiguity" width="240" /> | <img src="docs/screenshots/04_settings_voice_firebase.png" alt="Memories Settings screen showing Voice and Accent defaults, Firebase Cloud Sync card with privacy summary, and the About Memories AI Disclosure card" width="240" /> |
+
+## Key Features
+
+- **Books & Movies Companion (`WorkType.BOOK` & `WorkType.MOVIE`)**:
+  - Pin a specific **book passage** (chapter/section, page, quote, plus edition ISBN) or **movie scene / plotline** (scene label, runtime timestamp, dialogue or confusing plotline) directly into the conversation header and bookmark favorite passages or scenes for later.
+  - Talk via **Android SpeechRecognizer microphone input** or the **text composer**, with graceful fallback if speech recognition is unavailable or microphone permission is denied.
+- **Book ISBN Disambiguation & Side-by-Side Author / Translator Perspective**:
+  - **Organize Books by ISBN (`IsbnUtils`):** Books are organized and searchable by validated **ISBN-10 / ISBN-13** so distinct translations of the same work (such as *Meditations* translated by Gregory Hays `ISBN 978-0-8129-6825-5` vs. Robin Hard `ISBN 978-0-1995-7320-2`) never collide.
+  - **Author Perspective (`SpeakerPerspective.CREATOR`) — Original Text & Multi-Translation Triangulation:** The author is **not** confined to any single English translation. They extrapolate directly from the **original-language primary text** (Koine Greek, Russian, Classical Japanese, Latin, etc.) and surviving corpus, and may triangulate across multiple scholarly translations or note where your ISBN edition shifts nuance.
+  - **Translator Perspective (`SpeakerPerspective.TRANSLATOR`) — Strictly Scoped to Their Edition / ISBN:** Switch side-by-side to the edition's translator (with 1-tap **"Ask [Translator]"** passage comparison) to hear why *they* rendered the original-language passage the way they did, grounded strictly in their own introduction, notes, glossary, and the source text — never speaking on behalf of other translators' editions.
+  - **Dual Locked Gemini TTS Voices:** Translated book conversations lock **two distinct Gemini TTS voice profiles** (`lockedVoiceProfile` for the Author and `lockedTranslatorVoiceProfile` for the Translator) so each speaker sounds unmistakably distinct and stays strictly consistent across every turn.
+- **Strict Primary-Source Fidelity & No Invented Interpretations**:
+  - **Books (Authors & Translators):** Extrapolates strictly from the author's surviving works, letters, journals, notebooks, treatises, original-language text, and (in Translator mode) the translator's own edition notes — explicitly forbidding Reddit, Quora, blogs, forums, and secondary third-party commentaries.
+  - **Movies (Directors):** Grounds creative and narrative discussions strictly in the film itself (screenplay, dialogue, visual framing, editing, motifs, score) and the director's own primary materials (recorded interviews, commentaries, essays/books such as *Sculpting in Time* or *Something Like an Autobiography*, production notes) — explicitly forbidding Reddit fan theories, YouTube "ending explained" videos, online forums, and third-party critics.
+  - **No Invented Interpretations & Intentional Ambiguity:** Neither authors, directors, nor translators ever fabricate hidden meanings, canon backstories, or definitive "answers" when primary sources do not settle a question. Whenever an author or director left a passage, symbol, motif, or plotline **deliberately vague, unresolved, or open to the reader's or viewer's own interpretation**, Memories explicitly says so, points only to concrete primary evidence, and leaves the interpretation to you.
+  - Every reply can surface expandable **Primary Sources** citations and an **Extrapolation Note** clarifying how the response connects to primary evidence or deliberate ambiguity.
+- **Strictly Consistent Gemini TTS Voices & Reasonable Accents**:
+  - Powered by **Gemini 3.8 TTS** (`gemini-3.8-flash-lite-tts` default, automatic failover to `gemini-3.8-flash-tts`), keeping verbatim spoken prose cleanly separated from acting/accent notes via `speechMetadata.style` so directives are never spoken aloud.
+  - **Locked Per-Conversation `VoiceProfile`:** At conversation creation, Memories locks the Gemini voice name, deterministic positive 31-bit `voiceSeed`, `languageCode`, sticky `ttsModel`, and immutable `accentDirective` onto the conversation. Changing global Settings later never drifts the voice of an existing conversation.
+  - **Configurable Dignified Accents:** Choose **Historically Grounded**, **Subtle Hint**, or **Neutral** accent policy and **Off / Subtle / Moderate / Expressive** intensity, plus optional **Gemini 3.8 Prompted Voice Design** (`POST /v1beta/voices`) with automatic expiration handling and clean fallback to the locked prebuilt voice.
+  - Plays WAV/MP3 directly and wraps raw 24 kHz 16-bit LE mono PCM into standard 44-byte RIFF/WAVE files cached locally per conversation for instant replay.
+- **Curated Archive + Custom Books & Movies**:
+  - Start immediately with **11 curated creators** (6 book authors across 9 ISBN-disambiguated book editions, plus 5 film directors) or tap **+ New Work** to create any custom Book + Author (with optional ISBN-10/13, edition, original language, and translator metadata) or Movie + Director across all **30 verified Gemini prebuilt studio voices**.
+- **Local-First Persistence & Optional Firebase Cloud Sync (Penpal Parity)**:
+  - Works 100% offline/locally via **Jetpack DataStore** and atomic local JSON storage — no `google-services.json` required.
+  - Optional **Firebase Auth** (native Google Sign-In via Jetpack Credential Manager, or Anonymous Sign-In fallback) + **Cloud Firestore** sync initialized programmatically via `FirebaseOptions.Builder` (mirroring [Penpal](https://github.com/frgorp/penpal)).
+  - **Privacy & Secret Invariants:** Your BYOK `geminiApiKey` and local Firebase overrides are **never** uploaded to Firestore, zero user PII is stored on `users/{uid}`, device-local audio cache paths are stripped before upload and restored on merge, and preferences merge per-key via UTC ISO-8601 Last-Write-Wins (with a 5-minute future clock-drift guard).
+
+## Curated Archive
+
+| Medium | Creator | Featured Work(s) & ISBN Edition(s) | Translator (Side-by-Side) | Locked Gemini Voice | Accent & Delivery Profile |
+| --- | --- | --- | --- | --- | --- |
+| Book · Author | **Marcus Aurelius** | *Meditations* (`978-0-8129-6825-5`, Modern Library 2002)<br>*Meditations* (`978-0-1995-7320-2`, Oxford World's Classics 2011) | **Gregory Hays**<br>**Robin Hard** | `Charon` (Male) | Measured Roman / Mediterranean Stoic cadence |
+| Book · Author | **Jane Austen** | *Pride and Prejudice* (`978-0-1414-3951-8`)<br>*Persuasion* (`978-0-1414-3968-6`) | Original English | `Gacrux` (Female) | Refined early-19th-century Hampshire English |
+| Book · Author | **Mary Shelley** | *Frankenstein* (`978-0-1414-3947-1`) | Original English | `Vindemiatrix` (Female) | Articulate Romantic-era London English |
+| Book · Author | **Seneca the Younger** | *Letters from a Stoic* (`978-0-1404-4210-6`, Penguin Classics) | **Robin Campbell** | `Rasalgethi` (Male) | Poised Hispano-Roman rhetorical cadence |
+| Book · Author | **Murasaki Shikibu** | *The Tale of Genji* (`978-0-1424-3714-8`, Penguin Classics 2001) | **Royall Tyler** | `Achernar` (Female) | Poised Japanese-inflected Heian cadence |
+| Book · Author | **Fyodor Dostoevsky** | *The Brothers Karamazov* (`978-0-3745-2837-9`, FSG 2002)<br>*Crime and Punishment* (`978-0-6797-3450-5`, Vintage 1993) | **Richard Pevear & Larissa Volokhonsky** | `Algenib` (Male) | Contemplative 19th-century Russian-inflected English |
+| Movie · Director | **Akira Kurosawa** | *Rashomon* (1950), *Ikiru* (1952) | — | `Sadaltager` (Male) | Thoughtful Japanese-inflected director cadence |
+| Movie · Director | **Andrei Tarkovsky** | *Stalker* (1979) | — | `Enceladus` (Male) | Contemplative Russian-inflected cadence |
+| Movie · Director | **Alfred Hitchcock** | *Vertigo* (1958) | — | `Umbriel` (Male) | Dry, measured London English cadence |
+| Movie · Director | **Christopher Nolan** | *Memento* (2000), *Inception* (2010) | — | `Iapetus` (Male) | Crisp, articulate British English cadence |
+| Movie · Director | **Ingmar Bergman** | *The Seventh Seal* (1957) | — | `Schedar` (Male) | Quiet Swedish-inflected dramatic intensity |
+
+## Configuration & Firebase Setup
+
+Memories builds and runs locally with **zero checked-in secrets** and **no `google-services.json`**.
+
+1. **Android SDK (`local.properties`):**
+   ```bash
+   cp local.properties.example local.properties
+   # Edit local.properties so sdk.dir points to your Android SDK (Platform 35 + Build-Tools 35.0.0)
+   ```
+2. **Optional build-time `.env` configuration** (gitignored; shell environment variables take precedence over `.env`, and matching `EXPO_PUBLIC_*` Penpal variables are accepted as a lower-priority fallback):
+   ```bash
+   cp .env.example .env
+   ```
+   - `MEMORIES_GEMINI_API_KEY` — optional build-time default (you can also enter/update your BYOK key directly in the app's **Settings** screen; it is never synced to Firestore).
+   - `MEMORIES_FIREBASE_API_KEY` / `MEMORIES_FIREBASE_ANDROID_API_KEY`, `MEMORIES_FIREBASE_PROJECT_ID`, `MEMORIES_FIREBASE_APP_ID` / `MEMORIES_FIREBASE_ANDROID_APP_ID`, `MEMORIES_FIREBASE_STORAGE_BUCKET`, `MEMORIES_FIREBASE_MESSAGING_SENDER_ID`, `MEMORIES_GOOGLE_WEB_CLIENT_ID` — optional Firebase Auth & Cloud Firestore configuration (can also be supplied at runtime under **Settings → Firebase Cloud Sync → Runtime Firebase Configuration**).
+3. **Deploy Firestore Security Rules (`firestore.rules`):**
+   Enable **Authentication** (Google and/or Anonymous) and **Cloud Firestore** in the Firebase Console, then deploy [`firestore.rules`](firestore.rules) to restrict `users/{userId}` and its `meta/`, `conversations/`, `references/`, and `passages/` subcollections strictly to `request.auth != null && request.auth.uid == userId`.
+
+## Building, Testing & Regenerating Screenshots
+
+Requires **JDK 17** and **Android SDK 35** (`compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`).
+
+```bash
+# Point JAVA_HOME to JDK 17 and ANDROID_HOME to Android SDK 35 if not already set in your shell
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+
+# Run all JVM + Robolectric unit tests
+./gradlew :app:testDebugUnitTest
+
+# Build debug APK and run Android Lint
+./gradlew :app:assembleDebug :app:lintDebug
+
+# Regenerate the 4 portrait README screenshots headlessly via Roborazzi + Robolectric
+./gradlew :app:testDebugUnitTest -Dmemories.recordScreenshots=true --tests "*ReadmeScreenshotTest"
+```
+
+Install the debug APK onto a connected device via ADB:
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+See [`AGENTS.md`](AGENTS.md) for the complete architecture guide, non-negotiable design invariants, and key files map.
+
+## AI-Generated Project & Runtime AI Disclosure
+
+This project — including its Kotlin source code, Jetpack Compose interface, curated primary-source catalog, test suites, and documentation — is **AI-generated**, directed and reviewed by a human developer.
+
+At runtime, Memories calls the **Google Gemini API** (using your own API key) for primary-source-grounded dialogue and Gemini TTS speech synthesis. While prompts explicitly prohibit invented interpretations, secondary forum/critic consensus, and anachronisms — and instruct personas (authors, directors, and edition translators) to state clearly when an author or director left a work open to interpretation — AI models can still make occasional mistakes. Treat Memories as an exploratory reading and viewing companion rather than an authoritative scholarly transcript.

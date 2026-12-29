@@ -1,12 +1,14 @@
 package com.frgorp.memories.model
 
-import com.frgorp.memories.di.InMemoryConversationRepository
+import com.frgorp.memories.data.local.LocalConversationRepository
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
+import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,7 +76,7 @@ class ModelContractTest {
     @Test
     fun syncableSettingsNeverContainGeminiApiKeyOrFirebaseOverride() {
         val local = AppSettings(
-            geminiApiKey = "AIza-LOCAL-SECRET-NEVER-SYNC",
+            geminiApiKey = "test-local-gemini-secret-never-sync",
             chatModel = GeminiModels.HIGH_REASONING_CHAT_MODEL,
             ttsModel = GeminiModels.STUDIO_TTS_MODEL,
             accentPolicy = AccentPolicy.SUBTLE_HINT,
@@ -89,13 +91,13 @@ class ModelContractTest {
         val syncable = local.toSyncableSettings()
         val encoded = json.encodeToString(syncable)
 
-        assertFalse("Gemini API key must never appear in syncable JSON", encoded.contains("AIza-LOCAL-SECRET"))
+        assertFalse("Gemini API key must never appear in syncable JSON", encoded.contains("test-local-gemini-secret"))
         assertFalse("Firebase override must never appear in syncable JSON", encoded.contains("firebase-key"))
 
         val mergedBack = local.applySyncableSettings(
             syncable.copy(accentPolicy = AccentPolicy.NEUTRAL),
         )
-        assertEquals("AIza-LOCAL-SECRET-NEVER-SYNC", mergedBack.geminiApiKey)
+        assertEquals("test-local-gemini-secret-never-sync", mergedBack.geminiApiKey)
         assertEquals("memories-test", mergedBack.firebaseConfigOverride?.projectId)
         assertEquals(AccentPolicy.NEUTRAL, mergedBack.accentPolicy)
     }
@@ -219,72 +221,211 @@ class ModelContractTest {
 
     @Test
     fun conversationRepositorySupportsVoiceSignatureClearableDesignAndReferenceCloudUpsert() = runTest {
-        val repo = InMemoryConversationRepository()
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
-        val rashomon = kurosawa.defaultWorks.first()
-        val locked = CuratedCatalog.resolveVoiceProfileForConversation(
-            creator = kurosawa,
-            conversationId = "conv-kurosawa",
-            settings = AppSettings(),
-        )
+        val tempDir = Files.createTempDirectory("memories-contract-test").toFile()
+        try {
+            val repo = LocalConversationRepository(storageDir = tempDir)
+            val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+            val rashomon = kurosawa.defaultWorks.first()
+            val locked = CuratedCatalog.resolveVoiceProfileForConversation(
+                creator = kurosawa,
+                conversationId = "conv-kurosawa",
+                settings = AppSettings(),
+            )
 
-        repo.createConversation(
-            creator = kurosawa,
-            work = rashomon,
-            lockedVoiceProfile = locked,
-            conversationId = "conv-kurosawa",
-        )
-        repo.appendMessage(
-            conversationId = "conv-kurosawa",
-            message = ChatMessage(
-                id = "msg-1",
-                role = MessageRole.CREATOR,
-                text = "Notice how the sunlight breaks through the trees.",
-                createdAtEpochMs = 1000L,
-            ),
-        )
+            repo.createConversation(
+                creator = kurosawa,
+                work = rashomon,
+                lockedVoiceProfile = locked,
+                conversationId = "conv-kurosawa",
+            )
+            repo.appendMessage(
+                conversationId = "conv-kurosawa",
+                message = ChatMessage(
+                    id = "msg-1",
+                    role = MessageRole.CREATOR,
+                    text = "Notice how the sunlight breaks through the trees.",
+                    createdAtEpochMs = 1000L,
+                ),
+            )
 
-        val sig = locked.signature()
-        repo.updateMessageAudioPath(
-            conversationId = "conv-kurosawa",
-            messageId = "msg-1",
-            localAudioPath = "/tmp/msg-1.wav",
-            voiceSignature = sig,
-        )
-        val msgAfterAudio = repo.conversations.value.single().messages.single()
-        assertEquals("/tmp/msg-1.wav", msgAfterAudio.localAudioPath)
-        assertEquals(sig, msgAfterAudio.voiceSignature)
+            val sig = locked.signature()
+            repo.updateMessageAudioPath(
+                conversationId = "conv-kurosawa",
+                messageId = "msg-1",
+                localAudioPath = "/tmp/msg-1.wav",
+                voiceSignature = sig,
+            )
+            val msgAfterAudio = repo.conversations.value.single().messages.single()
+            assertEquals("/tmp/msg-1.wav", msgAfterAudio.localAudioPath)
+            assertEquals(sig, msgAfterAudio.voiceSignature)
 
-        // Set and then clear optional Gemini 3.8 prompted voice design without altering locked base fields
-        repo.updateLockedVoiceProfileDesign("conv-kurosawa", "voice_custom_123", "2027-01-01T00:00:00Z")
-        assertEquals("voice_custom_123", repo.conversations.value.single().lockedVoiceProfile.designedVoiceId)
+            // Set and then clear optional Gemini 3.8 prompted voice design without altering locked base fields
+            repo.updateLockedVoiceProfileDesign("conv-kurosawa", "voice_custom_123", "2027-01-01T00:00:00Z")
+            assertEquals("voice_custom_123", repo.conversations.value.single().lockedVoiceProfile.designedVoiceId)
 
-        repo.updateLockedVoiceProfileDesign("conv-kurosawa", null, null)
-        val afterClear = repo.conversations.value.single().lockedVoiceProfile
-        assertNull(afterClear.designedVoiceId)
-        assertNull(afterClear.designedVoiceExpiresAtIso)
-        assertEquals(locked.prebuiltVoiceName, afterClear.prebuiltVoiceName)
-        assertEquals(locked.voiceSeed, afterClear.voiceSeed)
-        assertEquals(locked.accentDirective, afterClear.accentDirective)
-        assertEquals(locked.ttsModel, afterClear.ttsModel)
+            repo.updateLockedVoiceProfileDesign("conv-kurosawa", null, null)
+            val afterClear = repo.conversations.value.single().lockedVoiceProfile
+            assertNull(afterClear.designedVoiceId)
+            assertNull(afterClear.designedVoiceExpiresAtIso)
+            assertEquals(locked.prebuiltVoiceName, afterClear.prebuiltVoiceName)
+            assertEquals(locked.voiceSeed, afterClear.voiceSeed)
+            assertEquals(locked.accentDirective, afterClear.accentDirective)
+            assertEquals(locked.ttsModel, afterClear.ttsModel)
 
-        // Upsert saved references from cloud
-        val ref = SavedReference(
-            id = "ref-1",
-            creatorId = kurosawa.id,
-            creatorName = kurosawa.name,
-            workType = WorkType.MOVIE,
-            reference = ContextReference(
+            // Upsert saved references from cloud
+            val ref = SavedReference(
+                id = "ref-1",
+                creatorId = kurosawa.id,
+                creatorName = kurosawa.name,
                 workType = WorkType.MOVIE,
-                workTitle = "Rashomon",
-                sectionOrScene = "Rain gate opening",
-                pageOrTimestamp = "00:03:20",
-            ),
-            savedAtEpochMs = 2000L,
-            updatedAtIso = "2026-12-29T23:00:00Z",
+                reference = ContextReference(
+                    workType = WorkType.MOVIE,
+                    workTitle = "Rashomon",
+                    sectionOrScene = "Rain gate opening",
+                    pageOrTimestamp = "00:03:20",
+                ),
+                savedAtEpochMs = 2000L,
+                updatedAtIso = "2026-12-29T23:00:00Z",
+            )
+            repo.upsertReferencesFromCloud(listOf(ref))
+            assertEquals(1, repo.savedReferences.value.size)
+            assertEquals("ref-1", repo.savedReferences.value.single().id)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun isbnUtilsNormalizesValidatesFormatsAndDisambiguates() {
+        assertEquals("9780812968255", IsbnUtils.normalizeIsbn("ISBN-13: 978-0-8129-6825-5"))
+        assertEquals("080442957X", IsbnUtils.normalizeIsbn("0-8044-2957-x"))
+
+        assertTrue(IsbnUtils.isValidIsbn("978-0-8129-6825-5"))
+        assertTrue(IsbnUtils.isValidIsbn("9780199573202"))
+        assertTrue(IsbnUtils.isValidIsbn("0-8044-2957-X"))
+        assertFalse(IsbnUtils.isValidIsbn("9780812968254")) // wrong check digit
+        assertFalse(IsbnUtils.isValidIsbn("0-8044-2957-9")) // wrong check digit
+        assertFalse(IsbnUtils.isValidIsbn("12345"))
+
+        assertEquals("978-0-8129-6825-5", IsbnUtils.formatIsbnDisplay("9780812968255"))
+        assertEquals("0-8044-2957-X", IsbnUtils.formatIsbnDisplay("080442957x"))
+        assertEquals("not-an-isbn", IsbnUtils.formatIsbnDisplay("  not-an-isbn  "))
+
+        assertEquals(
+            "isbn:9780812968255",
+            IsbnUtils.disambiguationKey("Meditations", "Marcus Aurelius", "978-0-8129-6825-5"),
         )
-        repo.upsertReferencesFromCloud(listOf(ref))
-        assertEquals(1, repo.savedReferences.value.size)
-        assertEquals("ref-1", repo.savedReferences.value.single().id)
+        assertEquals(
+            "work:meditations::marcus-aurelius",
+            IsbnUtils.disambiguationKey("Meditations", "Marcus Aurelius", ""),
+        )
+    }
+
+    @Test
+    fun curatedBooksHaveValidIsbnsAndDisambiguateMeditationsEditions() {
+        val allBookEditions = CuratedCatalog.curatedBookEditions()
+        assertTrue(allBookEditions.isNotEmpty())
+
+        for (entry in allBookEditions) {
+            assertTrue(
+                "Expected valid ISBN for ${entry.work.title} (${entry.work.editionLabel}): ${entry.work.isbn}",
+                IsbnUtils.isValidIsbn(entry.work.isbn),
+            )
+            assertTrue(entry.work.originalLanguage.isNotBlank())
+        }
+
+        val hays = CuratedCatalog.findBookByIsbn("978-0-8129-6825-5")
+        val hard = CuratedCatalog.findBookByIsbn("9780199573202")
+        assertNotNull(hays)
+        assertNotNull(hard)
+        assertEquals("Gregory Hays", hays!!.work.translatorName)
+        assertEquals("Robin Hard", hard!!.work.translatorName)
+        assertNotEquals(hays.disambiguationKey, hard.disambiguationKey)
+
+        val grouped = CuratedCatalog.booksOrganizedByIsbn()
+        assertTrue(grouped.any { it.normalizedIsbn == "9780812968255" })
+        assertTrue(grouped.any { it.normalizedIsbn == "9780199573202" })
+        assertTrue(grouped.any { it.normalizedIsbn == "9780374528379" })
+
+        val austen = CuratedCatalog.findBookByIsbn("9780141439518")!!
+        assertFalse(austen.work.isTranslation)
+        assertEquals("English", austen.work.originalLanguage)
+    }
+
+    @Test
+    fun resolveTranslatorVoiceProfileIsNullForNonTranslationsAndDistinctForTranslations() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val haysEdition = CuratedCatalog.findBookByIsbn("9780812968255")!!.work
+        val austen = CuratedCatalog.findById("jane-austen")!!
+        val pride = austen.defaultWorks.first()
+
+        val settings = AppSettings()
+        val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-hays", settings)
+        val translatorVoice1 = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
+            work = haysEdition,
+            authorVoice = authorVoice,
+            settings = settings,
+            conversationId = "conv-hays",
+        )
+        val translatorVoice2 = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
+            work = haysEdition,
+            authorVoice = authorVoice,
+            settings = settings,
+            conversationId = "conv-hays",
+        )
+
+        assertNotNull(translatorVoice1)
+        assertEquals(translatorVoice1, translatorVoice2)
+        assertTrue(GeminiVoiceCatalog.isValidPrebuiltVoice(translatorVoice1!!.prebuiltVoiceName))
+        assertNotEquals(authorVoice.prebuiltVoiceName, translatorVoice1.prebuiltVoiceName)
+        assertNotEquals(authorVoice.voiceSeed, translatorVoice1.voiceSeed)
+        assertTrue(translatorVoice1.voiceSeed > 0)
+
+        val austenVoice = CuratedCatalog.resolveVoiceProfileForConversation(austen, "conv-austen", settings)
+        assertNull(CuratedCatalog.resolveTranslatorVoiceProfileForConversation(pride, austenVoice, settings))
+    }
+
+    @Test
+    fun localRepositoryPersistsLockedTranslatorVoiceAndActiveSpeakerPerspective() = runTest {
+        val tempDir = Files.createTempDirectory("memories-translator-repo").toFile()
+        try {
+            val repo = LocalConversationRepository(storageDir = tempDir)
+            val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+            val haysWork = CuratedCatalog.findBookByIsbn("9780812968255")!!.work
+            val settings = AppSettings()
+            val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-trans-1", settings)
+            val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
+                work = haysWork,
+                authorVoice = authorVoice,
+                settings = settings,
+                conversationId = "conv-trans-1",
+            )!!
+
+            val created = repo.createConversation(
+                creator = marcus,
+                work = haysWork,
+                lockedVoiceProfile = authorVoice,
+                lockedTranslatorVoiceProfile = translatorVoice,
+                conversationId = "conv-trans-1",
+            )
+            assertTrue(created.supportsTranslatorPerspective)
+            assertEquals(SpeakerPerspective.CREATOR, created.activeSpeakerPerspective)
+            assertEquals(translatorVoice, created.voiceProfileFor(SpeakerPerspective.TRANSLATOR))
+
+            repo.updateActiveSpeakerPerspective("conv-trans-1", SpeakerPerspective.TRANSLATOR)
+            assertEquals(SpeakerPerspective.TRANSLATOR, repo.conversations.value.single().activeSpeakerPerspective)
+
+            repo.updateLockedTranslatorVoiceProfileDesign("conv-trans-1", "voice_trans_99", "2027-03-01T00:00:00Z")
+            assertEquals("voice_trans_99", repo.conversations.value.single().lockedTranslatorVoiceProfile?.designedVoiceId)
+
+            repo.updateLockedTranslatorVoiceProfileDesign("conv-trans-1", null, null)
+            val cleared = repo.conversations.value.single().lockedTranslatorVoiceProfile!!
+            assertNull(cleared.designedVoiceId)
+            assertNull(cleared.designedVoiceExpiresAtIso)
+            assertEquals(translatorVoice.prebuiltVoiceName, cleared.prebuiltVoiceName)
+            assertEquals(translatorVoice.voiceSeed, cleared.voiceSeed)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

@@ -1,0 +1,855 @@
+package com.frgorp.memories.ui
+
+import com.frgorp.memories.di.AppContainer
+import com.frgorp.memories.domain.AudioPlayer
+import com.frgorp.memories.domain.CloudSyncService
+import com.frgorp.memories.domain.ConversationRepository
+import com.frgorp.memories.domain.CreatorChatService
+import com.frgorp.memories.domain.CreatorReply
+import com.frgorp.memories.domain.DesignedVoiceResult
+import com.frgorp.memories.domain.GeminiTtsService
+import com.frgorp.memories.domain.MemoriesException
+import com.frgorp.memories.domain.SettingsRepository
+import com.frgorp.memories.domain.VoiceRecognizer
+import com.frgorp.memories.model.AccentIntensity
+import com.frgorp.memories.model.AccentPolicy
+import com.frgorp.memories.model.AppSettings
+import com.frgorp.memories.model.AuthUser
+import com.frgorp.memories.model.ChatMessage
+import com.frgorp.memories.model.ContextReference
+import com.frgorp.memories.model.Conversation
+import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.CuratedCatalog
+import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.SavedReference
+import com.frgorp.memories.model.SourceCitation
+import com.frgorp.memories.model.SpeakerPerspective
+import com.frgorp.memories.model.SpeechAudioState
+import com.frgorp.memories.model.SyncStatus
+import com.frgorp.memories.model.SyncableSettings
+import com.frgorp.memories.model.SynthesizedAudio
+import com.frgorp.memories.model.VoiceGender
+import com.frgorp.memories.model.VoiceInputState
+import com.frgorp.memories.model.VoiceProfile
+import com.frgorp.memories.model.WorkContext
+import com.frgorp.memories.model.WorkType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.time.Instant
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MemoriesViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun startCuratedConversationLocksVoiceAndNavigatesToChat() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.destination is MemoriesDestination.Chat)
+        val active = state.activeConversation
+        assertNotNull(active)
+        assertEquals("Marcus Aurelius", active!!.creator.name)
+        assertEquals("Meditations", active.work.title)
+        assertEquals("Charon", active.lockedVoiceProfile.prebuiltVoiceName)
+        assertEquals(
+            VoiceProfile.deterministicSeedFrom("marcus-aurelius:${active.id}"),
+            active.lockedVoiceProfile.voiceSeed,
+        )
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun sendMessageAppendsCitedReplyTriggersAutoSpeakAndRecordsVoiceSignature() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        viewModel.startCuratedConversation(kurosawa, kurosawa.defaultWorks.first())
+        advanceUntilIdle()
+
+        val pinnedScene = ContextReference(
+            workType = WorkType.MOVIE,
+            workTitle = "Rashomon",
+            sectionOrScene = "Grove Testimony",
+            pageOrTimestamp = "00:38:10",
+            excerptOrPlotline = "Why do all four accounts contradict each other?",
+        )
+        viewModel.updatePinnedReference(pinnedScene)
+        advanceUntilIdle()
+
+        viewModel.updateComposerText("Is there a hidden factual truth in the grove?")
+        viewModel.sendMessage()
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertEquals(2, conv.messages.size)
+        assertEquals(MessageRole.USER, conv.messages[0].role)
+        assertEquals(pinnedScene, conv.messages[0].contextReference)
+
+        val creatorMsg = conv.messages[1]
+        assertEquals(MessageRole.CREATOR, creatorMsg.role)
+        assertEquals(1, creatorMsg.citations.size)
+        assertEquals(conv.lockedVoiceProfile.signature(), creatorMsg.voiceSignature)
+        assertEquals(1, fakeContainer.fakeTts.synthesizeCalls.size)
+        assertEquals(1, fakeContainer.fakeAudio.playedMessageIds.size)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun promptedVoiceDesignFallsBackSafelyToLockedPrebuiltVoiceOnInvalidDesignError() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeSettings.updateSettings {
+            it.copy(
+                usePromptedVoiceDesign = true,
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            )
+        }
+        fakeContainer.fakeTts.failWhenDesignedVoicePresent = true
+
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Speak to me of inner retreat.")
+        advanceUntilIdle()
+
+        // First call attempted designed voice, failed, cleared design ID, and retried with locked base voice.
+        assertEquals(1, fakeContainer.fakeTts.designCalls)
+        assertEquals(2, fakeContainer.fakeTts.synthesizeCalls.size)
+        assertEquals("voice_designed_123", fakeContainer.fakeTts.synthesizeCalls[0].designedVoiceId)
+        assertNull(fakeContainer.fakeTts.synthesizeCalls[1].designedVoiceId)
+        assertEquals("Charon", fakeContainer.fakeTts.synthesizeCalls[1].prebuiltVoiceName)
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertNull(conv.lockedVoiceProfile.designedVoiceId)
+        assertEquals("Charon", conv.lockedVoiceProfile.prebuiltVoiceName)
+        assertEquals(1, fakeContainer.fakeAudio.playedMessageIds.size)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun syncableSettingTriggersCloudSyncWhenSignedInButApiKeyNeverSyncs() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-42", email = "reader@example.com"))
+
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.saveGeminiApiKey("AIza-secret-local-only")
+        advanceUntilIdle()
+        assertEquals("AIza-secret-local-only", fakeContainer.fakeSettings.settings.value.geminiApiKey)
+        assertEquals(0, fakeContainer.fakeCloud.syncSettingsCalls)
+
+        viewModel.updateAccentIntensity(AccentIntensity.SUBTLE)
+        advanceUntilIdle()
+        assertEquals(1, fakeContainer.fakeCloud.syncSettingsCalls)
+        assertEquals(AccentIntensity.SUBTLE, fakeContainer.fakeSettings.settings.value.accentIntensity)
+        assertTrue(
+            fakeContainer.fakeSettings.settings.value.settingUpdatedAt
+                .containsKey(SyncableSettings.Keys.ACCENT_INTENSITY),
+        )
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun customWorkCreationLocksVoiceAndPinsInitialReference() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.createCustomConversation(
+            CustomWorkRequest(
+                workType = WorkType.MOVIE,
+                workTitle = "Persona",
+                creatorName = "Ingmar Bergman",
+                eraAndOrigin = "Fårö, Sweden",
+                yearOrEra = "1966",
+                voiceGender = VoiceGender.MALE,
+                preferredVoiceName = "Schedar",
+                initialSectionOrScene = "Opening projector sequence",
+                initialExcerptOrPlotline = "Why does the film strip appear to burn mid-movie?",
+            ),
+        )
+        advanceUntilIdle()
+
+        val active = viewModel.uiState.value.activeConversation!!
+        assertEquals(WorkType.MOVIE, active.work.workType)
+        assertEquals("Persona", active.work.title)
+        assertEquals("Schedar", active.lockedVoiceProfile.prebuiltVoiceName)
+        assertEquals("Opening projector sequence", active.work.activeReference?.sectionOrScene)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun unavailableVoiceRecognizerSurfacesGracefulInlineError() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.toggleVoiceListening(hasRecordPermission = true)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.voiceInputState is VoiceInputState.Error)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun mp3AudioIsCachedDirectlyWithoutWavWrappingWhilePcmGetsWavHeader() = runTest(testDispatcher) {
+        val tempDir = Files.createTempDirectory("memories_mp3_cache_test").toFile()
+        try {
+            val fakeContainer = FakeAppContainer()
+            val mp3Payload = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x11, 0x22) // ID3 header bytes
+            fakeContainer.fakeTts.nextMimeType = "audio/mpeg"
+            fakeContainer.fakeTts.nextAudioBytes = mp3Payload
+            fakeContainer.fakeTts.nextIsWavEncoded = false
+
+            val viewModel = MemoriesViewModel(
+                container = fakeContainer,
+                audioCacheDir = tempDir,
+                ioDispatcher = testDispatcher,
+            )
+            val collectJob = launch { viewModel.uiState.collect {} }
+
+            val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+            viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+            advanceUntilIdle()
+
+            viewModel.sendMessage("First question (MP3 response)")
+            advanceUntilIdle()
+
+            val firstCreatorMsg = viewModel.uiState.value.activeConversation!!.messages.last()
+            val mp3Path = firstCreatorMsg.localAudioPath
+            assertNotNull(mp3Path)
+            assertTrue("Expected .mp3 extension, got $mp3Path", mp3Path!!.endsWith(".mp3"))
+            val savedMp3Bytes = File(mp3Path).readBytes()
+            assertArrayEquals(mp3Payload, savedMp3Bytes)
+
+            // Verify raw PCM turn still wraps with a 44-byte RIFF/WAVE header into .wav
+            val pcmPayload = byteArrayOf(1, 2, 3, 4)
+            fakeContainer.fakeTts.nextMimeType = "audio/L16;codec=pcm;rate=24000"
+            fakeContainer.fakeTts.nextAudioBytes = pcmPayload
+            fakeContainer.fakeTts.nextIsWavEncoded = false
+
+            viewModel.sendMessage("Second question (raw PCM response)")
+            advanceUntilIdle()
+
+            val secondCreatorMsg = viewModel.uiState.value.activeConversation!!.messages.last()
+            val wavPath = secondCreatorMsg.localAudioPath
+            assertNotNull(wavPath)
+            assertTrue("Expected .wav extension, got $wavPath", wavPath!!.endsWith(".wav"))
+            val savedWavBytes = File(wavPath).readBytes()
+            assertEquals("RIFF", String(savedWavBytes.copyOfRange(0, 4), Charsets.US_ASCII))
+            assertEquals(44 + pcmPayload.size, savedWavBytes.size)
+
+            collectJob.cancel()
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun serviceLevelDesignedVoiceFallbackClearsStaleDesignIdAndRecordsBaseVoiceSignature() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeSettings.updateSettings {
+            it.copy(
+                usePromptedVoiceDesign = true,
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            )
+        }
+        // Mimic GeminiTtsServiceImpl returning Result.success with base prebuiltVoiceName after internal 404 fallback
+        fakeContainer.fakeTts.simulateServiceLevelBaseVoiceFallback = true
+
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+
+        viewModel.sendMessage("How should one meet adversity?")
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertEquals(1, fakeContainer.fakeTts.designCalls)
+        assertEquals(1, fakeContainer.fakeTts.synthesizeCalls.size)
+        assertNull(conv.lockedVoiceProfile.designedVoiceId)
+        assertNull(conv.lockedVoiceProfile.designedVoiceExpiresAtIso)
+        assertEquals("Charon", conv.lockedVoiceProfile.prebuiltVoiceName)
+
+        val creatorMsg = conv.messages.last()
+        assertEquals(conv.lockedVoiceProfile.signature(), creatorMsg.voiceSignature)
+        assertTrue(creatorMsg.voiceSignature!!.startsWith("voice=Charon|base=Charon|"))
+        assertFalse(creatorMsg.voiceSignature!!.contains("voice_designed_123"))
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun translatedBookLocksDistinctAuthorAndTranslatorVoicesAndRoutesSideBySidePerspective() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val haysEdition = marcus.defaultWorks.first { it.translatorName.contains("Hays") }
+        viewModel.startCuratedConversation(marcus, haysEdition)
+        advanceUntilIdle()
+
+        val initialConv = viewModel.uiState.value.activeConversation!!
+        assertTrue(initialConv.supportsTranslatorPerspective)
+        val authorVoice = initialConv.lockedVoiceProfile
+        val translatorVoice = initialConv.lockedTranslatorVoiceProfile
+        assertNotNull(translatorVoice)
+        assertNotEquals(authorVoice.prebuiltVoiceName, translatorVoice!!.prebuiltVoiceName)
+        assertNotEquals(authorVoice.voiceSeed, translatorVoice.voiceSeed)
+
+        // Turn 1: Author perspective (original Koine Greek)
+        viewModel.sendMessage("What did you mean by inner citadel?")
+        advanceUntilIdle()
+        assertEquals(SpeakerPerspective.CREATOR, fakeContainer.fakeChat.lastPerspective)
+        assertEquals(authorVoice.prebuiltVoiceName, fakeContainer.fakeTts.synthesizeCalls.last().prebuiltVoiceName)
+
+        // Turn 2: Quick side-by-side ask Translator (scoped strictly to Hays ISBN)
+        viewModel.askPerspectiveAboutCurrentPassage(SpeakerPerspective.TRANSLATOR)
+        advanceUntilIdle()
+
+        val afterTranslatorConv = viewModel.uiState.value.activeConversation!!
+        assertEquals(SpeakerPerspective.TRANSLATOR, afterTranslatorConv.activeSpeakerPerspective)
+        assertEquals(SpeakerPerspective.TRANSLATOR, fakeContainer.fakeChat.lastPerspective)
+        assertEquals(translatorVoice.prebuiltVoiceName, fakeContainer.fakeTts.synthesizeCalls.last().prebuiltVoiceName)
+
+        val translatorMsg = afterTranslatorConv.messages.last()
+        assertEquals(SpeakerPerspective.TRANSLATOR, translatorMsg.speakerPerspective)
+        assertEquals(haysEdition.translatorName, translatorMsg.speakerDisplayName)
+        assertEquals(translatorVoice.signature(), translatorMsg.voiceSignature)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun customTranslatedBookNormalizesIsbnAndLocksDistinctTranslatorVoice() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.createCustomConversation(
+            CustomWorkRequest(
+                workType = WorkType.BOOK,
+                workTitle = "The Odyssey",
+                creatorName = "Homer",
+                isbn = "978-0-393-35625-0",
+                editionLabel = "W. W. Norton, 2018",
+                originalLanguage = "Homeric Greek",
+                translatorName = "Emily Wilson",
+                voiceGender = VoiceGender.MALE,
+                preferredVoiceName = "Charon",
+            ),
+        )
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertEquals("9780393356250", conv.work.normalizedIsbn)
+        assertTrue(conv.supportsTranslatorPerspective)
+        assertNotNull(conv.lockedTranslatorVoiceProfile)
+        assertNotEquals("Charon", conv.lockedTranslatorVoiceProfile!!.prebuiltVoiceName)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun translatorPromptedVoiceDesignUsesTranslatorPersonaWithoutAuthorHintOrMutatingAuthorVoice() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeSettings.updateSettings {
+            it.copy(
+                usePromptedVoiceDesign = true,
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            )
+        }
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val haysEdition = marcus.defaultWorks.first { it.translatorName.contains("Hays") }
+        viewModel.startCuratedConversation(marcus, haysEdition)
+        advanceUntilIdle()
+
+        viewModel.selectSpeakerPerspective(SpeakerPerspective.TRANSLATOR)
+        advanceUntilIdle()
+        viewModel.sendMessage("Why did you render choridion as retreat?")
+        advanceUntilIdle()
+
+        val designedCreator = fakeContainer.fakeTts.lastDesignCreator
+        assertNotNull(designedCreator)
+        assertEquals("Gregory Hays", designedCreator!!.name)
+        assertEquals("", designedCreator.promptVoiceDesignHint)
+        assertEquals("marcus-aurelius-translator-${haysEdition.normalizedIsbn}", designedCreator.id)
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertNull(conv.lockedVoiceProfile.designedVoiceId)
+        assertEquals("voice_designed_123", conv.lockedTranslatorVoiceProfile?.designedVoiceId)
+
+        collectJob.cancel()
+    }
+}
+
+private class FakeAppContainer : AppContainer {
+    override val defaultGeminiApiKey: String = "test-api-key"
+    override val defaultFirebaseConfig: FirebaseConfig = FirebaseConfig()
+
+    val fakeSettings = FakeSettingsRepository(defaultGeminiApiKey, defaultFirebaseConfig)
+    val fakeConversations = FakeConversationRepository()
+    val fakeChat = FakeCreatorChatService()
+    val fakeTts = FakeGeminiTtsService()
+    val fakeAudio = FakeAudioPlayer()
+    val fakeVoice = FakeVoiceRecognizer()
+    val fakeCloud = FakeCloudSyncService()
+
+    override val settingsRepository: SettingsRepository = fakeSettings
+    override val conversationRepository: ConversationRepository = fakeConversations
+    override val creatorChatService: CreatorChatService = fakeChat
+    override val geminiTtsService: GeminiTtsService = fakeTts
+    override val audioPlayer: AudioPlayer = fakeAudio
+    override val voiceRecognizer: VoiceRecognizer = fakeVoice
+    override val cloudSyncService: CloudSyncService = fakeCloud
+}
+
+private class FakeCreatorChatService : CreatorChatService {
+    var lastPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR
+
+    override suspend fun generateCreatorReply(
+        conversation: Conversation,
+        userMessage: String,
+        contextReference: ContextReference?,
+        apiKey: String,
+        chatModel: String,
+        strictPrimarySourceMode: Boolean,
+    ): Result<CreatorReply> = generateCreatorReply(
+        conversation = conversation,
+        userMessage = userMessage,
+        contextReference = contextReference,
+        apiKey = apiKey,
+        chatModel = chatModel,
+        strictPrimarySourceMode = strictPrimarySourceMode,
+        speakerPerspective = conversation.activeSpeakerPerspective,
+    )
+
+    override suspend fun generateCreatorReply(
+        conversation: Conversation,
+        userMessage: String,
+        contextReference: ContextReference?,
+        apiKey: String,
+        chatModel: String,
+        strictPrimarySourceMode: Boolean,
+        speakerPerspective: SpeakerPerspective,
+    ): Result<CreatorReply> {
+        lastPerspective = speakerPerspective
+        return Result.success(
+            CreatorReply(
+                replyText = if (speakerPerspective == SpeakerPerspective.TRANSLATOR) {
+                    "In my translation, I rendered this term plainly while leaving the Greek ambiguity visible."
+                } else {
+                    "Human vanity reshapes every recollection in the grove."
+                },
+                citations = listOf(
+                    SourceCitation(
+                        workTitle = "Something Like an Autobiography",
+                        location = "Rashomon chapter",
+                        note = "Kurosawa notes human inability to be honest about oneself.",
+                        sourceType = PrimarySourceType.DIRECTOR_ESSAY_OR_BOOK,
+                    ),
+                ),
+                reasoningNote = "Grounded strictly in primary sources.",
+                modelUsed = chatModel,
+            ),
+        )
+    }
+
+    override fun buildSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean,
+    ): String = "prompt"
+}
+
+private class FakeGeminiTtsService : GeminiTtsService {
+    var designCalls = 0
+    var lastDesignCreator: CreatorPersona? = null
+    val synthesizeCalls = mutableListOf<VoiceProfile>()
+    var failWhenDesignedVoicePresent = false
+    var simulateServiceLevelBaseVoiceFallback = false
+    var nextAudioBytes: ByteArray = byteArrayOf(0, 1, 2, 3)
+    var nextMimeType: String = "audio/L16;codec=pcm;rate=24000"
+    var nextIsWavEncoded: Boolean = false
+
+    override suspend fun synthesizeSpeech(
+        text: String,
+        voiceProfile: VoiceProfile,
+        apiKey: String,
+    ): Result<SynthesizedAudio> {
+        synthesizeCalls.add(voiceProfile)
+        if (failWhenDesignedVoicePresent && !voiceProfile.designedVoiceId.isNullOrBlank()) {
+            return Result.failure(MemoriesException.ApiError(404, "Designed voice not found"))
+        }
+        val actualVoiceUsed = if (simulateServiceLevelBaseVoiceFallback && !voiceProfile.designedVoiceId.isNullOrBlank()) {
+            voiceProfile.prebuiltVoiceName
+        } else {
+            voiceProfile.effectiveVoiceName()
+        }
+        return Result.success(
+            SynthesizedAudio(
+                audioBytes = nextAudioBytes,
+                mimeType = nextMimeType,
+                sampleRateHz = 24_000,
+                voiceNameUsed = actualVoiceUsed,
+                ttsModelUsed = voiceProfile.ttsModel,
+                voiceSeedUsed = voiceProfile.voiceSeed,
+                isWavEncoded = nextIsWavEncoded,
+            ),
+        )
+    }
+
+    override suspend fun designPromptedVoice(
+        creator: CreatorPersona,
+        voiceProfile: VoiceProfile,
+        apiKey: String,
+    ): Result<DesignedVoiceResult> {
+        designCalls++
+        lastDesignCreator = creator
+        return Result.success(
+            DesignedVoiceResult(
+                voiceId = "voice_designed_123",
+                expiresAtIso = "2099-01-01T00:00:00Z",
+            ),
+        )
+    }
+
+    override fun buildStyleDirective(voiceProfile: VoiceProfile): String = voiceProfile.accentDirective
+}
+
+private class FakeAudioPlayer : AudioPlayer {
+    private val _state = MutableStateFlow<SpeechAudioState>(SpeechAudioState.Idle)
+    override val state: StateFlow<SpeechAudioState> = _state.asStateFlow()
+    val playedMessageIds = mutableListOf<String>()
+
+    override suspend fun play(messageId: String, audio: SynthesizedAudio): Result<Unit> {
+        playedMessageIds.add(messageId)
+        _state.value = SpeechAudioState.Playing(messageId, audio.voiceNameUsed, 0.25f, 12_000L)
+        return Result.success(Unit)
+    }
+
+    override suspend fun playFile(messageId: String, filePath: String, voiceName: String): Result<Unit> {
+        playedMessageIds.add(messageId)
+        _state.value = SpeechAudioState.Playing(messageId, voiceName, 0.25f, 12_000L)
+        return Result.success(Unit)
+    }
+
+    override fun pause() = Unit
+    override fun resume() = Unit
+    override fun stop() {
+        _state.value = SpeechAudioState.Idle
+    }
+    override fun release() = Unit
+}
+
+private class FakeVoiceRecognizer : VoiceRecognizer {
+    private val _state = MutableStateFlow<VoiceInputState>(VoiceInputState.Idle)
+    override val state: StateFlow<VoiceInputState> = _state.asStateFlow()
+    override val isAvailable: Boolean = false
+    override fun startListening(localeTag: String) = Unit
+    override fun stopListening() = Unit
+    override fun cancel() = Unit
+    override fun release() = Unit
+}
+
+private class FakeSettingsRepository(
+    defaultApiKey: String,
+    private val defaultFirebase: FirebaseConfig,
+) : SettingsRepository {
+    private val _settings = MutableStateFlow(AppSettings(geminiApiKey = defaultApiKey))
+    override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+    private val _effectiveFirebaseConfig = MutableStateFlow(defaultFirebase)
+    override val effectiveFirebaseConfig: StateFlow<FirebaseConfig> = _effectiveFirebaseConfig.asStateFlow()
+
+    override suspend fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings {
+        var next = _settings.value
+        _settings.update { cur ->
+            next = transform(cur)
+            next
+        }
+        _effectiveFirebaseConfig.value = next.firebaseConfigOverride ?: defaultFirebase
+        return next
+    }
+
+    override suspend fun updateGeminiApiKey(apiKey: String) {
+        updateSettings { it.copy(geminiApiKey = apiKey.trim()) }
+    }
+
+    override suspend fun updateFirebaseConfigOverride(config: FirebaseConfig?) {
+        updateSettings { it.copy(firebaseConfigOverride = config) }
+    }
+
+    override suspend fun mergeCloudSettings(cloudSettings: SyncableSettings): AppSettings =
+        updateSettings { it.applySyncableSettings(cloudSettings) }
+
+    override suspend fun resetToDefaults(preserveApiKey: Boolean) {
+        updateSettings { AppSettings() }
+    }
+}
+
+private class FakeConversationRepository : ConversationRepository {
+    private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
+    override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
+    private val _saved = MutableStateFlow<List<SavedReference>>(emptyList())
+    override val savedReferences: StateFlow<List<SavedReference>> = _saved.asStateFlow()
+
+    override fun observeConversation(conversationId: String): Flow<Conversation?> =
+        _conversations.map { list -> list.firstOrNull { it.id == conversationId } }
+
+    override suspend fun createConversation(
+        creator: CreatorPersona,
+        work: WorkContext,
+        lockedVoiceProfile: VoiceProfile,
+        title: String,
+        conversationId: String,
+    ): Conversation = createConversation(
+        creator = creator,
+        work = work,
+        lockedVoiceProfile = lockedVoiceProfile,
+        lockedTranslatorVoiceProfile = null,
+        title = title,
+        conversationId = conversationId,
+    )
+
+    override suspend fun createConversation(
+        creator: CreatorPersona,
+        work: WorkContext,
+        lockedVoiceProfile: VoiceProfile,
+        lockedTranslatorVoiceProfile: VoiceProfile?,
+        title: String,
+        conversationId: String,
+    ): Conversation {
+        val now = System.currentTimeMillis()
+        val conv = Conversation(
+            id = conversationId,
+            title = title,
+            creator = creator,
+            work = work,
+            lockedVoiceProfile = lockedVoiceProfile,
+            lockedTranslatorVoiceProfile = lockedTranslatorVoiceProfile,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            updatedAtIso = Instant.ofEpochMilli(now).toString(),
+        )
+        _conversations.update { listOf(conv) + it }
+        return conv
+    }
+
+    override suspend fun appendMessage(conversationId: String, message: ChatMessage): Conversation? {
+        var updated: Conversation? = null
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id == conversationId) {
+                    c.copy(messages = c.messages + message).also { updated = it }
+                } else {
+                    c
+                }
+            }
+        }
+        return updated
+    }
+
+    override suspend fun updateMessageAudioPath(
+        conversationId: String,
+        messageId: String,
+        localAudioPath: String,
+        voiceSignature: String?,
+    ) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id != conversationId) {
+                    c
+                } else {
+                    c.copy(
+                        messages = c.messages.map { m ->
+                            if (m.id == messageId) {
+                                m.copy(localAudioPath = localAudioPath, voiceSignature = voiceSignature ?: m.voiceSignature)
+                            } else {
+                                m
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    override suspend fun updateActiveReference(conversationId: String, reference: ContextReference?) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id == conversationId) c.copy(work = c.work.copy(activeReference = reference)) else c
+            }
+        }
+    }
+
+    override suspend fun updateLockedVoiceProfileDesign(
+        conversationId: String,
+        designedVoiceId: String?,
+        expiresAtIso: String?,
+    ) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id == conversationId) {
+                    c.copy(
+                        lockedVoiceProfile = c.lockedVoiceProfile.copy(
+                            designedVoiceId = designedVoiceId,
+                            designedVoiceExpiresAtIso = if (designedVoiceId == null) null else expiresAtIso,
+                        ),
+                    )
+                } else {
+                    c
+                }
+            }
+        }
+    }
+
+    override suspend fun updateLockedTranslatorVoiceProfileDesign(
+        conversationId: String,
+        designedVoiceId: String?,
+        expiresAtIso: String?,
+    ) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id == conversationId && c.lockedTranslatorVoiceProfile != null) {
+                    c.copy(
+                        lockedTranslatorVoiceProfile = c.lockedTranslatorVoiceProfile!!.copy(
+                            designedVoiceId = designedVoiceId,
+                            designedVoiceExpiresAtIso = if (designedVoiceId == null) null else expiresAtIso,
+                        ),
+                    )
+                } else {
+                    c
+                }
+            }
+        }
+    }
+
+    override suspend fun updateActiveSpeakerPerspective(
+        conversationId: String,
+        perspective: SpeakerPerspective,
+    ) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id == conversationId) c.copy(activeSpeakerPerspective = perspective) else c
+            }
+        }
+    }
+
+    override suspend fun deleteConversation(conversationId: String) {
+        _conversations.update { list -> list.filterNot { it.id == conversationId } }
+    }
+
+    override suspend fun upsertFromCloud(cloudConversations: List<Conversation>) = Unit
+    override suspend fun saveReference(reference: SavedReference) {
+        _saved.update { listOf(reference) + it }
+    }
+
+    override suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>) = Unit
+    override suspend fun deleteSavedReference(referenceId: String) {
+        _saved.update { list -> list.filterNot { it.id == referenceId } }
+    }
+}
+
+private class FakeCloudSyncService : CloudSyncService {
+    private val _authUser = MutableStateFlow<AuthUser?>(null)
+    override val authUser: StateFlow<AuthUser?> = _authUser.asStateFlow()
+    private val _syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.SignedOut)
+    override val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
+    override val isConfigured: Boolean = true
+    var syncSettingsCalls = 0
+
+    fun setSignedIn(user: AuthUser) {
+        _authUser.value = user
+        _syncStatus.value = SyncStatus.Synced(user, System.currentTimeMillis())
+    }
+
+    override fun reconfigure(config: FirebaseConfig) = Unit
+    override suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> =
+        Result.success(AuthUser(uid = "uid-google"))
+
+    override suspend fun signInAnonymously(): Result<AuthUser> =
+        Result.success(AuthUser(uid = "uid-anon", isAnonymous = true))
+
+    override suspend fun signOut() {
+        _authUser.value = null
+        _syncStatus.value = SyncStatus.SignedOut
+    }
+
+    override suspend fun syncSettings(localSettings: AppSettings): Result<SyncableSettings> {
+        syncSettingsCalls++
+        return Result.success(localSettings.toSyncableSettings())
+    }
+
+    override suspend fun syncConversations(localConversations: List<Conversation>): Result<List<Conversation>> =
+        Result.success(localConversations)
+
+    override suspend fun syncSavedReferences(localReferences: List<SavedReference>): Result<List<SavedReference>> =
+        Result.success(localReferences)
+
+    override suspend fun syncAll(): Result<Unit> = Result.success(Unit)
+}

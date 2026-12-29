@@ -1,0 +1,439 @@
+package com.frgorp.memories.data.gemini
+
+import com.frgorp.memories.model.ContextReference
+import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.CuratedCatalog
+import com.frgorp.memories.model.SpeakerPerspective
+import com.frgorp.memories.model.VoiceProfile
+import com.frgorp.memories.model.WorkContext
+import com.frgorp.memories.model.WorkType
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PrimarySourcePromptBuilderTest {
+
+    private val builder = PrimarySourcePromptBuilder()
+
+    @Test
+    fun bookSystemPromptEnforcesPrimarySourcesAndBansForumsAndSecondaryCommentary() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+
+        val prompt = builder.buildSystemPrompt(
+            creator = marcus,
+            work = meditations,
+            strictPrimarySourceMode = true,
+        )
+
+        assertTrue(prompt.contains("Marcus Aurelius"))
+        assertTrue(prompt.contains("Meditations"))
+        assertTrue(prompt.contains("Ta eis heauton"))
+        assertTrue(prompt.contains("BOOK & AUTHOR PRIMARY-SOURCE RULES"))
+        assertTrue(prompt.contains("STRICT PRIMARY-SOURCE MODE: ENABLED"))
+
+        // Injects primary sources, style, ambiguity philosophy, and historical constraints.
+        for (source in marcus.primarySources) {
+            assertTrue("Missing primary source: $source", prompt.contains(source))
+        }
+        assertTrue(prompt.contains(marcus.intellectualStyle))
+        assertTrue(prompt.contains(marcus.historicalConstraints))
+        assertTrue(prompt.contains(marcus.ambiguityPhilosophy))
+
+        // Explicitly forbids modern forums and secondary interpretations.
+        assertTrue(prompt.contains("Reddit"))
+        assertTrue(prompt.contains("Quora"))
+        assertTrue(prompt.contains("blogs"))
+        assertTrue(prompt.contains("crowd consensus"))
+        assertTrue(prompt.contains("secondary interpretations"))
+
+        // Instructs structured JSON fields including clean spokenText.
+        assertTrue(prompt.contains("replyText"))
+        assertTrue(prompt.contains("spokenText"))
+        assertTrue(prompt.contains("citations"))
+        assertTrue(prompt.contains("extrapolationNote"))
+    }
+
+    @Test
+    fun movieSystemPromptGroundsInFilmCraftDirectorMaterialsAndHonorsAmbiguity() {
+        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val stalker = tarkovsky.defaultWorks.first()
+
+        val prompt = builder.buildSystemPrompt(
+            creator = tarkovsky,
+            work = stalker,
+            strictPrimarySourceMode = true,
+        )
+
+        assertTrue(prompt.contains("Andrei Tarkovsky"))
+        assertTrue(prompt.contains("Director"))
+        assertTrue(prompt.contains("Stalker"))
+        assertTrue(prompt.contains("MOVIE & DIRECTOR PRIMARY-SOURCE RULES"))
+        assertTrue(prompt.contains("screenplay"))
+        assertTrue(prompt.contains("visual framing"))
+        assertTrue(prompt.contains("editing"))
+        assertTrue(prompt.contains("score"))
+        assertTrue(prompt.contains("interviews"))
+        assertTrue(prompt.contains("production notes"))
+
+        // Explicitly bans Reddit fan theories, YouTube "ending explained", forums, third-party critics.
+        assertTrue(prompt.contains("Reddit fan theories"))
+        assertTrue(prompt.contains("ending explained"))
+        assertTrue(prompt.contains("online forums"))
+        assertTrue(prompt.contains("third-party critics"))
+
+        // Honors director's ambiguity philosophy and primary sources.
+        assertTrue(prompt.contains(tarkovsky.ambiguityPhilosophy))
+        for (source in tarkovsky.primarySources) {
+            assertTrue("Missing director primary source: $source", prompt.contains(source))
+        }
+    }
+
+    @Test
+    fun nonStrictModeStillForbidsForumsAndFanTheories() {
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val rashomon = kurosawa.defaultWorks.first()
+
+        val prompt = builder.buildSystemPrompt(
+            creator = kurosawa,
+            work = rashomon,
+            strictPrimarySourceMode = false,
+        )
+
+        assertTrue(prompt.contains("STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL"))
+        assertTrue(prompt.contains("Reddit"))
+        assertTrue(prompt.contains("ending explained"))
+        assertTrue(prompt.contains("third-party critics"))
+    }
+
+    @Test
+    fun bookPromptForbidsInventedInterpretationsAndRequiresStatingOpenReaderInterpretationInBothModes() {
+        val shelley = CuratedCatalog.findById("mary-shelley")!!
+        val frankenstein = shelley.defaultWorks.first()
+
+        val prompts = listOf(
+            "default (strict=true)" to builder.buildSystemPrompt(creator = shelley, work = frankenstein),
+            "strict=true" to builder.buildSystemPrompt(
+                creator = shelley,
+                work = frankenstein,
+                strictPrimarySourceMode = true,
+            ),
+            "conversational (strict=false)" to builder.buildSystemPrompt(
+                creator = shelley,
+                work = frankenstein,
+                strictPrimarySourceMode = false,
+            ),
+        )
+
+        for ((label, prompt) in prompts) {
+            assertTrue("$label missing hard rule heading", prompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
+            assertTrue("$label must forbid inventing interpretations", prompt.contains("NEVER invent interpretations"))
+            assertTrue("$label must forbid hidden meanings / canon backstories", prompt.contains("hidden meanings") && prompt.contains("canon backstories"))
+            assertTrue(
+                "$label must explain authors leave elements vague and open to the reader's interpretation",
+                prompt.contains("Authors often leave") &&
+                    prompt.contains("deliberately vague, unresolved, or open to the reader's own interpretation"),
+            )
+            assertTrue(
+                "$label must instruct telling the reader explicitly when left vague/open",
+                prompt.contains("Explicitly tell the reader that it was left vague and open to their own interpretation"),
+            )
+            assertTrue(
+                "$label must reinforce reader ambiguity inside BOOK & AUTHOR rules",
+                prompt.contains("Honor intentional ambiguity in prose faithfully") &&
+                    prompt.contains("up to the reader's own interpretation"),
+            )
+            assertTrue(
+                "$label must clarify extrapolationNote null condition and ambiguity boundary",
+                prompt.contains("deliberate ambiguity left open to the reader's own interpretation") &&
+                    prompt.contains("Set to null ONLY when the answer is directly settled by primary sources"),
+            )
+        }
+    }
+
+    @Test
+    fun moviePromptForbidsInventedInterpretationsAndRequiresStatingOpenViewerInterpretationInBothModes() {
+        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val stalker = tarkovsky.defaultWorks.first()
+
+        val prompts = listOf(
+            "default (strict=true)" to builder.buildSystemPrompt(creator = tarkovsky, work = stalker),
+            "strict=true" to builder.buildSystemPrompt(
+                creator = tarkovsky,
+                work = stalker,
+                strictPrimarySourceMode = true,
+            ),
+            "conversational (strict=false)" to builder.buildSystemPrompt(
+                creator = tarkovsky,
+                work = stalker,
+                strictPrimarySourceMode = false,
+            ),
+        )
+
+        for ((label, prompt) in prompts) {
+            assertTrue("$label missing hard rule heading", prompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
+            assertTrue("$label must forbid inventing interpretations", prompt.contains("NEVER invent interpretations"))
+            assertTrue("$label must forbid hidden meanings / canon backstories", prompt.contains("hidden meanings") && prompt.contains("canon backstories"))
+            assertTrue(
+                "$label must explain directors leave elements vague and open to the viewer's interpretation",
+                prompt.contains("Directors often leave") &&
+                    prompt.contains("deliberately vague, unresolved, or open to the viewer's own interpretation"),
+            )
+            assertTrue(
+                "$label must instruct telling the viewer explicitly when left vague/open",
+                prompt.contains("Explicitly tell the viewer that it was left vague and open to their own interpretation"),
+            )
+            assertTrue(
+                "$label must reinforce viewer ambiguity inside MOVIE & DIRECTOR rules",
+                prompt.contains("Honor intentional ambiguity in cinema faithfully") &&
+                    prompt.contains("up to the viewer's own interpretation"),
+            )
+            assertTrue(
+                "$label must clarify extrapolationNote null condition and ambiguity boundary",
+                prompt.contains("deliberate ambiguity left open to the viewer's own interpretation") &&
+                    prompt.contains("Set to null ONLY when the answer is directly settled by primary sources"),
+            )
+        }
+    }
+
+    @Test
+    fun blankAmbiguityPhilosophyFallbackExplicitlyProtectsOpenInterpretationForBothBooksAndMovies() {
+        val dummyVoice = VoiceProfile(
+            prebuiltVoiceName = "Charon",
+            voiceSeed = 12345,
+            accentLabel = "Neutral",
+            accentDirective = "Measured and calm.",
+        )
+        val customAuthor = CreatorPersona(
+            id = "custom-author",
+            workType = WorkType.BOOK,
+            name = "Custom Novelist",
+            lifespan = "1900–1980",
+            eraAndOrigin = "20th-century Europe",
+            shortBio = "Fiction writer.",
+            primarySources = listOf("The Open Novel (1950)"),
+            intellectualStyle = "Spare and reflective.",
+            ambiguityPhilosophy = "   ",
+            historicalConstraints = "Died in 1980.",
+            defaultVoiceProfile = dummyVoice,
+            isCustom = true,
+        )
+        val customBook = WorkContext(
+            id = "open-novel",
+            workType = WorkType.BOOK,
+            title = "The Open Novel",
+            creatorName = "Custom Novelist",
+        )
+        val customDirector = customAuthor.copy(
+            id = "custom-director",
+            workType = WorkType.MOVIE,
+            name = "Custom Filmmaker",
+            primarySources = listOf("The Quiet Frame (1965)"),
+        )
+        val customMovie = WorkContext(
+            id = "quiet-frame",
+            workType = WorkType.MOVIE,
+            title = "The Quiet Frame",
+            creatorName = "Custom Filmmaker",
+        )
+
+        val bookPrompt = builder.buildSystemPrompt(customAuthor, customBook)
+        assertTrue(bookPrompt.contains("tell the reader plainly that it was left open to their own interpretation"))
+
+        val moviePrompt = builder.buildSystemPrompt(customDirector, customMovie)
+        assertTrue(moviePrompt.contains("tell the viewer plainly that it was left open to their own interpretation"))
+    }
+
+    @Test
+    fun authorPromptOnTranslatedBookExtrapolatesFromOriginalTextAndAllowsMultiTranslationTriangulation() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val haysEdition = marcus.defaultWorks.first { it.id == "meditations-hays" }
+
+        val prompt = builder.buildSystemPrompt(
+            creator = marcus,
+            work = haysEdition,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.CREATOR,
+        )
+
+        assertTrue(prompt.contains("ORIGINAL TEXT & MULTI-TRANSLATION TRIANGULATION (AUTHOR PERSPECTIVE)"))
+        assertTrue(prompt.contains("NOT restricted to any single English translation or ISBN edition"))
+        assertTrue(prompt.contains("Koine Greek"))
+        assertTrue(prompt.contains("triangulate across multiple scholarly translations"))
+        assertTrue(prompt.contains("Gregory Hays"))
+        assertTrue(prompt.contains(haysEdition.formattedIsbn))
+        assertTrue(prompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
+        assertTrue(prompt.contains("Explicitly tell the reader that it was left vague and open to their own interpretation"))
+    }
+
+    @Test
+    fun translatorPromptScopesStrictlyToOwnIsbnEditionForDistinctMeditationsEditions() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val haysEdition = marcus.defaultWorks.first { it.id == "meditations-hays" }
+        val hardEdition = marcus.defaultWorks.first { it.id == "meditations-hard" }
+
+        for (strictMode in listOf(true, false)) {
+            val haysPrompt = builder.buildSystemPrompt(
+                creator = marcus,
+                work = haysEdition,
+                strictPrimarySourceMode = strictMode,
+                speakerPerspective = SpeakerPerspective.TRANSLATOR,
+            )
+            assertTrue(haysPrompt.contains("first-person voice of Gregory Hays"))
+            assertTrue(haysPrompt.contains("STRICT SINGLE-EDITION / ISBN SCOPE (HARD RULE — TRANSLATOR PERSPECTIVE)"))
+            assertTrue(haysPrompt.contains(haysEdition.formattedIsbn))
+            assertTrue(haysPrompt.contains("Modern Library, 2002"))
+            assertTrue(haysPrompt.contains("NEVER speak on behalf of any other translator's edition or ISBN"))
+            assertTrue(haysPrompt.contains("NEVER impersonate Marcus Aurelius"))
+            assertTrue(haysPrompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
+            assertTrue(haysPrompt.contains("NEVER invent interpretations"))
+            assertTrue(haysPrompt.contains("Explicitly tell the reader that it was left vague and open to their own interpretation"))
+            assertTrue(haysPrompt.contains("TRANSLATOR_NOTES"))
+            assertTrue(haysPrompt.contains("ORIGINAL_LANGUAGE_TEXT"))
+            assertTrue(haysPrompt.contains("Set to null ONLY when the answer is directly settled by primary sources"))
+            for (src in haysEdition.translatorPrimarySources) {
+                assertTrue("Missing Hays source: $src", haysPrompt.contains(src))
+            }
+            assertTrue(haysPrompt.contains(haysEdition.translatorNotes))
+            assertFalse("Hays prompt must not leak Robin Hard", haysPrompt.contains("Robin Hard"))
+            assertFalse("Hays prompt must not leak Hard ISBN", haysPrompt.contains(hardEdition.formattedIsbn))
+
+            val hardPrompt = builder.buildSystemPrompt(
+                creator = marcus,
+                work = hardEdition,
+                strictPrimarySourceMode = strictMode,
+                speakerPerspective = SpeakerPerspective.TRANSLATOR,
+            )
+            assertTrue(hardPrompt.contains("first-person voice of Robin Hard"))
+            assertTrue(hardPrompt.contains(hardEdition.formattedIsbn))
+            assertTrue(hardPrompt.contains("Oxford World's Classics, 2011"))
+            for (src in hardEdition.translatorPrimarySources) {
+                assertTrue("Missing Hard source: $src", hardPrompt.contains(src))
+            }
+            assertTrue(hardPrompt.contains(hardEdition.translatorNotes))
+            assertFalse("Hard prompt must not leak Gregory Hays", hardPrompt.contains("Gregory Hays"))
+            assertFalse("Hard prompt must not leak Hays ISBN", hardPrompt.contains(haysEdition.formattedIsbn))
+        }
+    }
+
+    @Test
+    fun translatorPerspectiveFallsBackCleanlyToCreatorForNonTranslatedBooksAndMovies() {
+        val austen = CuratedCatalog.findById("jane-austen")!!
+        val pride = austen.defaultWorks.first()
+        assertFalse(pride.isTranslation)
+
+        val austenPrompt = builder.buildSystemPrompt(
+            creator = austen,
+            work = pride,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.TRANSLATOR,
+        )
+        assertTrue(austenPrompt.contains("first-person voice of Jane Austen"))
+        assertTrue(austenPrompt.contains("BOOK & AUTHOR PRIMARY-SOURCE RULES"))
+        assertFalse(austenPrompt.contains("STRICT SINGLE-EDITION / ISBN SCOPE"))
+        assertFalse(austenPrompt.contains("MULTI-TRANSLATION TRIANGULATION"))
+
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val rashomon = kurosawa.defaultWorks.first()
+        val kurosawaPrompt = builder.buildSystemPrompt(
+            creator = kurosawa,
+            work = rashomon,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.TRANSLATOR,
+        )
+        assertTrue(kurosawaPrompt.contains("first-person voice of Akira Kurosawa"))
+        assertTrue(kurosawaPrompt.contains("MOVIE & DIRECTOR PRIMARY-SOURCE RULES"))
+        assertFalse(kurosawaPrompt.contains("STRICT SINGLE-EDITION / ISBN SCOPE"))
+    }
+
+    @Test
+    fun pinnedBookPassageIncludesEditionIsbnAndTranslationMetadataWhenPresent() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val haysEdition = marcus.defaultWorks.first { it.id == "meditations-hays" }
+        val passage = ContextReference(
+            workType = WorkType.BOOK,
+            workTitle = "Meditations",
+            sectionOrScene = "Book IV, §3",
+            pageOrTimestamp = "p. 36",
+            excerptOrPlotline = "People try to get away from it all—to the country, to the beach, to the mountains.",
+        )
+
+        val formatted = builder.formatUserTurnWithContext(
+            userMessage = "Why did you render this so conversationally?",
+            contextReference = passage,
+            work = haysEdition,
+        )
+        assertTrue(formatted.contains("Edition ISBN: ${haysEdition.formattedIsbn}"))
+        assertTrue(formatted.contains("Translation: Gregory Hays (Modern Library, 2002)"))
+    }
+
+    @Test
+    fun formatsPinnedBookPassageAndMovieSceneReferences() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val passage = ContextReference(
+            workType = WorkType.BOOK,
+            workTitle = "Meditations",
+            sectionOrScene = "Book IV, §3",
+            pageOrTimestamp = "p. 42",
+            excerptOrPlotline = "Nowhere can man find a quieter or more untroubled retreat than in his own soul.",
+            readerQuestionContext = "Struggling with anxiety at work",
+        )
+
+        val formattedBook = builder.formatUserTurnWithContext(
+            userMessage = "How do you practice this retreat in the middle of chaos?",
+            contextReference = passage,
+            work = meditations,
+        )
+        assertTrue(formattedBook.contains("[Pinned Book Passage]"))
+        assertTrue(formattedBook.contains("Book IV, §3"))
+        assertTrue(formattedBook.contains("p. 42"))
+        assertTrue(formattedBook.contains("quieter or more untroubled retreat"))
+        assertTrue(formattedBook.contains("Struggling with anxiety at work"))
+        assertTrue(formattedBook.contains("How do you practice this retreat"))
+
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val rashomon = kurosawa.defaultWorks.first()
+        val scene = ContextReference(
+            workType = WorkType.MOVIE,
+            workTitle = "Rashomon",
+            sectionOrScene = "Forest Sunlight Sequence",
+            pageOrTimestamp = "00:18:45",
+            excerptOrPlotline = "The camera pans directly into the sun through the canopy.",
+            readerQuestionContext = "Confused why the lens flares are kept so intense",
+        )
+
+        val formattedMovie = builder.formatUserTurnWithContext(
+            userMessage = "Why did you shoot straight into the sun?",
+            contextReference = scene,
+            work = rashomon,
+        )
+        assertTrue(formattedMovie.contains("[Pinned Film Scene / Plotline]"))
+        assertTrue(formattedMovie.contains("Forest Sunlight Sequence"))
+        assertTrue(formattedMovie.contains("00:18:45"))
+        assertTrue(formattedMovie.contains("camera pans directly into the sun"))
+        assertTrue(formattedMovie.contains("Why did you shoot straight into the sun?"))
+    }
+
+    @Test
+    fun speechTextSanitizerStripsMarkdownUrlsCitationsAndPreservesPauseTags() {
+        val messy = """
+            ## On Inner Steadiness
+            **Remember** [this passage](https://example.com/meditations) from *Book IV* [Book IV, §3] [1].
+            - Visit https://reddit.com/r/stoicism never.
+            Return inward <short pause> and examine your impression with `calm clarity`.
+        """.trimIndent()
+
+        val clean = SpeechTextSanitizer.sanitizeForSpeech(messy)
+
+        assertFalse(clean.contains("**"))
+        assertFalse(clean.contains("##"))
+        assertFalse(clean.contains("https://"))
+        assertFalse(clean.contains("[Book IV"))
+        assertFalse(clean.contains("[1]"))
+        assertFalse(clean.contains("`"))
+        assertTrue(clean.contains("Remember this passage from Book IV."))
+        assertTrue(clean.contains("<short pause>"))
+        assertTrue(clean.contains("calm clarity."))
+    }
+}
