@@ -36,6 +36,7 @@ interface ConversationRepository {
         conversationId: String,
         messageId: String,
         localAudioPath: String,
+        voiceSignature: String? = null,
     )
 
     suspend fun updateActiveReference(
@@ -44,12 +45,13 @@ interface ConversationRepository {
     )
 
     /**
-     * Records an optional Gemini 3.8 prompted voice design ID/expiry onto the locked profile
-     * without mutating the immutable base prebuilt voice, seed, accent directive, or TTS model.
+     * Records or clears (when [designedVoiceId] is `null`) an optional Gemini 3.8 prompted voice
+     * design ID/expiry onto the locked profile without mutating the immutable base prebuilt voice,
+     * seed, accent directive, or TTS model.
      */
     suspend fun updateLockedVoiceProfileDesign(
         conversationId: String,
-        designedVoiceId: String,
+        designedVoiceId: String?,
         expiresAtIso: String?,
     )
 
@@ -62,6 +64,8 @@ interface ConversationRepository {
     suspend fun upsertFromCloud(cloudConversations: List<Conversation>)
 
     suspend fun saveReference(reference: SavedReference)
+
+    suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>)
 
     suspend fun deleteSavedReference(referenceId: String)
 }

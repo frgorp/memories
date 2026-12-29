@@ -1,5 +1,7 @@
 package com.frgorp.memories.model
 
+import com.frgorp.memories.di.InMemoryConversationRepository
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -177,5 +179,112 @@ class ModelContractTest {
         assertEquals("Director", director.roleLabel)
         assertTrue(GeminiVoiceCatalog.isValidPrebuiltVoice(director.defaultVoiceProfile.prebuiltVoiceName))
         assertTrue(director.primarySources.isNotEmpty())
+    }
+
+    @Test
+    fun customCreatorPreferredVoiceAlignsGender() {
+        val (creator, _) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Virginia Woolf",
+            workTitle = "Mrs Dalloway",
+            voiceGender = VoiceGender.MALE, // Intentionally mismatched with preferred female voice
+            preferredVoiceName = "Gacrux",
+        )
+        assertEquals("Gacrux", creator.defaultVoiceProfile.prebuiltVoiceName)
+        assertEquals(VoiceGender.FEMALE, creator.defaultVoiceProfile.voiceGender)
+    }
+
+    @Test
+    fun voiceSignatureCapturesFullLockedVoiceAndAccentDirective() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val authentic = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = marcus,
+            conversationId = "conv-sig",
+            settings = AppSettings(
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            ),
+        )
+        val neutral = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = marcus,
+            conversationId = "conv-sig",
+            settings = AppSettings(accentPolicy = AccentPolicy.NEUTRAL),
+        )
+
+        val sigAuthentic = authentic.signature()
+        assertTrue(sigAuthentic.contains("accent=HISTORICAL_AUTHENTIC:MODERATE"))
+        assertTrue(sigAuthentic.contains("dir=${VoiceProfile.deterministicSeedFrom(authentic.accentDirective)}"))
+        assertNotEquals(sigAuthentic, neutral.signature())
+    }
+
+    @Test
+    fun conversationRepositorySupportsVoiceSignatureClearableDesignAndReferenceCloudUpsert() = runTest {
+        val repo = InMemoryConversationRepository()
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val rashomon = kurosawa.defaultWorks.first()
+        val locked = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = kurosawa,
+            conversationId = "conv-kurosawa",
+            settings = AppSettings(),
+        )
+
+        repo.createConversation(
+            creator = kurosawa,
+            work = rashomon,
+            lockedVoiceProfile = locked,
+            conversationId = "conv-kurosawa",
+        )
+        repo.appendMessage(
+            conversationId = "conv-kurosawa",
+            message = ChatMessage(
+                id = "msg-1",
+                role = MessageRole.CREATOR,
+                text = "Notice how the sunlight breaks through the trees.",
+                createdAtEpochMs = 1000L,
+            ),
+        )
+
+        val sig = locked.signature()
+        repo.updateMessageAudioPath(
+            conversationId = "conv-kurosawa",
+            messageId = "msg-1",
+            localAudioPath = "/tmp/msg-1.wav",
+            voiceSignature = sig,
+        )
+        val msgAfterAudio = repo.conversations.value.single().messages.single()
+        assertEquals("/tmp/msg-1.wav", msgAfterAudio.localAudioPath)
+        assertEquals(sig, msgAfterAudio.voiceSignature)
+
+        // Set and then clear optional Gemini 3.8 prompted voice design without altering locked base fields
+        repo.updateLockedVoiceProfileDesign("conv-kurosawa", "voice_custom_123", "2027-01-01T00:00:00Z")
+        assertEquals("voice_custom_123", repo.conversations.value.single().lockedVoiceProfile.designedVoiceId)
+
+        repo.updateLockedVoiceProfileDesign("conv-kurosawa", null, null)
+        val afterClear = repo.conversations.value.single().lockedVoiceProfile
+        assertNull(afterClear.designedVoiceId)
+        assertNull(afterClear.designedVoiceExpiresAtIso)
+        assertEquals(locked.prebuiltVoiceName, afterClear.prebuiltVoiceName)
+        assertEquals(locked.voiceSeed, afterClear.voiceSeed)
+        assertEquals(locked.accentDirective, afterClear.accentDirective)
+        assertEquals(locked.ttsModel, afterClear.ttsModel)
+
+        // Upsert saved references from cloud
+        val ref = SavedReference(
+            id = "ref-1",
+            creatorId = kurosawa.id,
+            creatorName = kurosawa.name,
+            workType = WorkType.MOVIE,
+            reference = ContextReference(
+                workType = WorkType.MOVIE,
+                workTitle = "Rashomon",
+                sectionOrScene = "Rain gate opening",
+                pageOrTimestamp = "00:03:20",
+            ),
+            savedAtEpochMs = 2000L,
+            updatedAtIso = "2026-12-29T23:00:00Z",
+        )
+        repo.upsertReferencesFromCloud(listOf(ref))
+        assertEquals(1, repo.savedReferences.value.size)
+        assertEquals("ref-1", repo.savedReferences.value.single().id)
     }
 }

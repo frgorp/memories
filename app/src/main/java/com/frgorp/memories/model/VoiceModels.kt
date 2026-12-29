@@ -175,10 +175,11 @@ data class VoiceProfile(
     }
 
     /**
-     * Deterministic signature recorded on synthesized [ChatMessage] turns for auditing voice consistency.
+     * Deterministic signature recorded on synthesized [ChatMessage] turns for auditing
+     * full locked voice + accent directive consistency across every turn.
      */
     fun signature(nowEpochMs: Long = System.currentTimeMillis()): String =
-        "voice=${effectiveVoiceName(nowEpochMs)}|base=$prebuiltVoiceName|seed=$voiceSeed|model=$ttsModel|lang=$languageCode"
+        "voice=${effectiveVoiceName(nowEpochMs)}|base=$prebuiltVoiceName|seed=$voiceSeed|model=$ttsModel|lang=$languageCode|accent=${accentPolicy.name}:${accentIntensity.name}|dir=${deterministicSeedFrom(accentDirective)}"
 
     companion object {
         /**

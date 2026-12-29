@@ -226,6 +226,7 @@ internal class InMemoryConversationRepository : ConversationRepository {
         conversationId: String,
         messageId: String,
         localAudioPath: String,
+        voiceSignature: String?,
     ) {
         _conversations.update { list ->
             list.map { conversation ->
@@ -234,7 +235,14 @@ internal class InMemoryConversationRepository : ConversationRepository {
                 } else {
                     conversation.copy(
                         messages = conversation.messages.map { msg ->
-                            if (msg.id == messageId) msg.copy(localAudioPath = localAudioPath) else msg
+                            if (msg.id == messageId) {
+                                msg.copy(
+                                    localAudioPath = localAudioPath,
+                                    voiceSignature = voiceSignature ?: msg.voiceSignature,
+                                )
+                            } else {
+                                msg
+                            }
                         },
                     )
                 }
@@ -264,7 +272,7 @@ internal class InMemoryConversationRepository : ConversationRepository {
 
     override suspend fun updateLockedVoiceProfileDesign(
         conversationId: String,
-        designedVoiceId: String,
+        designedVoiceId: String?,
         expiresAtIso: String?,
     ) {
         val now = System.currentTimeMillis()
@@ -276,7 +284,7 @@ internal class InMemoryConversationRepository : ConversationRepository {
                     conversation.copy(
                         lockedVoiceProfile = conversation.lockedVoiceProfile.copy(
                             designedVoiceId = designedVoiceId,
-                            designedVoiceExpiresAtIso = expiresAtIso,
+                            designedVoiceExpiresAtIso = if (designedVoiceId == null) null else expiresAtIso,
                         ),
                         updatedAtEpochMs = now,
                         updatedAtIso = Instant.ofEpochMilli(now).toString(),
@@ -303,7 +311,18 @@ internal class InMemoryConversationRepository : ConversationRepository {
 
     override suspend fun saveReference(reference: SavedReference) {
         _savedReferences.update { list ->
-            listOf(reference) + list.filterNot { it.id == reference.id }
+            (listOf(reference) + list.filterNot { it.id == reference.id })
+                .sortedByDescending { it.savedAtEpochMs }
+        }
+    }
+
+    override suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>) {
+        _savedReferences.update { local ->
+            val merged = LinkedHashMap<String, SavedReference>(local.associateBy { it.id })
+            for (remote in cloudReferences) {
+                merged[remote.id] = remote
+            }
+            merged.values.sortedByDescending { it.savedAtEpochMs }
         }
     }
 
@@ -349,6 +368,9 @@ internal class NoOpCloudSyncService(
 
     override suspend fun syncConversations(localConversations: List<Conversation>): Result<List<Conversation>> =
         Result.success(localConversations)
+
+    override suspend fun syncSavedReferences(localReferences: List<SavedReference>): Result<List<SavedReference>> =
+        Result.success(localReferences)
 
     override suspend fun syncAll(): Result<Unit> = Result.success(Unit)
 }

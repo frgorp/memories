@@ -4,6 +4,7 @@ import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.AuthUser
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.SyncableSettings
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,8 @@ interface CloudSyncService {
     suspend fun syncSettings(localSettings: AppSettings): Result<SyncableSettings>
 
     suspend fun syncConversations(localConversations: List<Conversation>): Result<List<Conversation>>
+
+    suspend fun syncSavedReferences(localReferences: List<SavedReference>): Result<List<SavedReference>>
 
     suspend fun syncAll(): Result<Unit>
 }

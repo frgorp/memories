@@ -517,9 +517,9 @@ object CuratedCatalog {
         val creatorId = "custom-${workType.name.lowercase(Locale.US)}-$slugCreator"
         val workId = "custom-work-$slugWork"
 
-        val chosenVoice = preferredVoiceName
-            ?.let { GeminiVoiceCatalog.byName(it)?.name }
-            ?: GeminiVoiceCatalog.defaultForGender(voiceGender).name
+        val resolvedVoice = preferredVoiceName
+            ?.let { GeminiVoiceCatalog.byName(it) }
+            ?: GeminiVoiceCatalog.defaultForGender(voiceGender)
 
         val effectivePrimarySources = primarySources
             .map { it.trim() }
@@ -567,8 +567,8 @@ object CuratedCatalog {
         )
 
         val voiceProfile = VoiceProfile(
-            prebuiltVoiceName = chosenVoice,
-            voiceGender = voiceGender,
+            prebuiltVoiceName = resolvedVoice.name,
+            voiceGender = resolvedVoice.gender,
             languageCode = "en-US",
             voiceSeed = VoiceProfile.deterministicSeedFrom("$creatorId:$workId"),
             accentLabel = resolvedAccentLabel,

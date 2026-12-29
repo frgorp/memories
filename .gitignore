@@ -14,6 +14,9 @@
 *.ap_
 *.dex
 *.keystore
+*.jks
+*.p12
+*.key
 !debug.keystore
 
 # Local secrets and Firebase platform configs (NEVER commit)
