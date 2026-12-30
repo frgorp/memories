@@ -811,4 +811,55 @@ class HttpIsbnLookupServiceTest {
         assertTrue(arendt.accentHint.contains("Germany"))
         assertTrue(arendt.primarySources.contains("The Human Condition"))
     }
+
+    @Test
+    fun openLibraryIsbnLookupPrefersCanonicalWorkAuthorOverTranslatorInEditionAuthors() = runTest {
+        openLibraryServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/isbn/9780140449150.json" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "title": "The Prince",
+                              "by_statement": "Niccolò Machiavelli ; translated by George Bull",
+                              "authors": [{"key": "/authors/OL_BULL"}],
+                              "works": [{"key": "/works/OL_PRINCE_W"}],
+                              "publishers": ["Penguin Classics"],
+                              "publish_date": "2003"
+                            }
+                            """.trimIndent(),
+                        )
+                    path == "/works/OL_PRINCE_W.json" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "title": "The Prince",
+                              "authors": [{"author": {"key": "/authors/OL_MACHIAVELLI"}}]
+                            }
+                            """.trimIndent(),
+                        )
+                    path == "/authors/OL_MACHIAVELLI.json" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"name": "Niccolò Machiavelli"}""")
+                    path == "/authors/OL_BULL.json" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"name": "George Bull"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val meta = createService().lookupByIsbn("9780140449150").getOrThrow()
+        assertNotNull(meta)
+        assertEquals("Niccolò Machiavelli", meta!!.primaryAuthor)
+        assertEquals("George Bull", meta.translatorName)
+        assertTrue(
+            "Translator must not remain in coAuthors",
+            meta.coAuthors.none { it.equals("George Bull", ignoreCase = true) },
+        )
+    }
 }

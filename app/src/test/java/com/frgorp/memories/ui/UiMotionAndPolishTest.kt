@@ -1390,6 +1390,78 @@ class UiMotionAndPolishTest {
     }
 
     @Test
+    fun voiceFirstComposerCentersMicButtonAndTogglesToTextInputAndBack() {
+        val marcusConv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+        var draft by mutableStateOf("")
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = marcusConv,
+                    composerText = draft,
+                    isGeneratingReply = false,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Idle,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = { draft = it },
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                )
+            }
+        }
+
+        // Default Voice Mode: prominent centered Hold-to-Speak mic + side button to switch to text input
+        val rootBounds = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val micNode = composeTestRule.onNodeWithContentDescription("Hold to speak")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(60.dp)
+            .assertHeightIsAtLeast(60.dp)
+            .fetchSemanticsNode()
+        val switchTextNode = composeTestRule.onNodeWithContentDescription("Switch to text input")
+            .assertIsDisplayed()
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .fetchSemanticsNode()
+
+        val rootCenterX = (rootBounds.left + rootBounds.right) / 2f
+        val micCenterX = (micNode.boundsInRoot.left + micNode.boundsInRoot.right) / 2f
+        assertTrue(
+            "Expected mic button ($micCenterX) to be centered horizontally near root center ($rootCenterX)",
+            kotlin.math.abs(micCenterX - rootCenterX) <= 12f,
+        )
+        assertTrue(
+            "Expected Switch to text input (${switchTextNode.boundsInRoot.left}) to sit to the right of centered mic (${micNode.boundsInRoot.right})",
+            switchTextNode.boundsInRoot.left >= micNode.boundsInRoot.right,
+        )
+
+        // Toggle to Text Mode -> text field, Send button, and one-tap Switch to voice input appear
+        composeTestRule.onNodeWithContentDescription("Switch to text input").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Send message").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Switch to voice input")
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        // Back to Voice Mode -> centered Hold-to-Speak mic returns
+        composeTestRule.onNodeWithContentDescription("Hold to speak").assertIsDisplayed()
+    }
+
+    @Test
     fun customWorkDialogAutocompletePopulatesTitleAuthorYearAndIsbnOnSelection() {
         var submitted: CustomWorkRequest? = null
         var suggestions by mutableStateOf(emptyList<WorkAutocompleteSuggestion>())
@@ -1968,10 +2040,18 @@ class UiMotionAndPolishTest {
             hasText("Waiting on Gemini…", substring = true) and hasAnyAncestor(politeLiveRegionMatcher),
         ).assertIsDisplayed()
 
-        // Idle Send button >= 48dp touch bounds
+        // Voice-first composer: Switch to text input >= 48dp, then Send & Switch to voice >= 48dp
         showGenerating = false
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Switch to text input")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithContentDescription("Send message")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Switch to voice input")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
 

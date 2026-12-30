@@ -571,6 +571,24 @@ class MemoriesViewModel(
 
     fun openConversation(conversationId: String) {
         stopActiveVoiceCapture()
+        // Default back to the original Author when reopening a 1-on-1 book conversation that was
+        // previously left on Translator, so readers naturally speak with the author unless they
+        // explicitly select the translator for a specific turn.
+        val existing = container.conversationRepository.conversations.value
+            .firstOrNull { it.id == conversationId }
+        if (
+            existing != null &&
+            !existing.isBookClub &&
+            existing.activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR
+        ) {
+            viewModelScope.launch {
+                container.conversationRepository.updateActiveEditionSpeaker(
+                    conversationId = conversationId,
+                    perspective = SpeakerPerspective.CREATOR,
+                    coAuthorName = null,
+                )
+            }
+        }
         updateTransient {
             it.copy(
                 destination = MemoriesDestination.Chat(conversationId),
@@ -1072,7 +1090,7 @@ class MemoriesViewModel(
                 researched?.accentHint.orEmpty()
             }
             val effectiveOriginalLanguage = request.originalLanguage.trim().ifEmpty {
-                if (request.workType == WorkType.BOOK && cleanTranslator.isBlank()) {
+                if (request.workType == WorkType.BOOK) {
                     researched?.nativeLanguage.orEmpty()
                 } else {
                     ""

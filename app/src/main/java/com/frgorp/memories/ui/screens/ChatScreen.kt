@@ -72,6 +72,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -111,6 +112,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -229,6 +232,27 @@ fun ChatScreenContent(
     var showVoiceDialog by rememberSaveable { mutableStateOf(false) }
     var showReferenceDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    val isVoiceListeningNow = voiceInputState is VoiceInputState.Listening ||
+        voiceInputState is VoiceInputState.PartialResult
+    var isTextInputMode by rememberSaveable(conversation.id) {
+        mutableStateOf(composerText.isNotBlank() && !isVoiceListeningNow)
+    }
+    var shouldRequestTextFocus by remember { mutableStateOf(false) }
+    val textInputFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(composerText, isVoiceListeningNow) {
+        if (isVoiceListeningNow) {
+            isTextInputMode = false
+        } else if (composerText.isNotBlank() && !isTextInputMode) {
+            isTextInputMode = true
+        }
+    }
+    LaunchedEffect(isTextInputMode, shouldRequestTextFocus) {
+        if (isTextInputMode && shouldRequestTextFocus) {
+            shouldRequestTextFocus = false
+            runCatching { textInputFocusRequester.requestFocus() }
+        }
+    }
 
     val resolvedLanguage = remember(
         conversation.work,
@@ -1114,117 +1138,214 @@ fun ChatScreenContent(
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val isListening = voiceInputState is VoiceInputState.Listening ||
-                        voiceInputState is VoiceInputState.PartialResult
-                    MicActionButton(
-                        isListening = isListening,
-                        onPressStart = onMicPressStart,
-                        onPressEnd = onMicPressEnd,
-                    )
+                val isListening = voiceInputState is VoiceInputState.Listening ||
+                    voiceInputState is VoiceInputState.PartialResult
+                val placeholderText = when {
+                    isBookClub && activeClubSpeaker != null ->
+                        "Ask ${shortHistoricalFigureName(activeClubSpeaker.name)} at the table…"
+                    isBookClub ->
+                        "Ask all ${conversation.clubParticipants.size} figures at the table…"
+                    isTranslatorActive ->
+                        "Ask ${conversation.work.translatorName} (this ISBN)…"
+                    isForewordActive ->
+                        "Ask ${conversation.work.forewordAuthorName} (${conversation.work.normalizedForewordRoleLabel.lowercase()})…"
+                    activeCoAuthorName != null ->
+                        "Ask $activeCoAuthorName…"
+                    isBook && conversation.supportsTranslatorPerspective ->
+                        "Ask ${conversation.creator.name} (original)…"
+                    isBook ->
+                        "Ask ${conversation.creator.name} about a passage…"
+                    else ->
+                        "Ask ${conversation.creator.name} about a scene…"
+                }
+                val sendContentColor = when {
+                    isBookClub && activeClubSpeakerIndex < 0 -> MaterialTheme.colorScheme.onTertiary
+                    isBookClub && activeClubSpeakerIndex % 3 == 0 -> MaterialTheme.colorScheme.onPrimary
+                    isBookClub -> MaterialTheme.colorScheme.onSecondary
+                    isTranslatorActive -> MaterialTheme.colorScheme.onSecondary
+                    isBook -> MaterialTheme.colorScheme.onPrimary
+                    else -> MaterialTheme.colorScheme.onSecondary
+                }
 
-                    val placeholderText = when {
-                        isBookClub && activeClubSpeaker != null ->
-                            "Ask ${shortHistoricalFigureName(activeClubSpeaker.name)} at the table…"
-                        isBookClub ->
-                            "Ask all ${conversation.clubParticipants.size} figures at the table…"
-                        isTranslatorActive ->
-                            "Ask ${conversation.work.translatorName} (this ISBN)…"
-                        isForewordActive ->
-                            "Ask ${conversation.work.forewordAuthorName} (${conversation.work.normalizedForewordRoleLabel.lowercase()})…"
-                        activeCoAuthorName != null ->
-                            "Ask $activeCoAuthorName…"
-                        isBook && conversation.supportsTranslatorPerspective ->
-                            "Ask ${conversation.creator.name} (original)…"
-                        isBook ->
-                            "Ask ${conversation.creator.name} about a passage…"
-                        else ->
-                            "Ask ${conversation.creator.name} about a scene…"
-                    }
-
-                    OutlinedTextField(
-                        value = composerText,
-                        onValueChange = onComposerTextChanged,
-                        placeholder = {
-                            AnimatedContent(
-                                targetState = placeholderText,
-                                transitionSpec = {
-                                    fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
-                                        fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
-                                },
-                                label = "ComposerPlaceholderSwap",
-                            ) { targetPlaceholder ->
-                                Text(
-                                    text = targetPlaceholder,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                AnimatedContent(
+                    targetState = isTextInputMode,
+                    transitionSpec = {
+                        fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                            fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                    },
+                    label = "VoiceTextComposerModeSwap",
+                ) { textMode ->
+                    if (!textMode) {
+                        // Voice-first primary dock: centered Hold-to-Speak mic + side button to switch to text input
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                MicActionButton(
+                                    isListening = isListening,
+                                    onPressStart = onMicPressStart,
+                                    onPressEnd = onMicPressEnd,
+                                    idleContainerColor = accentColor,
+                                    idleContentColor = sendContentColor,
+                                    isGeneratingReply = isGeneratingReply,
+                                    buttonSize = 64.dp,
+                                    iconSize = 28.dp,
                                 )
-                            }
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accentColor,
-                            cursorColor = accentColor,
-                        ),
-                        maxLines = 4,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    val sendEnabled = composerText.isNotBlank() && !isGeneratingReply
-                    val sendContentColor = when {
-                        isBookClub && activeClubSpeakerIndex < 0 -> MaterialTheme.colorScheme.onTertiary
-                        isBookClub && activeClubSpeakerIndex % 3 == 0 -> MaterialTheme.colorScheme.onPrimary
-                        isBookClub -> MaterialTheme.colorScheme.onSecondary
-                        isTranslatorActive -> MaterialTheme.colorScheme.onSecondary
-                        isBook -> MaterialTheme.colorScheme.onPrimary
-                        else -> MaterialTheme.colorScheme.onSecondary
-                    }
-                    FilledIconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSendMessage(null)
-                        },
-                        enabled = sendEnabled,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = accentColor,
-                            contentColor = sendContentColor,
-                        ),
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        AnimatedContent(
-                            targetState = isGeneratingReply,
-                            transitionSpec = {
-                                if (reducedMotion) {
-                                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                                } else {
-                                    (scaleIn(initialScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
-                                        fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
-                                        (scaleOut(targetScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
-                                            fadeOut(tween(MemoriesMotion.DurationQuick)))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            shouldRequestTextFocus = true
+                                            isTextInputMode = true
+                                        }
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "Switch to text input"
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Keyboard,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
-                            },
-                            label = "SendButtonWaitingSwap",
-                        ) { generating ->
-                            if (generating) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = accentColor,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Send,
-                                    contentDescription = "Send message",
-                                    modifier = Modifier.size(19.dp),
-                                )
+                            }
+                            Text(
+                                text = if (isListening) "Listening… release to send" else placeholderText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isListening) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        // Text input dock with one-tap return to voice input
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isTextInputMode = false
+                                    }
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = "Switch to voice input"
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Mic,
+                                        contentDescription = null,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = composerText,
+                                onValueChange = onComposerTextChanged,
+                                placeholder = {
+                                    AnimatedContent(
+                                        targetState = placeholderText,
+                                        transitionSpec = {
+                                            fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                                                fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                                        },
+                                        label = "ComposerPlaceholderSwap",
+                                    ) { targetPlaceholder ->
+                                        Text(
+                                            text = targetPlaceholder,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = accentColor,
+                                    cursorColor = accentColor,
+                                ),
+                                maxLines = 4,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(textInputFocusRequester),
+                            )
+
+                            val sendEnabled = composerText.isNotBlank() && !isGeneratingReply
+                            FilledIconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSendMessage(null)
+                                },
+                                enabled = sendEnabled,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = accentColor,
+                                    contentColor = sendContentColor,
+                                ),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                AnimatedContent(
+                                    targetState = isGeneratingReply,
+                                    transitionSpec = {
+                                        if (reducedMotion) {
+                                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                        } else {
+                                            (scaleIn(initialScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                                fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
+                                                (scaleOut(targetScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                                    fadeOut(tween(MemoriesMotion.DurationQuick)))
+                                        }
+                                    },
+                                    label = "SendButtonWaitingSwap",
+                                ) { generating ->
+                                    if (generating) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = accentColor,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.Send,
+                                            contentDescription = "Send message",
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1282,6 +1403,11 @@ private fun MicActionButton(
     isListening: Boolean,
     onPressStart: () -> Unit,
     onPressEnd: () -> Unit,
+    idleContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    idleContentColor: Color = MaterialTheme.colorScheme.onSurface,
+    isGeneratingReply: Boolean = false,
+    buttonSize: androidx.compose.ui.unit.Dp = 64.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 28.dp,
 ) {
     val reducedMotion = LocalReducedMotion.current
     val haptic = LocalHapticFeedback.current
@@ -1292,7 +1418,7 @@ private fun MicActionButton(
         targetValue = if (isListening) {
             MaterialTheme.colorScheme.error
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            idleContainerColor
         },
         animationSpec = MemoriesMotion.colorSpec(reducedMotion),
         label = "MicButtonContainer",
@@ -1301,7 +1427,7 @@ private fun MicActionButton(
         targetValue = if (isListening) {
             MaterialTheme.colorScheme.onError
         } else {
-            MaterialTheme.colorScheme.onSurface
+            idleContentColor
         },
         animationSpec = MemoriesMotion.colorSpec(reducedMotion),
         label = "MicButtonContent",
@@ -1327,7 +1453,7 @@ private fun MicActionButton(
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier.size(buttonSize),
     ) {
         if (isListening) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1357,8 +1483,9 @@ private fun MicActionButton(
             shape = CircleShape,
             color = buttonContainer,
             contentColor = buttonContent,
+            shadowElevation = if (isListening) 6.dp else 3.dp,
             modifier = Modifier
-                .size(48.dp)
+                .size(buttonSize)
                 .clip(CircleShape)
                 .semantics {
                     role = Role.Button
@@ -1383,11 +1510,19 @@ private fun MicActionButton(
                 },
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.Mic,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
+                if (isGeneratingReply && !isListening) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(iconSize - 4.dp),
+                        strokeWidth = 2.5.dp,
+                        color = buttonContent,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(iconSize),
+                    )
+                }
             }
         }
     }

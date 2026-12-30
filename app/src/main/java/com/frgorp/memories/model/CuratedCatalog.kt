@@ -118,6 +118,15 @@ object CuratedCatalog {
             if (workType == WorkType.BOOK) "Unknown Author" else "Unknown Director"
         }
         val cleanCoAuthors = splitAuthors.drop(1).take(3)
+        // Guard against misclassified catalog records where translatorName duplicates the primary author
+        val effectiveTranslatorName = if (
+            cleanTranslatorName.isNotEmpty() &&
+            cleanTranslatorName.equals(cleanCreator, ignoreCase = true)
+        ) {
+            ""
+        } else {
+            cleanTranslatorName
+        }
         val cleanWork = workTitle.trim().ifEmpty {
             if (workType == WorkType.BOOK) "Untitled Book" else "Untitled Film"
         }
@@ -139,13 +148,13 @@ object CuratedCatalog {
         } else {
             emptyList()
         }
-        val cleanTranslatorSources = if (workType == WorkType.BOOK && cleanTranslatorName.isNotEmpty()) {
+        val cleanTranslatorSources = if (workType == WorkType.BOOK && effectiveTranslatorName.isNotEmpty()) {
             translatorPrimarySources
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .ifEmpty {
                     listOf(
-                        "$cleanTranslatorName's introduction, translator's notes, and glossary for $cleanWork",
+                        "$effectiveTranslatorName's introduction, translator's notes, and glossary for $cleanWork",
                         buildString {
                             append("Original ")
                             if (cleanOriginalLanguage.isNotEmpty()) {
@@ -174,7 +183,17 @@ object CuratedCatalog {
 
         val effectivePrimarySources = primarySources
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { src ->
+                if (src.isEmpty()) return@filter false
+                if (effectiveTranslatorName.isNotEmpty()) {
+                    val lower = src.lowercase(Locale.US)
+                    val trLower = effectiveTranslatorName.lowercase(Locale.US)
+                    if (lower.contains(trLower) && (lower.contains("translat") || lower.contains("introduction"))) {
+                        return@filter false
+                    }
+                }
+                true
+            }
             .ifEmpty {
                 when (workType) {
                     WorkType.BOOK -> listOf(
@@ -218,7 +237,7 @@ object CuratedCatalog {
             isbn = cleanIsbn,
             editionLabel = cleanEditionLabel,
             originalLanguage = cleanOriginalLanguage,
-            translatorName = cleanTranslatorName,
+            translatorName = effectiveTranslatorName,
             translatorPrimarySources = cleanTranslatorSources,
             translatorNotes = cleanTranslatorNotes,
             coAuthorNames = cleanCoAuthors,

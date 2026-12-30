@@ -1846,6 +1846,38 @@ class MemoriesViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun reopeningConversationDefaultsBackToAuthorWhenPreviouslyLeftOnTranslator() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+        val convId = viewModel.uiState.value.activeConversation!!.id
+
+        // Switch to Translator during a session
+        viewModel.selectSpeakerPerspective(SpeakerPerspective.TRANSLATOR)
+        advanceUntilIdle()
+        assertEquals(
+            SpeakerPerspective.TRANSLATOR,
+            viewModel.uiState.value.activeConversation!!.activeSpeakerPerspective,
+        )
+
+        // Leave chat and reopen from Archive -> defaults back to original Author
+        viewModel.navigateBackFromChat()
+        advanceUntilIdle()
+        viewModel.openConversation(convId)
+        advanceUntilIdle()
+        assertEquals(
+            SpeakerPerspective.CREATOR,
+            viewModel.uiState.value.activeConversation!!.activeSpeakerPerspective,
+        )
+
+        collectJob.cancel()
+    }
 }
 
 private class FakeAppContainer(

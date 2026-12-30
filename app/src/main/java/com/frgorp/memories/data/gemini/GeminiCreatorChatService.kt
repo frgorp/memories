@@ -807,11 +807,37 @@ class GeminiCreatorChatService(
                 }
             )
 
-        val currentUserText = promptBuilder.formatUserTurnWithContext(
+        val formattedCurrentUserText = promptBuilder.formatUserTurnWithContext(
             userMessage = userMessage,
             contextReference = contextReference,
             work = conversation.work,
         )
+        val currentUserText = if (needsSpeakerLabels) {
+            val activeTargetLabel = when (effectivePerspective) {
+                SpeakerPerspective.TRANSLATOR -> {
+                    val trName = conversation.work.translatorName.trim()
+                    "$trName (Edition Translator — NOT the author ${conversation.creator.name})"
+                }
+                SpeakerPerspective.FOREWORD -> {
+                    val fwName = conversation.work.forewordAuthorName.trim()
+                    val fwRole = conversation.work.normalizedForewordRoleLabel
+                    "$fwName ($fwRole Author — NOT the author ${conversation.creator.name})"
+                }
+                SpeakerPerspective.CREATOR -> {
+                    val coAuthor = conversation.effectiveActiveCoAuthorName
+                    if (coAuthor != null) {
+                        "$coAuthor (Co-${conversation.work.workType.creatorRoleLabel})"
+                    } else if (conversation.work.isTranslation) {
+                        "${conversation.creator.name} (Original ${conversation.work.workType.creatorRoleLabel} — NOT the translator ${conversation.work.translatorName.trim()})"
+                    } else {
+                        "${conversation.creator.name} (${conversation.work.workType.creatorRoleLabel})"
+                    }
+                }
+            }
+            "[Addressing: $activeTargetLabel]\n$formattedCurrentUserText"
+        } else {
+            formattedCurrentUserText
+        }
 
         return buildJsonArray {
             for (msg in priorTurns) {

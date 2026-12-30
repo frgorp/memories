@@ -797,14 +797,15 @@ class HttpIsbnLookupService(
     ): List<String> {
         val yearSuffix = if (year.isNotBlank()) " ($year)" else ""
         val cleanCreator = creatorName.trim()
+        // Never add the translator's notes into the Author's primary sources;
+        // translator sources are scoped strictly to WorkContext.translatorPrimarySources.
+        @Suppress("UNUSED_VARIABLE")
+        val ignoredTranslator = translatorName
         return when (workType) {
             WorkType.BOOK -> buildList {
                 add("$title$yearSuffix")
                 if (cleanCreator.isNotEmpty()) {
                     add("Published writings, letters, journals, and notebooks by $cleanCreator")
-                }
-                if (translatorName.isNotBlank()) {
-                    add("${translatorName.trim()}'s introduction and translation notes")
                 }
             }
             WorkType.MOVIE -> buildList {
@@ -858,7 +859,11 @@ class HttpIsbnLookupService(
         val authors = IsbnUtils.splitAuthorList(
             rawAuthors = rawAuthors,
             excludeNames = listOf(translatorName, forewordAuthorName),
-        ).ifEmpty { IsbnUtils.splitAuthorList(rawAuthors) }
+        ).ifEmpty {
+            extractAuthorFallbackFromByStatement(byStatement)
+                ?.let { IsbnUtils.splitAuthorList(listOf(it), excludeNames = listOf(translatorName, forewordAuthorName)) }
+                .orEmpty()
+        }.ifEmpty { IsbnUtils.splitAuthorList(rawAuthors) }
 
         val originalLanguage = extractOpenLibraryOriginalLanguage(
             editionObj = editionObj,
@@ -886,33 +891,33 @@ class HttpIsbnLookupService(
         editionObj: JsonObject,
         byStatement: String,
     ): List<String> {
+        // Prefer canonical Open Library Work authors first (they record the true original author,
+        // whereas edition-level `authors` arrays often put translators or editors first).
         val authorKeys = linkedSetOf<String>()
+
+        val workKey = editionObj.arrayField("works")
+            .asSequence()
+            .mapNotNull { (it as? JsonObject)?.stringField("key") }
+            .firstOrNull { isSafeRelativePath(it) }
+
+        if (workKey != null) {
+            val workBody = fetchJsonBody("$base$workKey.json")
+            val workObj = workBody?.let(::parseJsonObject)
+            workObj?.arrayField("authors")?.forEach { element ->
+                val entryObj = element as? JsonObject ?: return@forEach
+                val nestedKey = (entryObj["author"] as? JsonObject)?.stringField("key").orEmpty()
+                val directKey = entryObj.stringField("key")
+                val resolvedKey = nestedKey.ifEmpty { directKey }
+                if (isSafeRelativePath(resolvedKey)) {
+                    authorKeys += resolvedKey
+                }
+            }
+        }
 
         editionObj.arrayField("authors").forEach { element ->
             val key = (element as? JsonObject)?.stringField("key").orEmpty()
             if (isSafeRelativePath(key)) {
                 authorKeys += key
-            }
-        }
-
-        if (authorKeys.isEmpty()) {
-            val workKey = editionObj.arrayField("works")
-                .asSequence()
-                .mapNotNull { (it as? JsonObject)?.stringField("key") }
-                .firstOrNull { isSafeRelativePath(it) }
-
-            if (workKey != null) {
-                val workBody = fetchJsonBody("$base$workKey.json")
-                val workObj = workBody?.let(::parseJsonObject)
-                workObj?.arrayField("authors")?.forEach { element ->
-                    val entryObj = element as? JsonObject ?: return@forEach
-                    val nestedKey = (entryObj["author"] as? JsonObject)?.stringField("key").orEmpty()
-                    val directKey = entryObj.stringField("key")
-                    val resolvedKey = nestedKey.ifEmpty { directKey }
-                    if (isSafeRelativePath(resolvedKey)) {
-                        authorKeys += resolvedKey
-                    }
-                }
             }
         }
 

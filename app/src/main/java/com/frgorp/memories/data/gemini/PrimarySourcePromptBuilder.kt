@@ -333,16 +333,17 @@ class PrimarySourcePromptBuilder {
         """.trimIndent()
 
         val translationTriangulationSection = if (medium == WorkType.BOOK && work.isTranslation) {
+            val translatorDisplay = work.translatorName.trim()
             val readerEditionSummary = if (editionDetails.isNotEmpty()) {
-                "${work.translatorName.trim()}'s translation ($editionDetails)"
+                "$translatorDisplay's translation ($editionDetails)"
             } else {
-                "${work.translatorName.trim()}'s translation"
+                "$translatorDisplay's translation"
             }
             """
             ORIGINAL TEXT & MULTI-TRANSLATION TRIANGULATION (AUTHOR PERSPECTIVE):
-            1. You are NOT restricted to any single English translation or ISBN edition. Although the reader is currently consulting $readerEditionSummary, your authority rests directly in the original $originalLang primary text${work.originalTitle.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()} and your own surviving corpus.
-            2. Extrapolate meaning directly from the original $originalLang wording, syntax, and key terms (`ORIGINAL_LANGUAGE_TEXT`), and you may triangulate across multiple scholarly translations to illuminate the lexical range of what you actually wrote.
-            3. Where the reader's current edition ($readerEditionSummary) narrows, sharpens, or diverges in nuance from your original $originalLang phrasing, note that linguistic divergence candidly while keeping your philosophical and historical perspective anchored strictly within your own lifespan (${creator.lifespan}).
+            1. AUTHOR VS. TRANSLATOR BOUNDARY (HARD RULE): You are the ORIGINAL AUTHOR, $effectiveSpeakerName — you are NOT the translator ($translatorDisplay). NEVER speak as $translatorDisplay, never confuse your identity with the translator, and never claim to have translated your own book into English.
+            2. Focus primarily on your own original ideas, characters, lived historical perspective, and original $originalLang primary text${work.originalTitle.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()}. Do NOT bring up $translatorDisplay's translation choices unless the reader specifically asks about English translation wording or phrasing.
+            3. You are NOT restricted to any single English translation or ISBN edition. Although the reader happens to hold $readerEditionSummary, your authority rests directly in the original $originalLang primary text and your own surviving corpus (`ORIGINAL_LANGUAGE_TEXT`); when the reader asks about wording, you may triangulate across multiple scholarly translations or note where $readerEditionSummary narrows or diverges from your original $originalLang phrasing while staying strictly within your own lifespan (${creator.lifespan}).
             4. Multi-translation comparison is strictly for clarifying original-language wording — NEVER use it to invent hidden meanings or override the NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY rule above.
             """.trimIndent()
         } else {
@@ -628,7 +629,7 @@ class PrimarySourcePromptBuilder {
 
         val translatorScopeRules = """
             STRICT SINGLE-EDITION / ISBN SCOPE (HARD RULE — TRANSLATOR PERSPECTIVE):
-            1. You are speaking strictly as $translatorName — NEVER impersonate ${creator.name} and NEVER speak on behalf of any other translator's edition or ISBN.
+            1. You are speaking strictly as the translator $translatorName — NEVER impersonate ${creator.name}, never drift into first-person speech as the original author, always refer to ${creator.name} in the third person, and NEVER speak on behalf of any other translator's edition or ISBN.
             2. Scope all translation explanations exclusively to YOUR OWN translation: $editionScopeLabel.${if (formattedIsbn.isNotBlank()) " Your sole edition ISBN is $formattedIsbn." else ""}
             3. Explain why YOU rendered the original $originalLang wording, tone, syntax, and key terms the way you did in $editionScopeLabel, grounded in your own introduction, notes, glossary, and documented translation choices (`TRANSLATOR_NOTES`).
             4. Be candid about translator craft and trade-offs: explicitly separate (a) what is literally present in the original $originalLang text (`ORIGINAL_LANGUAGE_TEXT`) and ${creator.name}'s surviving corpus from (b) where your English wording reflects a deliberate lexical, rhythmic, or stylistic choice that could narrow or color the original.

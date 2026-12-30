@@ -714,4 +714,42 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(clubPrompt.contains("Speak as if you were Niccolò Machiavelli — someone living in and shaped by 1400s–1500s Florence, Italy (1469–1527)"))
         assertTrue(clubPrompt.contains("do NOT merely mimic a surface speaking cadence"))
     }
+
+    @Test
+    fun authorAndTranslatorPromptsEnforceHardIdentitySeparationBoundary() {
+        val (machiavelli, prince) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Niccolò Machiavelli",
+            workTitle = "The Prince",
+            isbn = "9780140449150",
+            originalLanguage = "Italian",
+            translatorName = "George Bull",
+            primarySources = listOf(
+                "The Prince",
+                "George Bull's introduction and translation notes",
+            ),
+        )
+        // Translator notes must never pollute the Author's own primary sources
+        assertFalse(
+            "Author primarySources must not include translator notes",
+            machiavelli.primarySources.any { it.contains("George Bull", ignoreCase = true) },
+        )
+
+        val authorPrompt = builder.buildSystemPrompt(
+            creator = machiavelli,
+            work = prince,
+            speakerPerspective = SpeakerPerspective.CREATOR,
+        )
+        assertTrue(authorPrompt.contains("AUTHOR VS. TRANSLATOR BOUNDARY (HARD RULE)"))
+        assertTrue(authorPrompt.contains("you are NOT the translator (George Bull)"))
+        assertTrue(authorPrompt.contains("never claim to have translated your own book into English"))
+
+        val translatorPrompt = builder.buildSystemPrompt(
+            creator = machiavelli,
+            work = prince,
+            speakerPerspective = SpeakerPerspective.TRANSLATOR,
+        )
+        assertTrue(translatorPrompt.contains("NEVER impersonate Niccolò Machiavelli"))
+        assertTrue(translatorPrompt.contains("always refer to Niccolò Machiavelli in the third person"))
+    }
 }

@@ -1075,10 +1075,15 @@ fun CustomWorkDialog(
         }
         if (meta.splitAuthors.isNotEmpty()) {
             creatorName = meta.primaryAuthor
-            if (meta.coAuthors.isNotEmpty()) {
-                coAuthorsRaw = meta.coAuthors.joinToString(", ")
-            }
+            coAuthorsRaw = meta.coAuthors.joinToString(", ")
             onResearchCreator(meta.primaryAuthor, WorkType.BOOK)
+        } else if (meta.translatorName.isNotBlank() || meta.forewordAuthorName.isNotBlank()) {
+            // Strip any translator/foreword contributor that was previously listed as a co-author
+            val cleanedCoAuthors = IsbnUtils.splitAuthorList(
+                rawAuthors = listOf(coAuthorsRaw),
+                excludeNames = listOf(creatorName, meta.translatorName, meta.forewordAuthorName),
+            )
+            coAuthorsRaw = cleanedCoAuthors.joinToString(", ")
         }
         if (meta.publishedYear.isNotBlank()) {
             yearOrEra = meta.publishedYear
@@ -1124,7 +1129,7 @@ fun CustomWorkDialog(
         if (primarySourcesRaw.isBlank() && profile.primarySources.isNotEmpty()) {
             primarySourcesRaw = profile.primarySources.joinToString("\n")
         }
-        if (workType == WorkType.BOOK && originalLanguage.isBlank() && translatorName.isBlank() && profile.nativeLanguage.isNotBlank()) {
+        if (workType == WorkType.BOOK && originalLanguage.isBlank() && profile.nativeLanguage.isNotBlank()) {
             originalLanguage = profile.nativeLanguage
         }
     }
