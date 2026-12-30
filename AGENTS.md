@@ -107,7 +107,8 @@ All curated creators live in `com.frgorp.memories.model.CuratedCatalog` (compati
   - **Audio Decoding, Unified Bounded Cache & Ergonomic Playback:** `PcmWavCodec` passes through `audio/wav` and `audio/mpeg`/`mp3`, and wraps raw signed 16-bit LE mono PCM (`audio/L16;codec=pcm;rate=...`, default 24 kHz) in a 44-byte RIFF/WAVE header. `domain/AudioCache` (implemented by `AudioCacheStore`, exposed via `AppContainer.audioCache` so `ui/**` keeps zero `data/*` imports) atomically stores per-message `.mp3` (raw passthrough) and `.wav` files under `filesDir/audio_cache/{conversationId}/{messageId}.{wav|mp3}` with a deterministic **50 MB LRU cap** (`resolveExistingPath` touches `lastModified` on read hits; `deleteConversationAudio` purges conversation clips when a conversation is deleted) and plays cached clips directly via `AudioPlayer.playFile(...)` with zero double temp-file copies. `AndroidAudioPlayer` uses `MediaPlayer` (`USAGE_MEDIA` / `CONTENT_TYPE_SPEECH`) with atomic generation tokens (`playbackGeneration`) for race-free preemptive cancellation, sweeps stale `memories_play_*` temp files on init, requests Android `AudioFocusRequest` (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`: `LOSS` → pause + abandon, `LOSS_TRANSIENT` → pause, `CAN_DUCK` → `0.25f` volume duck restored to `1.0f` on `GAIN`), and registers a playback-scoped `ACTION_AUDIO_BECOMING_NOISY` receiver (unregistered on pause/stop/complete/error/release) so headphone/Bluetooth unplug immediately pauses TTS. `MemoriesViewModel.toggleVoiceListening(...)` calls `stopAudioPlayback()` (cancelling in-flight TTS synthesis and any Book Club queue before opening the mic). `AndroidVoiceRecognizer` wraps `SpeechRecognizer` strictly on the Main looper with graceful permission/availability fallback.
 
 ### Local Storage, `.env` -> `BuildConfig`, & Programmatic Firebase Sync (`data/local/`, `data/firebase/`, `di/`)
-- **`.env` Resolution (`app/build.gradle.kts`):** Priority order is shell `MEMORIES_*` → `.env` `MEMORIES_*` → shell `EXPO_PUBLIC_*` → `.env` `EXPO_PUBLIC_*` (Android-specific Firebase keys override generic keys within each tier). Exposed as `BuildConfig.{GEMINI_API_KEY, FIREBASE_API_KEY, FIREBASE_PROJECT_ID, FIREBASE_APP_ID, FIREBASE_STORAGE_BUCKET, FIREBASE_MESSAGING_SENDER_ID, GOOGLE_WEB_CLIENT_ID}`.
+- **`.env` Resolution (`app/build.gradle.kts`):** Priority order is shell `MEMORIES_*` → `.env` `MEMORIES_*` → shell `EXPO_PUBLIC_*` → `.env` `EXPO_PUBLIC_*` (Android-specific Firebase keys override generic keys within each tier). Exposed as `BuildConfig.{GEMINI_API_KEY, FIREBASE_API_KEY, FIREBASE_PROJECT_ID, FIREBASE_APP_ID, FIREBASE_STORAGE_BUCKET, FIREBASE_MESSAGING_SENDER_ID, GOOGLE_WEB_CLIENT_ID}`. `FIREBASE_APP_DISTRIBUTION_*` keys are strictly build/CLI-only and NEVER bundled into `BuildConfig`.
+- **APK Build, Versioning & Firebase App Distribution (`Makefile`, `scripts/build-apk.sh`, `scripts/distribute-apk.sh`):** Mirrors Penpal's workflow. `scripts/build-apk.sh` auto-detects a complete JDK 17–21 (with `javac` + `jlink`) and Android SDK 35, reports redacted `.env` status, computes monotonic `versionCode` / `versionName` persisted in gitignored `.memories-version-code` (passed via `-PMEMORIES_VERSION_CODE` / `-PMEMORIES_VERSION_NAME` so `app/build.gradle.kts` is never dirtied), and outputs `./memories.apk` (signing release builds with optional `MEMORIES_RELEASE_*` keystore env vars or defaulting to the debug keystore for sideloading / local Google Sign-In SHA-1 parity). `scripts/distribute-apk.sh` (`make distribute`, `make distribute-only`, `make distribute-check`) uploads `./memories.apk` privately via Firebase CLI (`firebase` or `npx firebase-tools`), auto-reusing `MEMORIES_FIREBASE_ANDROID_APP_ID` / `FIREBASE_APP_DISTRIBUTION_APP_ID` / `EXPO_PUBLIC_FIREBASE_ANDROID_APP_ID`.
 - **Local Persistence:** `DataStoreSettingsRepository` persists `AppSettings` in Jetpack Preferences DataStore, auto-stamps per-key UTC ISO-8601 `settingUpdatedAt`, resolves `effectiveFirebaseConfig` field-by-field, and preserves local secrets on cloud merges. `LocalConversationRepository` stores conversations (including `lockedTranslatorVoiceProfile` and `activeSpeakerPerspective`) and saved references atomically via `Mutex`-guarded JSON under `filesDir/memories_store`.
 - **Programmatic Firebase & Sync:** `FirebaseRuntimeManager` initializes/reconfigures a named `FirebaseApp` (`"memories-sync"`) via `FirebaseOptions.Builder()`. `DefaultAppContainer` wires all production implementations (zero stub classes in `app/src/main`) and reactively collects `settingsRepository.effectiveFirebaseConfig` so persisted DataStore overrides or runtime Settings edits automatically reconfigure `FirebaseCloudSyncService`.
 - **Firestore Schema & Rules (`firestore.rules` + `FirestorePaths`):**
@@ -128,8 +129,9 @@ All curated creators live in `com.frgorp.memories.model.CuratedCatalog` (compati
 
 | Path | Responsibility |
 | --- | --- |
-| `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `app/build.gradle.kts` | Gradle 8.7 / AGP 8.6.1 / Kotlin 2.0.21 build, `.env` → `BuildConfig` parsing, Firebase BoM `34.9.0`, Compose BOM `2024.10.01`, Robolectric/Roborazzi test config |
-| `firestore.rules`, `.env.example`, `local.properties.example`, `.gitignore` | Firestore per-UID security rules, env/SDK templates, and secret-file gitignore protections |
+| `build.gradle.kts`, `settings.gradle.kts`, `gradle.properties`, `app/build.gradle.kts` | Gradle 8.7 / AGP 8.6.1 / Kotlin 2.0.21 build, `.env` → `BuildConfig` parsing, property-driven monotonic versioning, release signing fallback, Firebase BoM `34.9.0`, Compose BOM `2024.10.01`, Robolectric/Roborazzi test config |
+| `Makefile`, `scripts/build-apk.sh`, `scripts/distribute-apk.sh` | Penpal-parity Make shortcuts (`make env-init`, `make apk`, `make apk-check`, `make distribute`, `make distribute-only`, `make distribute-check`, `make check`), JDK 17–21 / SDK auto-detection, monotonic versioning, and Firebase App Distribution uploads |
+| `firestore.rules`, `.env.example`, `local.properties.example`, `.gitignore` | Firestore per-UID security rules, env/SDK templates (incl. `FIREBASE_APP_DISTRIBUTION_*`), and secret/artifact gitignore protections (`.env`, `.memories-version-code`, `*.apk`) |
 | `app/src/main/AndroidManifest.xml` | `INTERNET`, `RECORD_AUDIO`, `CAMERA` (`required="false"`), `RecognitionService` `<queries>`, `FirebaseInitProvider` removal, `MemoriesApplication` & `MainActivity` |
 | `app/src/main/java/com/frgorp/memories/MemoriesApplication.kt`, `MainActivity.kt` | Application container lifecycle, edge-to-edge Compose host, Credential Manager Google ID token callback, activity lifecycle audio/mic cleanup |
 | `app/src/main/java/com/frgorp/memories/di/AppContainer.kt` | `AppContainer` contract (including `audioCache: AudioCache`) & production `DefaultAppContainer` with `AudioCacheStore`, `HttpIsbnLookupService`, and reactive Firebase reconfiguration (zero stubs in production) |
@@ -151,19 +153,18 @@ All curated creators live in `com.frgorp.memories.model.CuratedCatalog` (compati
 
 ### Verified Local Commands (JDK 17 + Android SDK 35)
 ```bash
-# Full unit test suite (model/ISBN contracts, Gemini MockWebServer, audio, local/Firebase sync, ViewModel, DI integration, screenshot assertions)
-JAVA_HOME=/usr/local/google/home/ffred/.cache/mulingo-toolchain/jdk-17 \
-ANDROID_HOME=/usr/local/google/home/ffred/.cache/classicmaclauncher-sdk \
-./gradlew :app:testDebugUnitTest
+# Preflight check, standalone release APK build (./memories.apk), and Firebase App Distribution
+make apk-check
+make apk
+make distribute-check
+make distribute GROUPS=friends NOTES="Release notes"
 
-# Debug APK assembly + Android Lint
-JAVA_HOME=/usr/local/google/home/ffred/.cache/mulingo-toolchain/jdk-17 \
-ANDROID_HOME=/usr/local/google/home/ffred/.cache/classicmaclauncher-sdk \
-./gradlew :app:assembleDebug :app:lintDebug
+# Full unit test suite + Android Lint (auto-detects JDK 17-21 and Android SDK 35)
+make check
 
 # Regenerate README screenshots into docs/screenshots/ (visually inspect every PNG after regenerating!)
-JAVA_HOME=/usr/local/google/home/ffred/.cache/mulingo-toolchain/jdk-17 \
-ANDROID_HOME=/usr/local/google/home/ffred/.cache/classicmaclauncher-sdk \
+JAVA_HOME=$HOME/.cache/mulingo-toolchain/jdk-17 \
+ANDROID_HOME=$HOME/Android/Sdk \
 ./gradlew :app:testDebugUnitTest -Dmemories.recordScreenshots=true --tests "*ReadmeScreenshotTest"
 ```
 
