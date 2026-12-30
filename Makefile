@@ -18,17 +18,17 @@ else
   MCJ_BIN := $(MCJ)
 endif
 
-.PHONY: help env-init mcj compile dex apk apk-debug apk-release apk-clean apk-check daemon-start daemon-stop daemon-status distribute distribute-build distribute-only distribute-check test lint check clean
+.PHONY: help env-init mcj compile dex apk apk-debug apk-clean apk-check distribute distribute-build distribute-only distribute-check check clean
 
 SHELL_QUOTE = '$(subst ','\'',$(1))'
 
-help: ## Show available Memories targets (mcj-powered fast incremental builds)
+help: ## Show available Memories targets (mcj-powered, zero Gradle)
 	@echo "Memories — Available Make Targets (mcj toolchain)"
 	@echo ""
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo ""
 	@echo "mcj binary: $(MCJ_BIN)"
-	@echo "Tip: Run 'make daemon-start' once for ~1s incremental compiles and ~2.8s APK repacks."
+	@echo "Tip: Run 'make apk' for fast incremental APK builds or 'make distribute' to upload to Firebase."
 
 env-init: ## Create gitignored .env from .env.example (if missing)
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created gitignored .env from .env.example"; else echo ".env already exists"; fi
@@ -56,10 +56,7 @@ dex: mcj ## Fast incremental compile + native Android classes.dex
 apk: mcj ## Build standalone signed sideloadable APK (./memories.apk) via mcj
 	@"$(MCJ_BIN)" build "$(CURDIR)" --apk "$(CURDIR)/memories.apk"
 
-apk-debug: apk ## Alias for 'make apk' (fast mcj debug APK -> ./memories.apk)
-
-apk-release: ## Build R8-minified release APK (./memories.apk) via Gradle (bumps version & reloads .env)
-	@bash scripts/build-apk.sh
+apk-debug: apk ## Alias for 'make apk' (fast mcj APK -> ./memories.apk)
 
 apk-clean: mcj ## Clean mcj caches and rebuild ./memories.apk from scratch
 	@"$(MCJ_BIN)" build "$(CURDIR)" --clean --apk "$(CURDIR)/memories.apk"
@@ -67,15 +64,6 @@ apk-clean: mcj ## Clean mcj caches and rebuild ./memories.apk from scratch
 apk-check: mcj ## Check mcj, Android SDK, classpath, and .env readiness
 	@"$(MCJ_BIN)" build "$(CURDIR)" --check
 	@if [ -f .env ]; then echo "Env (.env):   present"; else echo "Env (.env):   missing (run 'make env-init')"; fi
-
-daemon-start: mcj ## Start persistent hot mcjd daemon for ~1s incremental builds
-	@"$(MCJ_BIN)" daemon start
-
-daemon-stop: mcj ## Stop persistent mcjd daemon
-	@"$(MCJ_BIN)" daemon stop
-
-daemon-status: mcj ## Show mcjd daemon status
-	@"$(MCJ_BIN)" daemon status
 
 distribute: apk ## Build ./memories.apk via mcj and upload via Firebase App Distribution
 	@MEMORIES_DIST_GROUPS=$(call SHELL_QUOTE,$(GROUPS)) \
@@ -95,12 +83,6 @@ distribute-only: ## Upload existing ./memories.apk without rebuilding
 
 distribute-check: ## Check Firebase App Distribution readiness (App ID, CLI, Auth, APK)
 	@MEMORIES_DIST_APK=$(call SHELL_QUOTE,$(APK)) bash scripts/distribute-apk.sh --check
-
-test: ## Run all JVM + Robolectric unit tests via Gradle
-	@bash scripts/build-apk.sh --gradle :app:testDebugUnitTest
-
-lint: ## Run Android Lint on debug variant via Gradle
-	@bash scripts/build-apk.sh --gradle :app:lintDebug
 
 check: mcj ## Fast incremental compile + DEX verification via mcj
 	@"$(MCJ_BIN)" build "$(CURDIR)"

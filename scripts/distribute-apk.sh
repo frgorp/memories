@@ -46,8 +46,7 @@ Options:
   --testers <emails>    Comma-separated tester email addresses
   --notes <text>        Release notes string (default: auto-generated from app version & git HEAD)
   --notes-file <path>   Path to a release notes text file
-  --build               Build ./memories.apk via scripts/build-apk.sh before uploading
-  --debug               When used with --build, build a debug APK instead of release
+  --build               Build ./memories.apk via 'make apk' (mcj) before uploading
   --check               Verify App ID, APK, Auth, and Firebase CLI readiness without uploading
   --dry-run             Show what would be uploaded without actually uploading
   -h, --help            Show this help message
@@ -457,16 +456,13 @@ if [[ ${#FIREBASE_CMD[@]} -eq 0 ]]; then
   exit 1
 fi
 
-# Optionally build APK first (which automatically bumps versionCode & versionName)
+# Optionally build APK first via mcj
 if $BUILD_FIRST; then
-  build_args=(-o "$RESOLVED_APK")
-  if $BUILD_DEBUG; then
-    build_args=(--debug "${build_args[@]}")
-    echo "==> Building debug APK before distributing..."
-  else
-    echo "==> Building release APK before distributing..."
+  echo "==> Building APK via 'make apk' (mcj) before distributing..."
+  make -C "$ROOT_DIR" apk
+  if [[ "$RESOLVED_APK" != "$ROOT_DIR/memories.apk" && -f "$ROOT_DIR/memories.apk" ]]; then
+    cp -f "$ROOT_DIR/memories.apk" "$RESOLVED_APK"
   fi
-  bash "$SCRIPT_DIR/build-apk.sh" "${build_args[@]}"
   detect_apk_version "$RESOLVED_APK"
   resolve_release_notes
 fi

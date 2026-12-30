@@ -70,12 +70,9 @@ A complete 10-message live Gemini dialogue with Niccolò Machiavelli on *The Pri
 
 Memories builds and runs locally with **zero checked-in secrets** and **no `google-services.json`**.
 
-1. **Android SDK (`local.properties`):**
-   ```bash
-   cp local.properties.example local.properties
-   # Edit local.properties so sdk.dir points to your Android SDK (Platform 35 + Build-Tools 35.0.0)
-   ```
-2. **Optional build-time `.env` configuration** (gitignored; shell environment variables take precedence over `.env`, and matching `EXPO_PUBLIC_*` Penpal variables are accepted as a lower-priority fallback):
+1. **Android SDK (`ANDROID_HOME`):**
+   Ensure Android SDK 35 (`platforms/android-35` + `build-tools`) is installed at `$ANDROID_HOME` or `~/Android/Sdk`.
+2. **Optional `.env` configuration** (gitignored; shell environment variables take precedence over `.env`, and matching `EXPO_PUBLIC_*` Penpal variables are accepted as a lower-priority fallback):
    ```bash
    make env-init   # Copies .env.example -> .env if .env does not already exist
    ```
@@ -85,33 +82,22 @@ Memories builds and runs locally with **zero checked-in secrets** and **no `goog
 3. **Deploy Firestore Security Rules (`firestore.rules`):**
    Enable **Authentication (Google Sign-In provider)** and **Cloud Firestore** in the Firebase Console, then deploy [`firestore.rules`](firestore.rules) to restrict `users/{userId}` subcollections (`meta/`, `conversations/`, `references/`) strictly to Google-authenticated owners (`request.auth.uid == userId && request.auth.token.firebase.sign_in_provider == 'google.com'`) while explicitly denying root `/users/{userId}` profile writes to prevent storing unnecessary PII.
 
-## Building, Distributing & Testing
+## Building & Distributing
 
-Memories uses **[mcj](https://github.com/frgorp/mcj)** (a native C++20 Android Java/Kotlin compiler + persistent K2 daemon + native DEX writer & APK repacker) in `Makefile` for fast incremental compilation (~1s hot edits, ~2.8s signed APK repacks), alongside Gradle for full R8 release builds, unit tests, Android Lint, and screenshot generation.
+Memories uses **[mcj](https://github.com/frgorp/mcj)** (a native C++20 Android Java/Kotlin compiler + one-shot incremental K2 runner + native DEX writer & APK repacker — no Gradle and no background daemon), configured declaratively via [`mcj.toml`](mcj.toml) and [`Makefile`](Makefile).
 
-Requires **Android SDK 35** (`compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`) and **JDK 17–21** (for `mcjd` / Gradle). On a fresh clone, run one Gradle build (e.g. `./gradlew :app:assembleDebug` or `make apk-release`) first so `dependencies.pb`, `R.jar`, `BuildConfig.java`, and the base APK exist for `mcj` to repack incrementally.
+Requires **Android SDK 35** (`compile_sdk = 35`, `target_sdk = 35`, `min_sdk = 26`) and a **JRE/JDK 17+** for one-shot Kotlin K2 compilation.
 
 ```bash
 # 1. Create gitignored .env (if needed) and verify mcj, Android SDK 35, and classpath readiness
 make env-init
 make apk-check
 
-# 2. Optional: start the persistent hot mcjd Kotlin K2 daemon for ~1s incremental compiles
-make daemon-start
-
-# 3. Fast mcj compile check, DEX build, or signed sideloadable APK (./memories.apk)
+# 2. Fast mcj compile check, DEX build, or signed sideloadable APK (./memories.apk)
 make compile        # .class incremental check only (--no-dex)
 make check          # incremental compile + native classes.dex (alias: make dex)
 make apk            # incremental compile + classes.dex + signed ./memories.apk
 make apk-clean      # clean mcj caches and rebuild ./memories.apk
-
-# Full Gradle builds, unit tests, and Android Lint:
-make apk-release    # R8-minified release APK (reloads .env into BuildConfig & bumps versionCode)
-make test           # Run all JVM + Robolectric unit tests
-make lint           # Run Android Lint on debug variant
-
-# Regenerate the 5 portrait README screenshots headlessly via Roborazzi + Robolectric
-./gradlew :app:testDebugUnitTest -Dmemories.recordScreenshots=true --tests "*ReadmeScreenshotTest"
 ```
 
 Install the built APK onto a connected device via ADB:
@@ -139,13 +125,9 @@ make distribute
 make distribute GROUPS=friends NOTES="Updated voice & translator view"
 make distribute TESTERS="alice@example.com,bob@example.com"
 
-# Optional: build a full R8-minified release APK (with versionCode bump) and upload it
-make apk-release && make distribute-only
+# Optional: upload an already-built ./memories.apk without rebuilding
+make distribute-only
 ```
-
-Every `make apk-release` automatically increments Android `versionCode` (using `max(git commit count, previous local build + 1)`, persisted in gitignored `.memories-version-code`) and stamps `versionName` as `1.0.<versionCode>` via Gradle properties without dirtying `app/build.gradle.kts` in git. Override explicitly with `VERSION_NAME=1.2.0 VERSION_CODE=100 make apk-release`.
-
-By default, release APKs sign with the local Android debug keystore (matching Penpal's sideloadable workflow and Firebase Google Sign-In SHA-1 registration); to sign with a dedicated release keystore instead, set `MEMORIES_RELEASE_STORE_FILE`, `MEMORIES_RELEASE_STORE_PASSWORD`, `MEMORIES_RELEASE_KEY_ALIAS`, and `MEMORIES_RELEASE_KEY_PASSWORD` in `.env` or your shell environment.
 
 See [`AGENTS.md`](AGENTS.md) for the complete architecture guide, non-negotiable design invariants, and key files map.
 

@@ -1,5 +1,4 @@
 *.iml
-.gradle
 .kotlin
 .mcj/
 /local.properties
@@ -28,7 +27,6 @@
 .env.local
 .env.*.local
 !.env.example
-!local.properties.example
 google-services.json
 app/google-services.json
 app/src/*/google-services.json
