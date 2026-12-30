@@ -87,22 +87,28 @@ Memories builds and runs locally with **zero checked-in secrets** and **no `goog
 
 ## Building, Distributing & Testing
 
-Requires **JDK 17–21** (with `javac` & `jlink`, auto-detected by `scripts/build-apk.sh`) and **Android SDK 35** (`compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`).
+Memories uses **[mcj](https://github.com/frgorp/mcj)** (a native C++20 Android Java/Kotlin compiler + persistent K2 daemon + native DEX writer & APK repacker) in `Makefile` for fast incremental compilation (~1s hot edits, ~2.8s signed APK repacks), alongside Gradle for full R8 release builds, unit tests, Android Lint, and screenshot generation.
+
+Requires **Android SDK 35** (`compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`) and **JDK 17–21** (for `mcjd` / Gradle). On a fresh clone, run one Gradle build (e.g. `./gradlew :app:assembleDebug` or `make apk-release`) first so `dependencies.pb`, `R.jar`, `BuildConfig.java`, and the base APK exist for `mcj` to repack incrementally.
 
 ```bash
-# 1. Create gitignored .env (if needed) and verify JDK 17-21, Android SDK 35, and redacted .env status
+# 1. Create gitignored .env (if needed) and verify mcj, Android SDK 35, and classpath readiness
 make env-init
 make apk-check
 
-# 2. Build a standalone, sideloadable release APK (./memories.apk) with auto-incremented versionCode/versionName
-make apk
+# 2. Optional: start the persistent hot mcjd Kotlin K2 daemon for ~1s incremental compiles
+make daemon-start
 
-# Optional: build a debug APK (./memories.apk) or clean-rebuild release
-make apk-debug
-make apk-clean
+# 3. Fast mcj compile check, DEX build, or signed sideloadable APK (./memories.apk)
+make compile        # .class incremental check only (--no-dex)
+make check          # incremental compile + native classes.dex (alias: make dex)
+make apk            # incremental compile + classes.dex + signed ./memories.apk
+make apk-clean      # clean mcj caches and rebuild ./memories.apk
 
-# Run all JVM + Robolectric unit tests and Android Lint
-make check
+# Full Gradle builds, unit tests, and Android Lint:
+make apk-release    # R8-minified release APK (reloads .env into BuildConfig & bumps versionCode)
+make test           # Run all JVM + Robolectric unit tests
+make lint           # Run Android Lint on debug variant
 
 # Regenerate the 5 portrait README screenshots headlessly via Roborazzi + Robolectric
 ./gradlew :app:testDebugUnitTest -Dmemories.recordScreenshots=true --tests "*ReadmeScreenshotTest"
@@ -126,18 +132,18 @@ firebase login   # (or: npx firebase-tools login)
 # 2. Verify Android App ID (auto-reuses MEMORIES_FIREBASE_ANDROID_APP_ID from .env), CLI, Auth, and APK
 make distribute-check
 
-# 3. Bump version, build a fresh release APK (./memories.apk), and upload privately
+# 3. Build ./memories.apk via mcj and upload privately
 make distribute
 
 # Optional: notify specific Firebase tester group(s) or tester email(s) and add custom release notes
 make distribute GROUPS=friends NOTES="Updated voice & translator view"
 make distribute TESTERS="alice@example.com,bob@example.com"
 
-# Optional: upload an already-built ./memories.apk without rebuilding
-make distribute-only
+# Optional: build a full R8-minified release APK (with versionCode bump) and upload it
+make apk-release && make distribute-only
 ```
 
-Every `make apk` / `make distribute` automatically increments Android `versionCode` (using `max(git commit count, previous local build + 1)`, persisted in gitignored `.memories-version-code`) and stamps `versionName` as `1.0.<versionCode>` via Gradle properties without dirtying `app/build.gradle.kts` in git. Override explicitly with `VERSION_NAME=1.2.0 VERSION_CODE=100 make apk`.
+Every `make apk-release` automatically increments Android `versionCode` (using `max(git commit count, previous local build + 1)`, persisted in gitignored `.memories-version-code`) and stamps `versionName` as `1.0.<versionCode>` via Gradle properties without dirtying `app/build.gradle.kts` in git. Override explicitly with `VERSION_NAME=1.2.0 VERSION_CODE=100 make apk-release`.
 
 By default, release APKs sign with the local Android debug keystore (matching Penpal's sideloadable workflow and Firebase Google Sign-In SHA-1 registration); to sign with a dedicated release keystore instead, set `MEMORIES_RELEASE_STORE_FILE`, `MEMORIES_RELEASE_STORE_PASSWORD`, `MEMORIES_RELEASE_KEY_ALIAS`, and `MEMORIES_RELEASE_KEY_PASSWORD` in `.env` or your shell environment.
 
