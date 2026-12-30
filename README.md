@@ -82,22 +82,30 @@ Memories builds and runs locally with **zero checked-in secrets** and **no `goog
 3. **Deploy Firestore Security Rules (`firestore.rules`):**
    Enable **Authentication (Google Sign-In provider)** and **Cloud Firestore** in the Firebase Console, then deploy [`firestore.rules`](firestore.rules) to restrict `users/{userId}` subcollections (`meta/`, `conversations/`, `references/`) strictly to Google-authenticated owners (`request.auth.uid == userId && request.auth.token.firebase.sign_in_provider == 'google.com'`) while explicitly denying root `/users/{userId}` profile writes to prevent storing unnecessary PII.
 
-## Building & Distributing
+## Building, Testing & Distributing
 
-Memories uses **[mcj](https://github.com/frgorp/mcj)** (a native C++20 Android Java/Kotlin compiler + one-shot incremental K2 runner + native DEX writer & APK repacker — no Gradle and no background daemon), configured declaratively via [`mcj.toml`](mcj.toml) and [`Makefile`](Makefile).
+Memories uses **[mcj](https://github.com/frgorp/mcj)** (a 100% standalone native C++20 Android toolchain with `mcj.toml` Maven/AAR resolution, `aapt2` resource & manifest merging, `.env` → `BuildConfig.java` generation, one-shot incremental Kotlin K2 compilation, native DEX emission, R8 release shrinking, JUnit/Robolectric/Roborazzi test execution, and static lint — zero Gradle and zero background daemon), configured declaratively via [`mcj.toml`](mcj.toml) and [`Makefile`](Makefile).
 
-Requires **Android SDK 35** (`compile_sdk = 35`, `target_sdk = 35`, `min_sdk = 26`) and a **JRE/JDK 17+** for one-shot Kotlin K2 compilation.
+Requires **Android SDK 35** (`compile_sdk = 35`, `target_sdk = 35`, `min_sdk = 26`) and a **JRE/JDK 17+** for one-shot Kotlin K2 compilation and unit tests.
 
 ```bash
-# 1. Create gitignored .env (if needed) and verify mcj, Android SDK 35, and classpath readiness
+# 1. Create gitignored .env (if needed) and verify mcj, Android SDK 35, and mcj.toml classpath readiness
 make env-init
 make apk-check
 
-# 2. Fast mcj compile check, DEX build, or signed sideloadable APK (./memories.apk)
+# 2. Fast incremental compile, DEX, debug APK, or R8-minified release APK (./memories.apk)
 make compile        # .class incremental check only (--no-dex)
-make check          # incremental compile + native classes.dex (alias: make dex)
-make apk            # incremental compile + classes.dex + signed ./memories.apk
-make apk-clean      # clean mcj caches and rebuild ./memories.apk
+make dex            # incremental compile + native classes.dex
+make apk            # fast signed debug APK (./memories.apk)
+make apk-release    # bump versionCode + build R8-minified signed release APK (./memories.apk)
+make apk-clean      # clean mcj caches and rebuild ./memories.apk from scratch
+
+# 3. Unit tests, Android static lint, and headless README screenshots
+make test                         # run all 245 JVM + Robolectric + Compose UI tests
+make test FILTER=ModelContractTest    # run a filtered subset of tests
+make lint                         # fast native Android lint check
+make check                        # compile + DEX + lint + full unit test suite
+make screenshots                  # regenerate docs/screenshots/*.png via Roborazzi
 ```
 
 Install the built APK onto a connected device via ADB:
@@ -118,15 +126,16 @@ firebase login   # (or: npx firebase-tools login)
 # 2. Verify Android App ID (auto-reuses MEMORIES_FIREBASE_ANDROID_APP_ID from .env), CLI, Auth, and APK
 make distribute-check
 
-# 3. Build ./memories.apk via mcj and upload privately
+# 3. Bump version, build R8-minified release APK (./memories.apk), and upload privately
 make distribute
+
+# Optional: fast debug APK build + upload, or upload existing ./memories.apk without rebuilding
+make distribute-debug
+make distribute-only
 
 # Optional: notify specific Firebase tester group(s) or tester email(s) and add custom release notes
 make distribute GROUPS=friends NOTES="Updated voice & translator view"
 make distribute TESTERS="alice@example.com,bob@example.com"
-
-# Optional: upload an already-built ./memories.apk without rebuilding
-make distribute-only
 ```
 
 See [`AGENTS.md`](AGENTS.md) for the complete architecture guide, non-negotiable design invariants, and key files map.

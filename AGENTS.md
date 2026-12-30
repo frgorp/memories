@@ -111,7 +111,7 @@ All deterministic factories and voice-locking helpers live in `com.frgorp.memori
 
 ### Local Storage, `.env` -> `BuildConfig`, & Programmatic Firebase Sync (`data/local/`, `data/firebase/`, `di/`)
 - **`.env` Resolution (`mcj.toml`):** Priority order is shell `MEMORIES_*` → `.env` `MEMORIES_*` → shell `EXPO_PUBLIC_*` → `.env` `EXPO_PUBLIC_*` (Android-specific Firebase keys override generic keys within each tier). Exposed as `BuildConfig.{GEMINI_API_KEY, FIREBASE_API_KEY, FIREBASE_PROJECT_ID, FIREBASE_APP_ID, FIREBASE_STORAGE_BUCKET, FIREBASE_MESSAGING_SENDER_ID, GOOGLE_WEB_CLIENT_ID}`. `FIREBASE_APP_DISTRIBUTION_*` keys are strictly CLI-only and NEVER bundled into `BuildConfig`.
-- **Pure `mcj` Builds & Firebase App Distribution (`mcj.toml`, `Makefile`, `scripts/distribute-apk.sh`):** Gradle has been removed from the repository in favor of **[mcj](https://github.com/frgorp/mcj)** (resolving `MCJ` → `../mcj/build/mcj` → `~/.local/bin/mcj` → auto-cloned gitignored `.mcj/build/mcj`) for fast, daemon-free incremental compilation (`make compile`, `make dex` / `make check`) and signed APK repacking (`make apk`, `make apk-clean`, `make apk-check`, `make distribute`). Project metadata, dependencies, BOMs, BuildConfig `.env` mappings, and ProGuard rules are declared in `mcj.toml` (standalone Maven download, `aapt2`, `BuildConfig.java` generation, R8, and `mcj test` are tracked in `../mcj/FEATURE_REQUESTS.md`). `scripts/distribute-apk.sh` (`make distribute`, `make distribute-only`, `make distribute-check`) uploads `./memories.apk` privately via Firebase CLI (`firebase` or `npx firebase-tools`), auto-reusing `MEMORIES_FIREBASE_ANDROID_APP_ID` / `FIREBASE_APP_DISTRIBUTION_APP_ID` / `EXPO_PUBLIC_FIREBASE_ANDROID_APP_ID`.
+- **Pure `mcj` Builds, Tests, Lint & Firebase App Distribution (`mcj.toml`, `Makefile`, `scripts/distribute-apk.sh`):** Gradle has been completely removed in favor of standalone **[mcj v0.4](https://github.com/frgorp/mcj)** (resolving `MCJ` → `../mcj/build/mcj` → `~/.local/bin/mcj` → auto-cloned gitignored `.mcj/build/mcj`), which natively handles Maven/AAR resolution from `mcj.toml`, incremental `aapt2` resource & manifest merging, `.env` → `BuildConfig.java` generation, `--bump-version` stamping, one-shot incremental Kotlin K2 compilation, native DEX emission, `--release` R8 shrinking & custom/debug keystore signing, `mcj test` (JUnit 4 / MockWebServer / Robolectric / Roborazzi), `mcj lint`, and live build progress output. `scripts/distribute-apk.sh` (`make distribute`, `make distribute-debug`, `make distribute-only`, `make distribute-check`) uploads `./memories.apk` privately via Firebase CLI (`firebase` or `npx firebase-tools`), auto-reusing `MEMORIES_FIREBASE_ANDROID_APP_ID` / `FIREBASE_APP_DISTRIBUTION_APP_ID` / `EXPO_PUBLIC_FIREBASE_ANDROID_APP_ID`.
 - **Local Persistence, Corrupt Storage Quarantine & Non-Blocking Hydration:** `DataStoreSettingsRepository` persists `AppSettings` in Jetpack Preferences DataStore with `ReplaceFileCorruptionHandler { emptyPreferences() }`, auto-stamps per-key UTC ISO-8601 `settingUpdatedAt`, resolves `effectiveFirebaseConfig` field-by-field, and preserves local secrets on cloud merges. `LocalConversationRepository` hydrates `conversations.json`, `saved_references.json`, and `tombstones.json` asynchronously on `ioDispatcher` guarded by `Mutex` (`awaitLoaded()`, `onStart { awaitLoaded() }` on `observeConversation`, and `ensureHydratedLocked()` in every mutator/query — zero Main-thread blocking and zero write-before-load clobber) under `filesDir/memories_store`, quarantining corrupt JSON files to `<filename>.corrupt.<epochMs>.bak` before falling back cleanly so user data is never silently overwritten.
 - **Programmatic Firebase, Lifecycle Cleanup & Sync:** `FirebaseRuntimeManager` initializes/reconfigures a named `FirebaseApp` (`"memories-sync"`) via `FirebaseOptions.Builder()`. `DefaultAppContainer` wires all production implementations (zero stub classes in `app/src/main`), reactively collects `settingsRepository.effectiveFirebaseConfig` to reconfigure `FirebaseCloudSyncService`, and calls `cloudSyncService.close()` (detaching `FirebaseAuth.AuthStateListener`) plus HTTP pool eviction on `close()`. `FirebaseCloudSyncService.signOut()` performs best-effort Credential Manager state cleanup (`GoogleSignInHelper().clearCredentialState(appContext)`), and `MemoriesViewModel` delegates persistence to `FirebaseCloudSyncService` without redundant post-sync repository double-upserts.
 - **Firestore Schema & Rules (`firestore.rules` + `FirestorePaths`):**
@@ -134,7 +134,7 @@ All deterministic factories and voice-locking helpers live in `com.frgorp.memori
 | --- | --- |
 | `mcj.toml`, `app/proguard-rules.pro` | Declarative `mcj` project manifest (SDK 35, Kotlin 2.0.21, Compose BOM `2024.10.01`, Firebase BoM `34.9.0`, CameraX/ML Kit, Robolectric/Roborazzi test deps, `.env` → `BuildConfig` bindings) and R8 `kotlinx.serialization` keep rules |
 | `app/src/main/res/values/themes.xml`, `app/src/main/res/values-night/themes.xml`, `app/src/main/res/drawable-nodpi/ic_launcher_foreground.png`, `app/src/main/res/mipmap-*/ic_launcher*.png` | Light archival & dark candlelit (`#15120F`, `windowLightStatusBar = false`) launch window themes plus Ghibli-themed Thinking Man adaptive launcher icon and legacy mipmaps |
-| `Makefile`, `scripts/distribute-apk.sh` | Pure `mcj` Make targets (`make env-init`, `make compile`, `make dex`, `make check`, `make apk`, `make apk-clean`, `make apk-check`, `make distribute`, `make distribute-only`, `make distribute-check`, `make clean`) and Firebase App Distribution uploader |
+| `Makefile`, `scripts/distribute-apk.sh` | Standalone `mcj` Make targets (`make env-init`, `make compile`, `make dex`, `make apk`, `make apk-release`, `make apk-clean`, `make apk-check`, `make test`, `make screenshots`, `make lint`, `make check`, `make distribute`, `make distribute-debug`, `make distribute-only`, `make distribute-check`, `make clean`) and Firebase App Distribution uploader |
 | `firestore.rules`, `.env.example`, `.gitignore` | Firestore per-UID security rules, env template (incl. `FIREBASE_APP_DISTRIBUTION_*`), and secret/artifact gitignore protections (`.env`, `.mcj/`, `.memories-version-code`, `*.apk`, `*.idsig`) |
 | `app/src/main/AndroidManifest.xml` | `INTERNET`, `RECORD_AUDIO`, `CAMERA` (`required="false"`), `RecognitionService` `<queries>`, `FirebaseInitProvider` removal, `MemoriesApplication` & `MainActivity` |
 | `app/src/main/java/com/frgorp/memories/MemoriesApplication.kt`, `MainActivity.kt` | Application container lifecycle, edge-to-edge Compose host, Credential Manager Google ID token callback, activity lifecycle audio/mic cleanup |
@@ -155,13 +155,19 @@ All deterministic factories and voice-locking helpers live in `com.frgorp.memori
 
 ## 5. Verification, Screenshot Regeneration & Git Hygiene
 
-### Verified Local Commands (`mcj` + Android SDK 35)
+### Verified Local Commands (Standalone `mcj` + Android SDK 35)
 ```bash
-# Pure mcj incremental workflow (no Gradle, no daemon)
+# Pure mcj workflow (zero Gradle, zero daemon)
 make apk-check
-make compile        # .class incremental check only
-make check          # incremental compile + native classes.dex
-make apk            # signed sideloadable ./memories.apk via mcj
+make compile                      # .class incremental check only
+make dex                          # incremental compile + native classes.dex
+make apk                          # fast signed debug APK (./memories.apk)
+make apk-release                  # bump versionCode + R8-minified signed release APK
+make lint                         # fast native Android static lint
+make test                         # all 245 JVM + Robolectric + Compose UI tests
+make test FILTER=ModelContractTest    # filtered test run
+make check                        # compile + DEX + lint + full unit test suite
+make screenshots                  # regenerate README screenshots into docs/screenshots/
 make distribute-check
 make distribute GROUPS=friends NOTES="Release notes"
 ```
