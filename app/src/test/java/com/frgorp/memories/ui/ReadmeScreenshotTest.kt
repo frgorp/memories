@@ -80,7 +80,7 @@ class ReadmeScreenshotTest {
         )
 
         composeTestRule.setContent {
-            MemoriesTheme(darkTheme = false) {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
@@ -139,7 +139,7 @@ class ReadmeScreenshotTest {
         )
 
         composeTestRule.setContent {
-            MemoriesTheme(darkTheme = false) {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 ChatScreenContent(
                     conversation = conversation,
                     composerText = "",
@@ -197,7 +197,7 @@ class ReadmeScreenshotTest {
         )
 
         composeTestRule.setContent {
-            MemoriesTheme(darkTheme = false) {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 ChatScreenContent(
                     conversation = conversation,
                     composerText = "",
@@ -260,7 +260,7 @@ class ReadmeScreenshotTest {
         )
 
         composeTestRule.setContent {
-            MemoriesTheme(darkTheme = false) {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 // Start cleanly at the Voice & Accent Defaults card (index 1 under pinned Settings header)
                 // so Voice/Accent, Firebase Cloud Sync, and About Memories · AI Disclosure all fit cleanly.
                 val listState = rememberLazyListState(initialFirstVisibleItemIndex = 1)
@@ -301,6 +301,7 @@ class ReadmeScreenshotTest {
 
         composeTestRule.onNodeWithText("Voice & Accent Defaults").assertIsDisplayed()
         composeTestRule.onNodeWithText("Firebase Cloud Sync").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Project: memories-archive-prod · Google Sign-In ready").assertIsDisplayed()
         composeTestRule.onNodeWithText("About Memories · AI Disclosure").assertIsDisplayed()
 
         recordIfRequested("../docs/screenshots/04_settings_voice_firebase.png")

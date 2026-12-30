@@ -1,38 +1,48 @@
 package com.frgorp.memories.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -41,6 +51,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,8 +63,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,8 +86,12 @@ import com.frgorp.memories.ui.components.LockedVoiceChip
 import com.frgorp.memories.ui.components.PrimarySourceTagRow
 import com.frgorp.memories.ui.components.TranslatorBadge
 import com.frgorp.memories.ui.components.WorkTypeBadge
+import com.frgorp.memories.ui.components.archivalMarginRule
+import com.frgorp.memories.ui.theme.LocalReducedMotion
+import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
 import com.frgorp.memories.ui.theme.MemoriesTheme
+import com.frgorp.memories.ui.theme.archivalPressScale
 
 /**
  * Stateless Library screen composable displaying recent Book & Movie conversations,
@@ -98,6 +113,9 @@ fun LibraryScreenContent(
 ) {
     var showNewWorkDialog by remember { mutableStateOf(false) }
     var showIsbnSearchBar by remember { mutableStateOf(false) }
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     val normalizedIsbnQuery = remember(state.libraryIsbnQuery) {
         IsbnUtils.normalizeIsbn(state.libraryIsbnQuery)
@@ -105,6 +123,9 @@ fun LibraryScreenContent(
     val rawQueryLower = remember(state.libraryIsbnQuery) {
         state.libraryIsbnQuery.trim().lowercase()
     }
+    val isSearchVisible = showIsbnSearchBar ||
+        state.libraryFilter == LibraryFilter.BOOKS ||
+        state.libraryIsbnQuery.isNotBlank()
 
     val filteredConversations = remember(state.conversations, state.libraryFilter, rawQueryLower, normalizedIsbnQuery) {
         state.conversations.filter { conv ->
@@ -146,103 +167,162 @@ fun LibraryScreenContent(
         state.savedReferences.filter { state.libraryFilter.matches(it.workType) }
     }
 
+    val isEmptySearchResult = rawQueryLower.isNotEmpty() &&
+        filteredConversations.isEmpty() &&
+        if (state.libraryFilter == LibraryFilter.BOOKS) {
+            isbnBookGroups.isEmpty()
+        } else {
+            curatedList.isEmpty()
+        }
+
     LazyColumn(
         state = listState,
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 12.dp + statusBarTop,
+            bottom = 12.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Editorial Masthead
+        // Editorial Masthead + Collapsible ISBN / Edition Search Bar (avoids extra spacing when collapsed)
         item(key = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "ARCHIVAL STUDY · SCREENING ROOM",
-                        style = MemoriesTextStyles.archivalOverline,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(1.dp))
-                    Text(
-                        text = "Memories",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
+            val searchButtonBg by animateColorAsState(
+                targetValue = if (isSearchVisible) {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                } else {
+                    MaterialTheme.colorScheme.background
+                },
+                animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                label = "SearchToggleBg",
+            )
+            val searchButtonTint by animateColorAsState(
+                targetValue = if (isSearchVisible) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                label = "SearchToggleTint",
+            )
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    IconButton(
-                        onClick = { showIsbnSearchBar = !showIsbnSearchBar },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = "Search by ISBN, title, or translator",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    FilledTonalButton(
-                        onClick = { showNewWorkDialog = true },
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "New Work",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = "ARCHIVAL STUDY · SCREENING ROOM",
+                            style = MemoriesTextStyles.archivalOverline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(1.dp))
+                        Text(
+                            text = "Memories",
+                            style = MaterialTheme.typography.displaySmall,
+                            color = MaterialTheme.colorScheme.onBackground,
                         )
                     }
-                }
-            }
-        }
-
-        // Optional ISBN / Edition Search Bar (always visible in Books filter or when toggled)
-        if (showIsbnSearchBar || state.libraryFilter == LibraryFilter.BOOKS || state.libraryIsbnQuery.isNotBlank()) {
-            item(key = "isbn_search") {
-                OutlinedTextField(
-                    value = state.libraryIsbnQuery,
-                    onValueChange = onUpdateIsbnQuery,
-                    placeholder = { Text("Search by ISBN, book, translator, or director…") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    trailingIcon = if (state.libraryIsbnQuery.isNotBlank()) {
-                        {
-                            IconButton(onClick = { onUpdateIsbnQuery("") }) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = searchButtonBg,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showIsbnSearchBar = !showIsbnSearchBar
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Clear search",
-                                    modifier = Modifier.size(16.dp),
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = "Search by ISBN, title, or translator",
+                                    tint = searchButtonTint,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
-                    } else {
-                        null
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                        FilledTonalButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showNewWorkDialog = true
+                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "New Work",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = isSearchVisible,
+                    enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                    exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                ) {
+                    OutlinedTextField(
+                        value = state.libraryIsbnQuery,
+                        onValueChange = onUpdateIsbnQuery,
+                        placeholder = {
+                            Text(
+                                text = "Search ISBN, book, translator, or director…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = if (state.libraryIsbnQuery.isNotBlank()) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onUpdateIsbnQuery("")
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Clear search",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                    )
+                }
             }
         }
 
@@ -253,18 +333,33 @@ fun LibraryScreenContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val allSelected = state.libraryFilter == LibraryFilter.ALL
                 FilterChip(
-                    selected = state.libraryFilter == LibraryFilter.ALL,
-                    onClick = { onSelectFilter(LibraryFilter.ALL) },
+                    selected = allSelected,
+                    onClick = {
+                        if (!allSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectFilter(LibraryFilter.ALL)
+                    },
                     label = { Text("All (${CuratedCatalog.allCreators.size})") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         selectedLabelColor = MaterialTheme.colorScheme.onSurface,
                     ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = allSelected,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        selectedBorderColor = MaterialTheme.colorScheme.outline,
+                        selectedBorderWidth = 0.85.dp,
+                    ),
                 )
+                val booksSelected = state.libraryFilter == LibraryFilter.BOOKS
                 FilterChip(
-                    selected = state.libraryFilter == LibraryFilter.BOOKS,
-                    onClick = { onSelectFilter(LibraryFilter.BOOKS) },
+                    selected = booksSelected,
+                    onClick = {
+                        if (!booksSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectFilter(LibraryFilter.BOOKS)
+                    },
                     label = { Text("Books (${CuratedCatalog.authors.size})") },
                     leadingIcon = {
                         Icon(
@@ -274,14 +369,26 @@ fun LibraryScreenContent(
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
+                        iconColor = extended.bookAccent,
                         selectedContainerColor = extended.bookContainer,
                         selectedLabelColor = extended.onBookContainer,
                         selectedLeadingIconColor = extended.onBookContainer,
                     ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = booksSelected,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        selectedBorderColor = extended.bookBorder,
+                        selectedBorderWidth = 0.85.dp,
+                    ),
                 )
+                val moviesSelected = state.libraryFilter == LibraryFilter.MOVIES
                 FilterChip(
-                    selected = state.libraryFilter == LibraryFilter.MOVIES,
-                    onClick = { onSelectFilter(LibraryFilter.MOVIES) },
+                    selected = moviesSelected,
+                    onClick = {
+                        if (!moviesSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectFilter(LibraryFilter.MOVIES)
+                    },
                     label = { Text("Movies (${CuratedCatalog.directors.size})") },
                     leadingIcon = {
                         Icon(
@@ -291,9 +398,17 @@ fun LibraryScreenContent(
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
+                        iconColor = extended.movieAccent,
                         selectedContainerColor = extended.movieContainer,
                         selectedLabelColor = extended.onMovieContainer,
                         selectedLeadingIconColor = extended.onMovieContainer,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = moviesSelected,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                        selectedBorderColor = extended.movieBorder,
+                        selectedBorderWidth = 0.85.dp,
                     ),
                 )
             }
@@ -314,12 +429,15 @@ fun LibraryScreenContent(
                     overline = "CONTINUE",
                     title = "Recent Dialogues",
                     trailingText = "${filteredConversations.size} active",
+                    modifier = Modifier.animateItem(),
                 )
             }
             item(key = "recent_strip") {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
                 ) {
                     items(
                         items = filteredConversations,
@@ -329,20 +447,35 @@ fun LibraryScreenContent(
                             conversation = conversation,
                             onClick = { onOpenConversation(conversation.id) },
                             onDelete = { onDeleteConversation(conversation.id) },
-                            modifier = Modifier.width(268.dp),
+                            modifier = Modifier
+                                .width(296.dp)
+                                .animateItem(),
                         )
                     }
                 }
             }
         }
 
-        // Curated Authors & Directors Showcase (or ISBN-Organized Book Editions in Books filter)
-        if (state.libraryFilter == LibraryFilter.BOOKS) {
+        // Empty search state when an ISBN / title / translator query matches 0 works
+        if (isEmptySearchResult) {
+            item(key = "empty_search") {
+                EmptyArchiveSearchCard(
+                    query = state.libraryIsbnQuery.trim(),
+                    onClearSearch = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdateIsbnQuery("")
+                    },
+                    onCreateNewWork = { showNewWorkDialog = true },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        } else if (state.libraryFilter == LibraryFilter.BOOKS) {
             item(key = "isbn_books_header") {
                 SectionHeading(
                     overline = "ORGANIZED BY ISBN",
                     title = "Book Editions by ISBN",
                     trailingText = "${isbnBookGroups.size} editions",
+                    modifier = Modifier.animateItem(),
                 )
             }
             items(
@@ -354,6 +487,7 @@ fun LibraryScreenContent(
                     creator = entry.creator,
                     work = entry.work,
                     onClick = { onStartCuratedConversation(entry.creator, entry.work) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         } else {
@@ -367,6 +501,7 @@ fun LibraryScreenContent(
                     overline = "PRIMARY-SOURCE ARCHIVE · ISBN EDITIONS",
                     title = sectionTitle,
                     trailingText = "${curatedList.size} creators",
+                    modifier = Modifier.animateItem(),
                 )
             }
 
@@ -377,6 +512,7 @@ fun LibraryScreenContent(
                 CuratedCreatorCard(
                     creator = creator,
                     onStartWork = { work -> onStartCuratedConversation(creator, work) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -388,6 +524,7 @@ fun LibraryScreenContent(
                     overline = "BOOKMARKS",
                     title = "Saved Passages & Scenes",
                     trailingText = "${filteredSaved.size} saved",
+                    modifier = Modifier.animateItem(),
                 )
             }
             items(
@@ -397,6 +534,7 @@ fun LibraryScreenContent(
                 SavedReferenceCard(
                     saved = saved,
                     onDelete = { onDeleteSavedReference(saved.id) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -419,13 +557,80 @@ fun LibraryScreenContent(
 }
 
 @Composable
+private fun EmptyArchiveSearchCard(
+    query: String,
+    onClearSearch: () -> Unit,
+    onCreateNewWork: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val extended = MemoriesTheme.extendedColors
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = extended.disclaimerContainer,
+                border = BorderStroke(0.75.dp, extended.disclaimerBorder),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.SearchOff,
+                    contentDescription = null,
+                    tint = extended.voiceBrass,
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .size(22.dp),
+                )
+            }
+            Text(
+                text = "No matching works in archive",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "No curated or recent book, ISBN, translator, or film matched “$query”. Clear the filter or add any custom work.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onClearSearch,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                ) {
+                    Text("Clear search")
+                }
+                OutlinedButton(onClick = onCreateNewWork) {
+                    Text("New Work")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SectionHeading(
     overline: String,
     title: String,
     trailingText: String,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(top = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -451,6 +656,7 @@ private fun SectionHeading(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecentConversationCard(
     conversation: Conversation,
@@ -459,11 +665,9 @@ private fun RecentConversationCard(
     modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
-    val accent = if (conversation.work.workType == WorkType.BOOK) {
-        extended.bookAccent
-    } else {
-        extended.movieAccent
-    }
+    val isBook = conversation.work.workType == WorkType.BOOK
+    val accent = if (isBook) extended.bookAccent else extended.movieAccent
+    val interactionSource = remember { MutableInteractionSource() }
     val lastMessage = conversation.messages.lastOrNull()
     val preview = when {
         lastMessage != null -> lastMessage.text
@@ -471,11 +675,21 @@ private fun RecentConversationCard(
             "Pinned: ${conversation.work.activeReference.excerptOrPlotline}"
         else -> "Grounded in ${conversation.creator.primarySources.firstOrNull() ?: conversation.work.title}"
     }
+    val pinnedLocation = conversation.work.activeReference
+        ?.takeUnless { it.isEmpty }
+        ?.formattedLocation()
+        .orEmpty()
 
     Surface(
         modifier = modifier
+            .archivalPressScale(interactionSource)
+            .heightIn(min = 126.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -483,13 +697,8 @@ private fun RecentConversationCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        color = accent,
-                        size = Size(4.dp.toPx(), size.height),
-                    )
-                }
-                .padding(start = 13.dp, end = 8.dp, top = 9.dp, bottom = 10.dp),
+                .archivalMarginRule(color = accent, insetVertical = 9.dp)
+                .padding(start = 14.dp, end = 9.dp, top = 9.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
@@ -502,7 +711,7 @@ private fun RecentConversationCard(
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
@@ -541,9 +750,9 @@ private fun RecentConversationCard(
                 )
             }
             if (conversation.work.isTranslation || conversation.work.formattedIsbn.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (conversation.work.isTranslation) {
                         TranslatorBadge(translatorName = conversation.work.translatorName)
@@ -552,34 +761,68 @@ private fun RecentConversationCard(
                         IsbnBadge(isbn = conversation.work.isbn)
                     }
                 }
+            } else if (pinnedLocation.isNotEmpty() || conversation.work.yearOrEra.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = if (isBook) extended.bookContainer.copy(alpha = 0.55f) else extended.movieContainer.copy(alpha = 0.6f),
+                    border = BorderStroke(0.75.dp, if (isBook) extended.bookBorder else extended.movieBorder),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (pinnedLocation.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Outlined.PushPin,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
+                        Text(
+                            text = pinnedLocation.ifEmpty { conversation.work.yearOrEra },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isBook) extended.onBookContainer else extended.onMovieContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Text(
                 text = preview,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CuratedCreatorCard(
     creator: CreatorPersona,
     onStartWork: (WorkContext) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
     val isBook = creator.workType == WorkType.BOOK
     val accent = if (isBook) extended.bookAccent else extended.movieAccent
     val primaryWork = creator.defaultWorks.firstOrNull() ?: return
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .archivalPressScale(interactionSource)
             .clip(RoundedCornerShape(14.dp))
-            .clickable { onStartWork(primaryWork) },
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = { onStartWork(primaryWork) },
+            ),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -587,13 +830,8 @@ private fun CuratedCreatorCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        color = accent,
-                        size = Size(4.dp.toPx(), size.height),
-                    )
-                }
-                .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                .archivalMarginRule(color = accent, insetVertical = 10.dp)
+                .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             // Top metadata bar: Medium Badge + Lifespan + Default Voice Chip
@@ -696,7 +934,7 @@ private fun CuratedCreatorCard(
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (edition.isTranslation) {
-                                        extended.onTranslatorContainer
+                                        extended.translatorAccent
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     },
@@ -712,6 +950,12 @@ private fun CuratedCreatorCard(
                                         maxLines = 1,
                                     )
                                 }
+                                Icon(
+                                    imageVector = Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(14.dp),
+                                )
                             }
                         }
                     }
@@ -783,10 +1027,11 @@ private fun CuratedCreatorCard(
 private fun SavedReferenceCard(
     saved: SavedReference,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -817,7 +1062,7 @@ private fun SavedReferenceCard(
                 )
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
@@ -852,18 +1097,26 @@ private fun SavedReferenceCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IsbnEditionCard(
     creator: CreatorPersona,
     work: WorkContext,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .archivalPressScale(interactionSource)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -871,13 +1124,8 @@ private fun IsbnEditionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        color = extended.bookAccent,
-                        size = Size(4.dp.toPx(), size.height),
-                    )
-                }
-                .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                .archivalMarginRule(color = extended.bookAccent, insetVertical = 10.dp)
+                .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -885,13 +1133,18 @@ private fun IsbnEditionCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (work.formattedIsbn.isNotBlank()) {
-                    IsbnBadge(isbn = work.isbn)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (work.formattedIsbn.isNotBlank()) {
+                        IsbnBadge(isbn = work.isbn)
+                    }
+                    if (work.isTranslation) {
+                        TranslatorBadge(translatorName = work.translatorName)
+                    }
                 }
-                if (work.isTranslation) {
-                    TranslatorBadge(translatorName = work.translatorName)
-                }
-                Spacer(modifier = Modifier.weight(1f))
                 LockedVoiceChip(voiceProfile = creator.defaultVoiceProfile)
             }
             Row(

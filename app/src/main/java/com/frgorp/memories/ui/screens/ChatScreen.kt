@@ -1,8 +1,27 @@
 package com.frgorp.memories.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,9 +59,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
@@ -56,6 +73,7 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -65,20 +83,29 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,11 +121,16 @@ import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.components.AiExtrapolationBanner
+import com.frgorp.memories.ui.components.AnimatedVoiceWaveform
 import com.frgorp.memories.ui.components.IsbnBadge
 import com.frgorp.memories.ui.components.VoiceProfileDetailDialog
 import com.frgorp.memories.ui.components.WorkTypeBadge
+import com.frgorp.memories.ui.components.archivalMarginRule
+import com.frgorp.memories.ui.theme.LocalReducedMotion
+import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
 import com.frgorp.memories.ui.theme.MemoriesTheme
+import com.frgorp.memories.ui.theme.archivalPressScale
 
 /**
  * Stateless Chat screen for conversing with a book's Author or a movie's Director.
@@ -137,15 +169,54 @@ fun ChatScreenContent(
     var showReferenceDialog by remember { mutableStateOf(false) }
 
     val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
     val isBook = conversation.work.workType == WorkType.BOOK
     val isTranslatorActive = conversation.supportsTranslatorPerspective &&
         conversation.activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR
-    val accentColor = when {
+    val targetAccentColor = when {
         isTranslatorActive -> extended.translatorAccent
         isBook -> extended.bookAccent
         else -> extended.movieAccent
     }
+    val accentColor by animateColorAsState(
+        targetValue = targetAccentColor,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "ChatActiveAccent",
+    )
     val activeReference = conversation.work.activeReference?.takeUnless { it.isEmpty }
+    var lastPinnedReference by remember(conversation.id) { mutableStateOf(activeReference) }
+    if (activeReference != null) {
+        lastPinnedReference = activeReference
+    }
+
+    var lastInfoMessage by remember(conversation.id) { mutableStateOf(infoMessage) }
+    if (!infoMessage.isNullOrBlank()) {
+        lastInfoMessage = infoMessage
+    }
+
+    var lastChatError by remember(conversation.id) { mutableStateOf(chatError) }
+    if (!chatError.isNullOrBlank()) {
+        lastChatError = chatError
+    }
+
+    // Smooth auto-scroll only when new messages arrive or reply generation starts (preserves initial framing)
+    var previousMessageCount by remember(conversation.id) { mutableIntStateOf(conversation.messages.size) }
+    var previousGenerating by remember(conversation.id) { mutableStateOf(isGeneratingReply) }
+    LaunchedEffect(conversation.id, conversation.messages.size, isGeneratingReply) {
+        val addedMessage = conversation.messages.size > previousMessageCount
+        val startedGenerating = isGeneratingReply && !previousGenerating
+        previousMessageCount = conversation.messages.size
+        previousGenerating = isGeneratingReply
+        if (addedMessage || startedGenerating) {
+            val targetIndex = (conversation.messages.size - 1 + if (isGeneratingReply) 1 else 0).coerceAtLeast(0)
+            if (reducedMotion) {
+                listState.scrollToItem(targetIndex)
+            } else {
+                listState.animateScrollToItem(targetIndex)
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -205,7 +276,10 @@ fun ChatScreenContent(
                         modifier = Modifier
                             .padding(end = 6.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { showReferenceDialog = true },
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showReferenceDialog = true
+                            },
                         shape = RoundedCornerShape(999.dp),
                         color = if (isBook) extended.bookContainer else extended.movieContainer,
                         border = BorderStroke(
@@ -238,7 +312,12 @@ fun ChatScreenContent(
                 if (conversation.supportsTranslatorPerspective) {
                     SideBySideSpeakerSwitcher(
                         conversation = conversation,
-                        onSelectPerspective = onSelectSpeakerPerspective,
+                        onSelectPerspective = { perspective ->
+                            if (perspective != conversation.activeSpeakerPerspective) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelectSpeakerPerspective(perspective)
+                        },
                         onInspectVoices = { showVoiceDialog = true },
                     )
                 } else {
@@ -262,13 +341,24 @@ fun ChatScreenContent(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = formatLockedVoiceStrip(conversation.lockedVoiceProfile),
-                                style = MaterialTheme.typography.labelSmall,
+                                text = formatLockedVoicePrimary(conversation.lockedVoiceProfile),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = extended.onVoiceBrassContainer,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                softWrap = false,
                             )
+                            if (conversation.lockedVoiceProfile.accentLabel.isNotBlank()) {
+                                Text(
+                                    text = "· ${conversation.lockedVoiceProfile.accentLabel}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                                    color = extended.onVoiceBrassContainer.copy(alpha = 0.76f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                             if (conversation.work.formattedIsbn.isNotBlank()) {
                                 IsbnBadge(isbn = conversation.work.isbn)
                             }
@@ -286,7 +376,11 @@ fun ChatScreenContent(
         }
 
         // Info Toast Banner (e.g., Bookmark confirmation)
-        if (!infoMessage.isNullOrBlank()) {
+        AnimatedVisibility(
+            visible = !infoMessage.isNullOrBlank(),
+            enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+            exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+        ) {
             Surface(
                 color = extended.statusSuccessContainer,
                 modifier = Modifier.fillMaxWidth(),
@@ -297,14 +391,14 @@ fun ChatScreenContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = infoMessage,
+                        text = lastInfoMessage.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = extended.onStatusSuccessContainer,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
                         onClick = onDismissInfoMessage,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(26.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
@@ -318,25 +412,45 @@ fun ChatScreenContent(
         }
 
         // Pinned Passage (Book) or Pinned Scene / Plotline (Movie) Card
-        if (activeReference != null) {
-            PinnedContextCard(
-                reference = activeReference,
-                onEdit = { showReferenceDialog = true },
-                onBookmark = onBookmarkReference,
-                onClear = { onUpdatePinnedReference(null) },
-                translatorName = if (conversation.supportsTranslatorPerspective) {
-                    conversation.work.translatorName
-                } else {
-                    ""
-                },
-                formattedIsbn = conversation.work.formattedIsbn,
-                onAskTranslator = if (conversation.supportsTranslatorPerspective) {
-                    { onAskPerspectiveAboutPassage(SpeakerPerspective.TRANSLATOR) }
-                } else {
-                    null
-                },
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-            )
+        AnimatedVisibility(
+            visible = activeReference != null,
+            enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+            exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+        ) {
+            lastPinnedReference?.let { pinned ->
+                PinnedContextCard(
+                    reference = pinned,
+                    onEdit = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showReferenceDialog = true
+                    },
+                    onBookmark = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onBookmarkReference()
+                    },
+                    onClear = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUpdatePinnedReference(null)
+                    },
+                    creatorName = conversation.creator.name,
+                    translatorName = if (conversation.supportsTranslatorPerspective) {
+                        conversation.work.translatorName
+                    } else {
+                        ""
+                    },
+                    activePerspective = conversation.activeSpeakerPerspective,
+                    formattedIsbn = conversation.work.formattedIsbn,
+                    onAskPerspective = if (conversation.supportsTranslatorPerspective) {
+                        { target ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onAskPerspectiveAboutPassage(target)
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
         }
 
         // Message Feed or Empty Primary-Source Welcome State
@@ -352,8 +466,15 @@ fun ChatScreenContent(
                 item(key = "empty_state") {
                     ChatEmptyState(
                         conversation = conversation,
-                        onSelectStarter = { prompt -> onSendMessage(prompt) },
-                        onPinReference = { showReferenceDialog = true },
+                        onSelectStarter = { prompt ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSendMessage(prompt)
+                        },
+                        onPinReference = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showReferenceDialog = true
+                        },
+                        modifier = Modifier.animateItem(),
                     )
                 }
             } else {
@@ -362,23 +483,45 @@ fun ChatScreenContent(
                     key = { it.id },
                 ) { message ->
                     when (message.role) {
-                        MessageRole.USER -> UserMessageBubble(message = message)
+                        MessageRole.USER -> UserMessageBubble(
+                            message = message,
+                            modifier = Modifier.animateItem(),
+                        )
                         MessageRole.CREATOR -> CreatorMessageCard(
                             conversation = conversation,
                             message = message,
                             showCitations = showPrimarySourceCitations,
                             audioState = audioState,
-                            onTogglePlayback = { onTogglePlayback(message) },
-                            onReplay = { onReplayMessage(message) },
-                            onRetryAudio = { onRetryAudio(message) },
-                            onStopAudio = onStopAudio,
+                            onTogglePlayback = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTogglePlayback(message)
+                            },
+                            onReplay = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onReplayMessage(message)
+                            },
+                            onRetryAudio = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRetryAudio(message)
+                            },
+                            onStopAudio = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onStopAudio()
+                            },
                             onAskOtherPerspective = if (conversation.supportsTranslatorPerspective) {
-                                { target -> onAskPerspectiveAboutPassage(target) }
+                                { target ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onAskPerspectiveAboutPassage(target)
+                                }
                             } else {
                                 null
                             },
+                            modifier = Modifier.animateItem(),
                         )
-                        MessageRole.SYSTEM -> SystemNoteCard(message = message)
+                        MessageRole.SYSTEM -> SystemNoteCard(
+                            message = message,
+                            modifier = Modifier.animateItem(),
+                        )
                     }
                 }
             }
@@ -386,6 +529,7 @@ fun ChatScreenContent(
             if (isGeneratingReply) {
                 item(key = "generating") {
                     Surface(
+                        modifier = Modifier.animateItem(),
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -416,7 +560,11 @@ fun ChatScreenContent(
         }
 
         // Inline Chat Error Banner
-        if (!chatError.isNullOrBlank()) {
+        AnimatedVisibility(
+            visible = !chatError.isNullOrBlank(),
+            enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+            exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier.fillMaxWidth(),
@@ -433,14 +581,14 @@ fun ChatScreenContent(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = chatError,
+                        text = lastChatError.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
                         onClick = onDismissChatError,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(26.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
@@ -457,7 +605,10 @@ fun ChatScreenContent(
         VoiceInputStatusStrip(
             voiceInputState = voiceInputState,
             onDismissError = onDismissVoiceError,
-            onStopListening = onMicClick,
+            onStopListening = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onMicClick()
+            },
         )
 
         // Bottom Voice & Text Composer
@@ -478,20 +629,34 @@ fun ChatScreenContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onToggleAutoSpeak(!autoSpeakReplies) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (autoSpeakReplies) {
+                    val autoSpeakBg by animateColorAsState(
+                        targetValue = if (autoSpeakReplies) {
                             extended.voiceBrassContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerLow
                         },
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (autoSpeakReplies) extended.voiceBrassBorder else MaterialTheme.colorScheme.outlineVariant,
-                        ),
+                        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                        label = "AutoSpeakBg",
+                    )
+                    val autoSpeakBorder by animateColorAsState(
+                        targetValue = if (autoSpeakReplies) {
+                            extended.voiceBrassBorder
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                        label = "AutoSpeakBorder",
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleAutoSpeak(!autoSpeakReplies)
+                            },
+                        shape = RoundedCornerShape(999.dp),
+                        color = autoSpeakBg,
+                        border = BorderStroke(0.75.dp, autoSpeakBorder),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -527,62 +692,68 @@ fun ChatScreenContent(
                 ) {
                     val isListening = voiceInputState is VoiceInputState.Listening ||
                         voiceInputState is VoiceInputState.PartialResult
-                    FilledIconButton(
-                        onClick = onMicClick,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (isListening) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            contentColor = if (isListening) {
-                                MaterialTheme.colorScheme.onError
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        ),
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isListening) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                            contentDescription = if (isListening) "Stop voice input" else "Speak question",
-                            modifier = Modifier.size(20.dp),
-                        )
+                    MicActionButton(
+                        isListening = isListening,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onMicClick()
+                        },
+                    )
+
+                    val placeholderText = when {
+                        isTranslatorActive ->
+                            "Ask ${conversation.work.translatorName} (this ISBN)…"
+                        isBook && conversation.supportsTranslatorPerspective ->
+                            "Ask ${conversation.creator.name} (original)…"
+                        isBook ->
+                            "Ask ${conversation.creator.name} about a passage…"
+                        else ->
+                            "Ask ${conversation.creator.name} about a scene…"
                     }
 
                     OutlinedTextField(
                         value = composerText,
                         onValueChange = onComposerTextChanged,
                         placeholder = {
-                            Text(
-                                text = when {
-                                    isTranslatorActive ->
-                                        "Ask ${conversation.work.translatorName} about this ISBN edition…"
-                                    isBook && conversation.work.originalLanguage.isNotBlank() && conversation.supportsTranslatorPerspective ->
-                                        "Ask ${conversation.creator.name} (original ${conversation.work.originalLanguage})…"
-                                    isBook ->
-                                        "Ask ${conversation.creator.name} about a passage…"
-                                    else ->
-                                        "Ask ${conversation.creator.name} about a scene or plotline…"
+                            AnimatedContent(
+                                targetState = placeholderText,
+                                transitionSpec = {
+                                    fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                                        fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
                                 },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                label = "ComposerPlaceholderSwap",
+                            ) { targetPlaceholder ->
+                                Text(
+                                    text = targetPlaceholder,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accentColor,
+                            cursorColor = accentColor,
+                        ),
                         maxLines = 4,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f),
                     )
 
+                    val sendEnabled = composerText.isNotBlank() && !isGeneratingReply
                     FilledIconButton(
-                        onClick = { onSendMessage(null) },
-                        enabled = composerText.isNotBlank() && !isGeneratingReply,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSendMessage(null)
+                        },
+                        enabled = sendEnabled,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = accentColor,
-                            contentColor = if (isBook) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.onSecondary
+                            contentColor = when {
+                                isTranslatorActive -> MaterialTheme.colorScheme.onSecondary
+                                isBook -> MaterialTheme.colorScheme.onPrimary
+                                else -> MaterialTheme.colorScheme.onSecondary
                             },
                         ),
                         modifier = Modifier.size(44.dp),
@@ -603,6 +774,7 @@ fun ChatScreenContent(
             creatorName = conversation.creator.name,
             workTitle = conversation.work.title,
             voiceProfile = conversation.lockedVoiceProfile,
+            workType = conversation.work.workType,
             lockedTranslatorVoiceProfile = conversation.lockedTranslatorVoiceProfile,
             translatorName = conversation.work.translatorName,
             formattedIsbn = conversation.work.formattedIsbn,
@@ -625,157 +797,345 @@ fun ChatScreenContent(
 }
 
 @Composable
+private fun MicActionButton(
+    isListening: Boolean,
+    onClick: () -> Unit,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    val buttonContainer by animateColorAsState(
+        targetValue = if (isListening) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "MicButtonContainer",
+    )
+    val buttonContent by animateColorAsState(
+        targetValue = if (isListening) {
+            MaterialTheme.colorScheme.onError
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "MicButtonContent",
+    )
+
+    val pulseProgress = if (isListening && !reducedMotion) {
+        val infiniteTransition = rememberInfiniteTransition(label = "MicPulseTransition")
+        val progress by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = MemoriesMotion.DurationPulse, easing = MemoriesMotion.ArchivalEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "MicPulseProgress",
+        )
+        progress
+    } else {
+        0f
+    }
+
+    val haloColor = MaterialTheme.colorScheme.error
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(44.dp),
+    ) {
+        if (isListening) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val baseRadius = size.minDimension / 2f
+                if (reducedMotion) {
+                    drawCircle(
+                        color = haloColor.copy(alpha = 0.28f),
+                        radius = baseRadius * 1.16f,
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                } else {
+                    val expandingRadius = baseRadius * (1.0f + 0.32f * pulseProgress)
+                    val expandingAlpha = (1f - pulseProgress) * 0.38f
+                    drawCircle(
+                        color = haloColor.copy(alpha = expandingAlpha),
+                        radius = expandingRadius,
+                        style = Stroke(width = 2.2.dp.toPx()),
+                    )
+                    drawCircle(
+                        color = haloColor.copy(alpha = 0.14f * (1f - pulseProgress * 0.5f)),
+                        radius = baseRadius * (1.04f + 0.14f * pulseProgress),
+                    )
+                }
+            }
+        }
+        FilledIconButton(
+            onClick = onClick,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = buttonContainer,
+                contentColor = buttonContent,
+            ),
+            modifier = Modifier.size(44.dp),
+        ) {
+            AnimatedContent(
+                targetState = isListening,
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                    } else {
+                        (scaleIn(initialScale = 0.82f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                            fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
+                            (scaleOut(targetScale = 0.82f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                fadeOut(tween(MemoriesMotion.DurationQuick)))
+                    }
+                },
+                label = "MicIconSwap",
+            ) { listening ->
+                Icon(
+                    imageVector = if (listening) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                    contentDescription = if (listening) "Stop voice input" else "Speak question",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SideBySideSpeakerSwitcher(
     conversation: Conversation,
     onSelectPerspective: (SpeakerPerspective) -> Unit,
     onInspectVoices: () -> Unit,
 ) {
     val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
     val active = conversation.activeSpeakerPerspective
+    val authorSelected = active == SpeakerPerspective.CREATOR
+    val translatorSelected = active == SpeakerPerspective.TRANSLATOR
     val authorVoice = conversation.lockedVoiceProfile
     val translatorVoice = conversation.lockedTranslatorVoiceProfile ?: return
     val origLang = conversation.work.originalLanguage.ifBlank { "original" }
     val isbnShort = conversation.work.formattedIsbn.ifBlank { conversation.work.editionLabel }
 
+    val authorBg by animateColorAsState(
+        targetValue = if (authorSelected) extended.bookContainer else MaterialTheme.colorScheme.surface,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "AuthorPaneBg",
+    )
+    val authorBorderColor by animateColorAsState(
+        targetValue = if (authorSelected) extended.bookAccent else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "AuthorPaneBorder",
+    )
+    val authorBorderWidth by animateDpAsState(
+        targetValue = if (authorSelected) 1.25.dp else 0.75.dp,
+        animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+        label = "AuthorPaneStroke",
+    )
+    val authorLabelColor by animateColorAsState(
+        targetValue = if (authorSelected) extended.onBookContainer else MaterialTheme.colorScheme.onSurface,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "AuthorPaneLabel",
+    )
+
+    val translatorBg by animateColorAsState(
+        targetValue = if (translatorSelected) extended.translatorContainer else MaterialTheme.colorScheme.surface,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "TranslatorPaneBg",
+    )
+    val translatorBorderColor by animateColorAsState(
+        targetValue = if (translatorSelected) extended.translatorAccent else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "TranslatorPaneBorder",
+    )
+    val translatorBorderWidth by animateDpAsState(
+        targetValue = if (translatorSelected) 1.25.dp else 0.75.dp,
+        animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+        label = "TranslatorPaneStroke",
+    )
+    val translatorLabelColor by animateColorAsState(
+        targetValue = if (translatorSelected) extended.onTranslatorContainer else MaterialTheme.colorScheme.onSurface,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "TranslatorPaneLabel",
+    )
+
+    val indicatorFraction by animateFloatAsState(
+        targetValue = if (translatorSelected) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            MemoriesMotion.floatSpec(true)
+        } else {
+            MemoriesMotion.calmSpring()
+        },
+        label = "SpeakerIndicatorOffset",
+    )
+    val indicatorColor by animateColorAsState(
+        targetValue = if (translatorSelected) extended.translatorAccent else extended.bookAccent,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "SpeakerIndicatorColor",
+    )
+    val railTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            // Left: Author (Original text & multi-translation triangulation)
-            val authorSelected = active == SpeakerPerspective.CREATOR
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onSelectPerspective(SpeakerPerspective.CREATOR) },
-                shape = RoundedCornerShape(10.dp),
-                color = if (authorSelected) extended.bookContainer else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    if (authorSelected) 1.25.dp else 0.75.dp,
-                    if (authorSelected) extended.bookAccent else MaterialTheme.colorScheme.outlineVariant,
-                ),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                // Left: Author (Original text & multi-translation triangulation)
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectPerspective(SpeakerPerspective.CREATOR) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = authorBg,
+                    border = BorderStroke(authorBorderWidth, authorBorderColor),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(
-                            text = "Author",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (authorSelected) extended.onBookContainer else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = extended.voiceBrass,
-                                modifier = Modifier.size(10.dp),
-                            )
                             Text(
-                                text = authorVoice.prebuiltVoiceName,
+                                text = "Author",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = extended.voiceBrass,
+                                color = authorLabelColor,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = extended.voiceBrass,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                                Text(
+                                    text = authorVoice.prebuiltVoiceName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extended.voiceBrass,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
+                        Text(
+                            text = "Original $origLang",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        text = "Original $origLang",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                }
+
+                // Right: Translator (Scoped strictly to this ISBN edition)
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectPerspective(SpeakerPerspective.TRANSLATOR) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = translatorBg,
+                    border = BorderStroke(translatorBorderWidth, translatorBorderColor),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Tr. ${conversation.work.translatorName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = translatorLabelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = extended.voiceBrass,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                                Text(
+                                    text = translatorVoice.prebuiltVoiceName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extended.voiceBrass,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isbnShort.isNotBlank()) "ISBN $isbnShort" else "This edition only",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onInspectVoices,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Inspect both locked voices",
+                        tint = extended.voiceBrass,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
 
-            // Right: Translator (Scoped strictly to this ISBN edition)
-            val translatorSelected = active == SpeakerPerspective.TRANSLATOR
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onSelectPerspective(SpeakerPerspective.TRANSLATOR) },
-                shape = RoundedCornerShape(10.dp),
-                color = if (translatorSelected) extended.translatorContainer else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    if (translatorSelected) 1.25.dp else 0.75.dp,
-                    if (translatorSelected) extended.translatorAccent else MaterialTheme.colorScheme.outlineVariant,
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+            // Sliding archival accent rail aligned with the two speaker panes
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(2.5.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "Tr. ${conversation.work.translatorName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (translatorSelected) extended.onTranslatorContainer else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = extended.voiceBrass,
-                                modifier = Modifier.size(10.dp),
-                            )
-                            Text(
-                                text = translatorVoice.prebuiltVoiceName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = extended.voiceBrass,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (isbnShort.isNotBlank()) "ISBN $isbnShort" else "This edition only",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    val corner = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(
+                        color = railTrackColor,
+                        cornerRadius = corner,
+                    )
+                    val gapPx = 6.dp.toPx()
+                    val segmentWidth = ((size.width - gapPx) / 2f).coerceAtLeast(0f)
+                    val startX = (segmentWidth + gapPx) * indicatorFraction
+                    drawRoundRect(
+                        color = indicatorColor,
+                        topLeft = Offset(startX, 0f),
+                        size = Size(segmentWidth, size.height),
+                        cornerRadius = corner,
                     )
                 }
-            }
-
-            IconButton(
-                onClick = onInspectVoices,
-                modifier = Modifier.size(28.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = "Inspect both locked voices",
-                    tint = extended.voiceBrass,
-                    modifier = Modifier.size(16.dp),
-                )
+                Spacer(modifier = Modifier.width(34.dp))
             }
         }
     }
@@ -788,11 +1148,14 @@ private fun PinnedContextCard(
     onBookmark: () -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
+    creatorName: String = "",
     translatorName: String = "",
+    activePerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
     formattedIsbn: String = "",
-    onAskTranslator: (() -> Unit)? = null,
+    onAskPerspective: ((SpeakerPerspective) -> Unit)? = null,
 ) {
     val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
     val isBook = reference.workType == WorkType.BOOK
     val accent = if (isBook) extended.bookAccent else extended.movieAccent
     val container = if (isBook) extended.bookContainer.copy(alpha = 0.55f) else extended.movieContainer.copy(alpha = 0.6f)
@@ -800,7 +1163,15 @@ private fun PinnedContextCard(
     val location = reference.formattedLocation()
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = if (reducedMotion) {
+                    MemoriesMotion.dpSpec(true)
+                } else {
+                    MemoriesMotion.calmSpring()
+                },
+            ),
         shape = RoundedCornerShape(12.dp),
         color = container,
         border = BorderStroke(0.85.dp, border),
@@ -808,12 +1179,7 @@ private fun PinnedContextCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        color = accent,
-                        size = Size(4.dp.toPx(), size.height),
-                    )
-                }
+                .archivalMarginRule(color = accent, insetVertical = 8.dp)
                 .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -873,7 +1239,7 @@ private fun PinnedContextCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (onAskTranslator != null && translatorName.isNotBlank()) {
+            if (onAskPerspective != null && translatorName.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -888,33 +1254,65 @@ private fun PinnedContextCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
                     }
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onAskTranslator),
-                        shape = RoundedCornerShape(999.dp),
-                        color = extended.translatorContainer,
-                        border = BorderStroke(0.75.dp, extended.translatorBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    val targetPerspective = if (activePerspective == SpeakerPerspective.TRANSLATOR) {
+                        SpeakerPerspective.CREATOR
+                    } else {
+                        SpeakerPerspective.TRANSLATOR
+                    }
+                    AnimatedContent(
+                        targetState = targetPerspective,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                            } else {
+                                (fadeIn(tween(MemoriesMotion.DurationQuick)) +
+                                    scaleIn(initialScale = 0.94f, animationSpec = tween(MemoriesMotion.DurationQuick))) togetherWith
+                                    (fadeOut(tween(MemoriesMotion.DurationInstant)) +
+                                        scaleOut(targetScale = 0.94f, animationSpec = tween(MemoriesMotion.DurationInstant)))
+                            }
+                        },
+                        label = "PinnedQuickAskSwap",
+                    ) { askTarget ->
+                        val askingTranslator = askTarget == SpeakerPerspective.TRANSLATOR
+                        val pillContainer = if (askingTranslator) extended.translatorContainer else extended.bookContainer
+                        val pillBorder = if (askingTranslator) extended.translatorBorder else extended.bookBorder
+                        val pillIconTint = if (askingTranslator) extended.translatorAccent else extended.bookAccent
+                        val pillTextColor = if (askingTranslator) extended.onTranslatorContainer else extended.onBookContainer
+                        val pillLabel = if (askingTranslator) {
+                            "Ask $translatorName"
+                        } else {
+                            "Ask ${creatorName.ifBlank { "Author" }}"
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onAskPerspective(askTarget) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = pillContainer,
+                            border = BorderStroke(0.75.dp, pillBorder),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Translate,
-                                contentDescription = null,
-                                tint = extended.translatorAccent,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = "Ask $translatorName",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = extended.onTranslatorContainer,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (askingTranslator) Icons.Outlined.Translate else Icons.AutoMirrored.Outlined.MenuBook,
+                                    contentDescription = null,
+                                    tint = pillIconTint,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = pillLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pillTextColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -933,10 +1331,13 @@ private fun PinnedContextCard(
 }
 
 @Composable
-private fun UserMessageBubble(message: ChatMessage) {
+private fun UserMessageBubble(
+    message: ChatMessage,
+    modifier: Modifier = Modifier,
+) {
     val extended = MemoriesTheme.extendedColors
     Box(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.CenterEnd,
     ) {
         Surface(
@@ -983,9 +1384,12 @@ private fun CreatorMessageCard(
     onReplay: () -> Unit,
     onRetryAudio: () -> Unit,
     onStopAudio: () -> Unit,
+    modifier: Modifier = Modifier,
     onAskOtherPerspective: ((SpeakerPerspective) -> Unit)? = null,
 ) {
     val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
     val isBook = conversation.work.workType == WorkType.BOOK
     val isTranslatorTurn = message.speakerPerspective == SpeakerPerspective.TRANSLATOR &&
         conversation.supportsTranslatorPerspective
@@ -1011,9 +1415,14 @@ private fun CreatorMessageCard(
         else -> conversation.work.title
     }
     var expandedCitationIndex by remember(message.id) { mutableStateOf<Int?>(null) }
+    val selectedCitation = expandedCitationIndex?.let { message.citations.getOrNull(it) }
+    var lastSelectedCitation by remember(message.id) { mutableStateOf<SourceCitation?>(null) }
+    if (selectedCitation != null) {
+        lastSelectedCitation = selectedCitation
+    }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(
             topStart = 6.dp,
             topEnd = 16.dp,
@@ -1026,12 +1435,7 @@ private fun CreatorMessageCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        color = accent,
-                        size = Size(3.5.dp.toPx(), size.height),
-                    )
-                }
+                .archivalMarginRule(color = accent, insetVertical = 11.dp)
                 .padding(start = 15.dp, end = 13.dp, top = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1095,7 +1499,16 @@ private fun CreatorMessageCard(
 
             // Expandable Primary Sources Citations
             if (showCitations && message.citations.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.animateContentSize(
+                        animationSpec = if (reducedMotion) {
+                            MemoriesMotion.dpSpec(true)
+                        } else {
+                            MemoriesMotion.calmSpring()
+                        },
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Text(
                         text = "PRIMARY SOURCES",
                         style = MemoriesTextStyles.archivalOverline,
@@ -1112,14 +1525,18 @@ private fun CreatorMessageCard(
                                 expanded = isExpanded,
                                 accent = accent,
                                 onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     expandedCitationIndex = if (isExpanded) null else idx
                                 },
                             )
                         }
                     }
-                    expandedCitationIndex?.let { index ->
-                        val selected = message.citations.getOrNull(index)
-                        if (selected != null) {
+                    AnimatedVisibility(
+                        visible = selectedCitation != null,
+                        enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                        exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                    ) {
+                        lastSelectedCitation?.let { detail ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1132,13 +1549,13 @@ private fun CreatorMessageCard(
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     Text(
-                                        text = "${selected.sourceType.displayLabel} · ${selected.workTitle}${if (selected.location.isNotBlank()) " (${selected.location})" else ""}",
+                                        text = "${detail.sourceType.displayLabel} · ${detail.workTitle}${if (detail.location.isNotBlank()) " (${detail.location})" else ""}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = accent,
                                     )
-                                    if (selected.note.isNotBlank()) {
+                                    if (detail.note.isNotBlank()) {
                                         Text(
-                                            text = selected.note,
+                                            text = detail.note,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
@@ -1247,9 +1664,30 @@ private fun CreatorMessageCard(
 private fun CitationPill(
     citation: SourceCitation,
     expanded: Boolean,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     onClick: () -> Unit,
 ) {
+    val reducedMotion = LocalReducedMotion.current
+    val pillBg by animateColorAsState(
+        targetValue = if (expanded) {
+            accent.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "CitationPillBg",
+    )
+    val pillBorder by animateColorAsState(
+        targetValue = if (expanded) accent else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "CitationPillBorder",
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = MemoriesMotion.floatSpec(reducedMotion),
+        label = "CitationChevronRotation",
+    )
+
     val label = buildString {
         append(citation.workTitle)
         if (citation.location.isNotBlank()) {
@@ -1262,15 +1700,8 @@ private fun CitationPill(
             .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(999.dp),
-        color = if (expanded) {
-            accent.copy(alpha = 0.14f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            0.75.dp,
-            if (expanded) accent else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        color = pillBg,
+        border = BorderStroke(0.75.dp, pillBorder),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -1292,14 +1723,23 @@ private fun CitationPill(
             )
             if (citation.note.isNotBlank()) {
                 Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = null,
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Collapse source note" else "Expand source note",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier
+                        .size(13.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
                 )
             }
         }
     }
+}
+
+private enum class AudioActionMode {
+    SYNTHESIZING,
+    PLAYING,
+    ERROR,
+    IDLE,
 }
 
 @Composable
@@ -1313,40 +1753,74 @@ private fun InlineTtsAudioBar(
     onStop: () -> Unit,
 ) {
     val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
     val isThisSynthesizing = audioState is SpeechAudioState.Synthesizing && audioState.messageId == message.id
     val isThisPlaying = audioState is SpeechAudioState.Playing && audioState.messageId == message.id
     val isThisPaused = audioState is SpeechAudioState.Paused && audioState.messageId == message.id
     val thisError = (audioState as? SpeechAudioState.Error)?.takeIf { it.messageId == message.id }
     val isActive = isThisSynthesizing || isThisPlaying || isThisPaused
 
-    val progressFraction = when {
+    val actionMode = when {
+        isThisSynthesizing -> AudioActionMode.SYNTHESIZING
+        isThisPlaying -> AudioActionMode.PLAYING
+        thisError != null -> AudioActionMode.ERROR
+        else -> AudioActionMode.IDLE
+    }
+
+    val rawProgress = when {
         isThisPlaying -> (audioState as SpeechAudioState.Playing).progressFraction.coerceIn(0f, 1f)
         isThisPaused -> (audioState as SpeechAudioState.Paused).progressFraction.coerceIn(0f, 1f)
         else -> 0f
     }
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = MemoriesMotion.progressSpec(reducedMotion),
+        label = "TtsProgress",
+    )
 
     val durationLabel = when {
-        isThisPlaying -> formatDuration((audioState as SpeechAudioState.Playing).durationMs, progressFraction)
-        isThisPaused -> formatDuration((audioState as SpeechAudioState.Paused).durationMs, progressFraction)
+        isThisPlaying -> formatDuration((audioState as SpeechAudioState.Playing).durationMs, rawProgress)
+        isThisPaused -> formatDuration((audioState as SpeechAudioState.Paused).durationMs, rawProgress)
         else -> null
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(11.dp),
-        color = when {
+    val barContainerColor by animateColorAsState(
+        targetValue = when {
             thisError != null -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
             isActive -> extended.voiceBrassContainer
             else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
-        border = BorderStroke(
-            0.75.dp,
-            when {
-                thisError != null -> MaterialTheme.colorScheme.error
-                isActive -> extended.voiceBrassBorder
-                else -> MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "AudioBarContainer",
+    )
+    val barBorderColor by animateColorAsState(
+        targetValue = when {
+            thisError != null -> MaterialTheme.colorScheme.error
+            isActive -> extended.voiceBrassBorder
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "AudioBarBorder",
+    )
+    val actionButtonColor by animateColorAsState(
+        targetValue = if (thisError != null) MaterialTheme.colorScheme.error else extended.voiceBrass,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "AudioActionBg",
+    )
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = if (reducedMotion) {
+                    MemoriesMotion.dpSpec(true)
+                } else {
+                    MemoriesMotion.calmSpring()
+                },
+            ),
+        shape = RoundedCornerShape(11.dp),
+        color = barContainerColor,
+        border = BorderStroke(0.75.dp, barBorderColor),
     ) {
         Row(
             modifier = Modifier
@@ -1361,44 +1835,55 @@ private fun InlineTtsAudioBar(
                     .clip(CircleShape)
                     .clickable(onClick = if (thisError != null) onRetry else onTogglePlayback),
                 shape = CircleShape,
-                color = if (thisError != null) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    extended.voiceBrass
-                },
+                color = actionButtonColor,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    when {
-                        isThisSynthesizing -> CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onTertiary,
-                        )
-                        isThisPlaying -> Icon(
-                            imageVector = Icons.Outlined.Pause,
-                            contentDescription = "Pause audio",
-                            tint = MaterialTheme.colorScheme.onTertiary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        thisError != null -> Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Retry audio synthesis",
-                            tint = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Outlined.PlayArrow,
-                            contentDescription = "Listen",
-                            tint = MaterialTheme.colorScheme.onTertiary,
-                            modifier = Modifier.size(19.dp),
-                        )
+                    AnimatedContent(
+                        targetState = actionMode,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                            } else {
+                                (scaleIn(initialScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                    fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
+                                    (scaleOut(targetScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                        fadeOut(tween(MemoriesMotion.DurationQuick)))
+                            }
+                        },
+                        label = "AudioActionIconSwap",
+                    ) { mode ->
+                        when (mode) {
+                            AudioActionMode.SYNTHESIZING -> CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onTertiary,
+                            )
+                            AudioActionMode.PLAYING -> Icon(
+                                imageVector = Icons.Outlined.Pause,
+                                contentDescription = "Pause audio",
+                                tint = MaterialTheme.colorScheme.onTertiary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            AudioActionMode.ERROR -> Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Retry audio synthesis",
+                                tint = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            AudioActionMode.IDLE -> Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = "Listen",
+                                tint = MaterialTheme.colorScheme.onTertiary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
                     }
                 }
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1407,14 +1892,14 @@ private fun InlineTtsAudioBar(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.GraphicEq,
-                            contentDescription = null,
-                            tint = if (thisError != null) MaterialTheme.colorScheme.error else extended.voiceBrass,
-                            modifier = Modifier.size(13.dp),
+                        AnimatedVoiceWaveform(
+                            isPlaying = isThisPlaying,
+                            isPaused = isThisPaused,
+                            isSynthesizing = isThisSynthesizing,
+                            color = if (thisError != null) MaterialTheme.colorScheme.error else extended.voiceBrass,
                         )
                         Text(
                             text = when {
@@ -1444,9 +1929,13 @@ private fun InlineTtsAudioBar(
                     }
                 }
 
-                if (isThisPlaying || isThisPaused) {
+                AnimatedVisibility(
+                    visible = isThisPlaying || isThisPaused,
+                    enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                    exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                ) {
                     LinearProgressIndicator(
-                        progress = { progressFraction },
+                        progress = { animatedProgress },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(4.dp)
@@ -1454,11 +1943,17 @@ private fun InlineTtsAudioBar(
                         color = extended.voiceBrass,
                         trackColor = extended.voiceBrass.copy(alpha = 0.22f),
                         strokeCap = StrokeCap.Round,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                     )
                 }
             }
 
-            if (isThisPlaying || isThisPaused) {
+            AnimatedVisibility(
+                visible = isThisPlaying || isThisPaused,
+                enter = fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
+                exit = fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
+            ) {
                 IconButton(
                     onClick = onStop,
                     modifier = Modifier.size(28.dp),
@@ -1470,7 +1965,16 @@ private fun InlineTtsAudioBar(
                         modifier = Modifier.size(17.dp),
                     )
                 }
-            } else if (!message.localAudioPath.isNullOrBlank() && thisError == null && !isThisSynthesizing) {
+            }
+
+            AnimatedVisibility(
+                visible = !(isThisPlaying || isThisPaused) &&
+                    !message.localAudioPath.isNullOrBlank() &&
+                    thisError == null &&
+                    !isThisSynthesizing,
+                enter = fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
+                exit = fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
+            ) {
                 IconButton(
                     onClick = onReplay,
                     modifier = Modifier.size(28.dp),
@@ -1493,81 +1997,103 @@ private fun VoiceInputStatusStrip(
     onDismissError: () -> Unit,
     onStopListening: () -> Unit,
 ) {
-    when (voiceInputState) {
-        is VoiceInputState.Listening,
-        is VoiceInputState.PartialResult,
-        -> {
-            val partial = (voiceInputState as? VoiceInputState.PartialResult)?.text.orEmpty()
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val reducedMotion = LocalReducedMotion.current
+    val isActive = voiceInputState is VoiceInputState.Listening ||
+        voiceInputState is VoiceInputState.PartialResult ||
+        voiceInputState is VoiceInputState.Error
+    var lastRenderedState by remember { mutableStateOf<VoiceInputState?>(null) }
+    if (isActive) {
+        lastRenderedState = voiceInputState
+    }
+
+    AnimatedVisibility(
+        visible = isActive,
+        enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+        exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+    ) {
+        when (val state = lastRenderedState) {
+            is VoiceInputState.Listening,
+            is VoiceInputState.PartialResult,
+            -> {
+                val partial = (state as? VoiceInputState.PartialResult)?.text.orEmpty()
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(
+                            animationSpec = if (reducedMotion) {
+                                MemoriesMotion.dpSpec(true)
+                            } else {
+                                MemoriesMotion.calmSpring()
+                            },
+                        ),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Mic,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = partial.ifBlank { "Listening… speak your question" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = onStopListening,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Done")
+                        AnimatedVoiceWaveform(
+                            isPlaying = true,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Text(
+                            text = partial.ifBlank { "Listening… speak your question" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onStopListening,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Done")
+                        }
                     }
                 }
             }
-        }
-        is VoiceInputState.Error -> {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            is VoiceInputState.Error -> {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MicOff,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = voiceInputState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = onDismissError,
-                        modifier = Modifier.size(24.dp),
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Dismiss",
-                            modifier = Modifier.size(14.dp),
+                            imageVector = Icons.Outlined.MicOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp),
                         )
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = onDismissError,
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Dismiss",
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                 }
             }
+            else -> Unit
         }
-        VoiceInputState.Idle,
-        is VoiceInputState.FinalResult,
-        -> Unit
     }
 }
 
@@ -1576,6 +2102,7 @@ private fun ChatEmptyState(
     conversation: Conversation,
     onSelectStarter: (String) -> Unit,
     onPinReference: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
     val isBook = conversation.work.workType == WorkType.BOOK
@@ -1585,7 +2112,7 @@ private fun ChatEmptyState(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1660,11 +2187,17 @@ private fun ChatEmptyState(
         )
 
         starters.forEach { prompt ->
+            val starterInteraction = remember(prompt) { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .archivalPressScale(starterInteraction)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelectStarter(prompt) },
+                    .clickable(
+                        interactionSource = starterInteraction,
+                        indication = androidx.compose.foundation.LocalIndication.current,
+                        onClick = { onSelectStarter(prompt) },
+                    ),
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1681,9 +2214,12 @@ private fun ChatEmptyState(
 }
 
 @Composable
-private fun SystemNoteCard(message: ChatMessage) {
+private fun SystemNoteCard(
+    message: ChatMessage,
+    modifier: Modifier = Modifier,
+) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -1805,13 +2341,13 @@ private fun ContextReferenceEditorDialog(
     )
 }
 
-private fun formatLockedVoiceStrip(profile: VoiceProfile): String {
+private fun formatLockedVoicePrimary(profile: VoiceProfile): String {
     val activeVoice = if (profile.designedVoiceId != null && !profile.isDesignedVoiceExpired()) {
         "${profile.prebuiltVoiceName} (3.8 Design)"
     } else {
         profile.prebuiltVoiceName
     }
-    return "Locked Voice · $activeVoice · ${profile.accentLabel}"
+    return "Locked Voice · $activeVoice"
 }
 
 private fun formatDuration(durationMs: Long, progressFraction: Float): String {

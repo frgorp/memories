@@ -1,6 +1,21 @@
 package com.frgorp.memories.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +39,7 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
@@ -33,6 +49,7 @@ import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,11 +64,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.AuthUser
 import com.frgorp.memories.model.GeminiVoiceCatalog
@@ -61,8 +88,12 @@ import com.frgorp.memories.model.VoiceGender
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.CustomWorkRequest
+import com.frgorp.memories.ui.theme.LocalReducedMotion
+import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
 import com.frgorp.memories.ui.theme.MemoriesTheme
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
  * Editorial pill identifying whether a work is a Book (Author) or a Movie (Director).
@@ -183,12 +214,122 @@ fun IsbnBadge(
     ) {
         Text(
             text = "ISBN $formatted",
-            style = MemoriesTextStyles.monoMetadata,
+            style = MemoriesTextStyles.monoMetadata.copy(fontSize = 10.sp, lineHeight = 14.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
+    }
+}
+
+/**
+ * Draws a subtly inset, pill-capped bookplate spine rule along the leading edge of archival cards
+ * so it never collides with rounded corners.
+ */
+fun Modifier.archivalMarginRule(
+    color: Color,
+    ruleWidth: Dp = 3.dp,
+    insetStart: Dp = 4.dp,
+    insetVertical: Dp = 10.dp,
+): Modifier = drawBehind {
+    val widthPx = ruleWidth.toPx()
+    val startPx = insetStart.toPx()
+    val verticalPx = insetVertical.toPx()
+    val ruleHeight = (size.height - verticalPx * 2f).coerceAtLeast(widthPx * 2f)
+    val topPx = ((size.height - ruleHeight) / 2f).coerceAtLeast(0f)
+    val radius = CornerRadius(widthPx / 2f, widthPx / 2f)
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(startPx, topPx),
+        size = Size(widthPx, ruleHeight),
+        cornerRadius = radius,
+    )
+}
+
+/**
+ * 5-bar acoustic waveform equalizer for Gemini TTS playback, synthesis, and voice listening states.
+ *
+ * When [LocalReducedMotion] is active, renders expressive frozen mid-wave bar heights while
+ * [isPlaying] or gentle ascending bars while [isSynthesizing] so screenshots and reduced-motion
+ * accessibility modes stay vivid and deterministic.
+ */
+@Composable
+fun AnimatedVoiceWaveform(
+    isPlaying: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    isPaused: Boolean = false,
+    isSynthesizing: Boolean = false,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    val animates = (isPlaying || isSynthesizing) && !reducedMotion
+    val phase = if (animates) {
+        val infiniteTransition = rememberInfiniteTransition(label = "VoiceWaveformTransition")
+        val duration = if (isSynthesizing && !isPlaying) MemoriesMotion.DurationPulse else 1250
+        val animatedPhase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = duration, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "VoiceWaveformPhase",
+        )
+        animatedPhase
+    } else {
+        0f
+    }
+
+    val barHeights = remember(isPlaying, isPaused, isSynthesizing, reducedMotion, phase) {
+        when {
+            isPlaying && !reducedMotion -> {
+                val offsets = floatArrayOf(0.0f, 1.15f, 2.35f, 3.6f, 4.75f)
+                val harmonics = floatArrayOf(1.0f, 1.45f, 1.15f, 1.6f, 1.25f)
+                val bases = floatArrayOf(0.32f, 0.44f, 0.38f, 0.46f, 0.30f)
+                List(5) { idx ->
+                    val wave = (sin((phase * harmonics[idx] + offsets[idx]).toDouble()) * 0.5 + 0.5).toFloat()
+                    (bases[idx] + wave * (1f - bases[idx])).coerceIn(0.24f, 1f)
+                }
+            }
+            isPlaying -> listOf(0.46f, 0.92f, 0.64f, 1.0f, 0.52f)
+            isSynthesizing && !reducedMotion -> {
+                List(5) { idx ->
+                    val wave = (sin((phase - idx * 0.65f).toDouble()) * 0.5 + 0.5).toFloat()
+                    (0.28f + wave * 0.48f).coerceIn(0.24f, 0.80f)
+                }
+            }
+            isSynthesizing -> listOf(0.34f, 0.50f, 0.68f, 0.52f, 0.36f)
+            isPaused -> listOf(0.34f, 0.56f, 0.42f, 0.60f, 0.36f)
+            else -> listOf(0.28f, 0.48f, 0.36f, 0.44f, 0.28f)
+        }
+    }
+
+    val barAlpha = when {
+        isPlaying -> 1f
+        isSynthesizing -> 0.86f
+        isPaused -> 0.80f
+        else -> 0.68f
+    }
+
+    Canvas(modifier = modifier.size(width = 20.dp, height = 14.dp)) {
+        val count = barHeights.size
+        val barWidth = 2.4.dp.toPx()
+        val totalBarsWidth = barWidth * count
+        val gap = if (count > 1) (size.width - totalBarsWidth) / (count - 1) else 0f
+        val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+        barHeights.forEachIndexed { index, fraction ->
+            val barHeight = (size.height * fraction).coerceAtLeast(barWidth)
+            val left = index * (barWidth + gap)
+            val top = (size.height - barHeight) / 2f
+            drawRoundRect(
+                color = color.copy(alpha = barAlpha),
+                topLeft = Offset(left, top),
+                size = Size(barWidth, barHeight),
+                cornerRadius = corner,
+            )
+        }
     }
 }
 
@@ -209,7 +350,7 @@ fun TranslatorBadge(
         border = BorderStroke(0.75.dp, extended.translatorBorder),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -240,11 +381,13 @@ fun VoiceProfileDetailDialog(
     workTitle: String,
     voiceProfile: VoiceProfile,
     onDismiss: () -> Unit,
+    workType: WorkType = WorkType.BOOK,
     lockedTranslatorVoiceProfile: VoiceProfile? = null,
     translatorName: String = "",
     formattedIsbn: String = "",
 ) {
     val extended = MemoriesTheme.extendedColors
+    val creatorAccent = if (workType == WorkType.BOOK) extended.bookAccent else extended.movieAccent
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -278,18 +421,16 @@ fun VoiceProfileDetailDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 VoiceLockSection(
                     heading = if (lockedTranslatorVoiceProfile != null) {
                         "AUTHOR VOICE · $creatorName (ORIGINAL TEXT)"
                     } else {
-                        "LOCKED VOICE · $creatorName"
+                        "${workType.creatorRoleLabel.uppercase()} VOICE · $creatorName"
                     },
-                    accentColor = extended.bookAccent,
+                    accentColor = creatorAccent,
                     voiceProfile = voiceProfile,
                 )
                 if (lockedTranslatorVoiceProfile != null) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     val isbnLabel = formattedIsbn.takeIf { it.isNotBlank() }?.let { " · ISBN $it" }.orEmpty()
                     VoiceLockSection(
                         heading = "TRANSLATOR VOICE · ${translatorName.ifBlank { "Edition Translator" }}$isbnLabel",
@@ -313,46 +454,98 @@ private fun VoiceLockSection(
     accentColor: Color,
     voiceProfile: VoiceProfile,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(
-            text = heading.uppercase(),
-            style = MemoriesTextStyles.archivalOverline,
-            color = accentColor,
-        )
-        VoiceMetadataRow("Base Prebuilt Voice", "${voiceProfile.prebuiltVoiceName} (${voiceProfile.voiceGender.apiValue})")
-        if (!voiceProfile.designedVoiceId.isNullOrBlank()) {
-            val status = if (voiceProfile.isDesignedVoiceExpired()) "Expired (falls back to base)" else "Active"
-            VoiceMetadataRow("Prompted 3.8 Voice ID", "${voiceProfile.designedVoiceId} · $status")
-        }
-        VoiceMetadataRow("Accent Style", "${voiceProfile.accentPolicy.displayName} · ${voiceProfile.accentIntensity.displayName}")
-        VoiceMetadataRow("Cadence Label", voiceProfile.accentLabel)
-        VoiceMetadataRow("Sticky TTS Model", voiceProfile.ttsModel)
-        VoiceMetadataRow("Language / Seed", "${voiceProfile.languageCode} · #${voiceProfile.voiceSeed}")
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .archivalMarginRule(color = accentColor, insetVertical = 10.dp)
+                .padding(start = 14.dp, end = 11.dp, top = 10.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.padding(10.dp)) {
-                Text(
-                    text = "LOCKED ACCENT DIRECTIVE",
-                    style = MemoriesTextStyles.archivalOverline,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(
+                text = heading.uppercase(),
+                style = MemoriesTextStyles.archivalOverline,
+                color = accentColor,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                VoiceMetadataCell(
+                    label = "Base Voice",
+                    value = "${voiceProfile.prebuiltVoiceName} (${voiceProfile.voiceGender.apiValue})",
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = voiceProfile.accentDirective,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                VoiceMetadataCell(
+                    label = "Accent Style",
+                    value = "${voiceProfile.accentPolicy.displayName} · ${voiceProfile.accentIntensity.displayName}",
+                    modifier = Modifier.weight(1f),
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                VoiceMetadataCell(
+                    label = "Sticky Model",
+                    value = voiceProfile.ttsModel,
+                    modifier = Modifier.weight(1f),
+                )
+                VoiceMetadataCell(
+                    label = "Language / Seed",
+                    value = "${voiceProfile.languageCode} · #${voiceProfile.voiceSeed}",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (!voiceProfile.designedVoiceId.isNullOrBlank()) {
+                val status = if (voiceProfile.isDesignedVoiceExpired()) "Expired (falls back to base)" else "Active"
+                VoiceMetadataCell(
+                    label = "Prompted 3.8 Voice ID",
+                    value = "${voiceProfile.designedVoiceId} · $status",
+                )
+            }
+            VoiceMetadataCell(
+                label = "Cadence Label",
+                value = voiceProfile.accentLabel,
+            )
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(9.dp)) {
+                    Text(
+                        text = "LOCKED ACCENT DIRECTIVE",
+                        style = MemoriesTextStyles.archivalOverline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = voiceProfile.accentDirective,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun VoiceMetadataRow(label: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+private fun VoiceMetadataCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         Text(
             text = label.uppercase(),
             style = MemoriesTextStyles.archivalOverline,
@@ -360,7 +553,7 @@ private fun VoiceMetadataRow(label: String, value: String) {
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -442,14 +635,16 @@ fun SyncStatusPill(
     modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
-    val (label, bg, fg, icon) = when {
+    val reducedMotion = LocalReducedMotion.current
+    val isSyncing = syncStatus is SyncStatus.Syncing
+    val visual = when {
         !isFirebaseConfigured || syncStatus is SyncStatus.Disabled -> StatusVisual(
             label = "Not Configured",
             container = MaterialTheme.colorScheme.surfaceContainerHigh,
             content = MaterialTheme.colorScheme.onSurfaceVariant,
             icon = Icons.Outlined.CloudOff,
         )
-        syncStatus is SyncStatus.Syncing -> StatusVisual(
+        isSyncing -> StatusVisual(
             label = "Syncing",
             container = extended.voiceBrassContainer,
             content = extended.onVoiceBrassContainer,
@@ -487,28 +682,70 @@ fun SyncStatusPill(
         )
     }
 
+    val animatedContainer by animateColorAsState(
+        targetValue = visual.container,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "SyncPillContainer",
+    )
+    val animatedContent by animateColorAsState(
+        targetValue = visual.content,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "SyncPillContent",
+    )
+    val spinDegrees = if (isSyncing && !reducedMotion) {
+        val infiniteTransition = rememberInfiniteTransition(label = "SyncSpinTransition")
+        val angle by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = -360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = MemoriesMotion.DurationSyncSpin, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "SyncSpinAngle",
+        )
+        angle
+    } else {
+        0f
+    }
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = bg,
+        color = animatedContainer,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = fg,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = fg,
-                maxLines = 1,
-            )
+        AnimatedContent(
+            targetState = visual,
+            contentKey = { it.label },
+            transitionSpec = {
+                fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                    fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+            },
+            label = "SyncPillContentSwap",
+        ) { target ->
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = target.icon,
+                    contentDescription = null,
+                    tint = animatedContent,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .graphicsLayer {
+                            if (target.label == "Syncing") {
+                                rotationZ = spinDegrees
+                            }
+                        },
+                )
+                Text(
+                    text = target.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = animatedContent,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -547,6 +784,16 @@ fun CustomWorkDialog(
     var initialSection by remember { mutableStateOf("") }
     var initialPosition by remember { mutableStateOf("") }
     var initialExcerpt by remember { mutableStateOf("") }
+    var showStartingReference by remember { mutableStateOf(false) }
+
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
+    val startingChevronRotation by animateFloatAsState(
+        targetValue = if (showStartingReference) 180f else 0f,
+        animationSpec = MemoriesMotion.floatSpec(reducedMotion),
+        label = "StartingReferenceChevron",
+    )
 
     val availableVoices = remember(voiceGender) {
         if (voiceGender == VoiceGender.MALE) GeminiVoiceCatalog.maleVoices else GeminiVoiceCatalog.femaleVoices
@@ -576,9 +823,13 @@ fun CustomWorkDialog(
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val bookSelected = workType == WorkType.BOOK
                     FilterChip(
-                        selected = workType == WorkType.BOOK,
-                        onClick = { workType = WorkType.BOOK },
+                        selected = bookSelected,
+                        onClick = {
+                            if (!bookSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            workType = WorkType.BOOK
+                        },
                         label = { Text("Book · Author") },
                         leadingIcon = {
                             Icon(
@@ -587,10 +838,27 @@ fun CustomWorkDialog(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
+                        colors = FilterChipDefaults.filterChipColors(
+                            iconColor = extended.bookAccent,
+                            selectedContainerColor = extended.bookContainer,
+                            selectedLabelColor = extended.onBookContainer,
+                            selectedLeadingIconColor = extended.onBookContainer,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = bookSelected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = extended.bookBorder,
+                            selectedBorderWidth = 0.85.dp,
+                        ),
                     )
+                    val movieSelected = workType == WorkType.MOVIE
                     FilterChip(
-                        selected = workType == WorkType.MOVIE,
-                        onClick = { workType = WorkType.MOVIE },
+                        selected = movieSelected,
+                        onClick = {
+                            if (!movieSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            workType = WorkType.MOVIE
+                        },
                         label = { Text("Movie · Director") },
                         leadingIcon = {
                             Icon(
@@ -599,6 +867,19 @@ fun CustomWorkDialog(
                                 modifier = Modifier.size(16.dp),
                             )
                         },
+                        colors = FilterChipDefaults.filterChipColors(
+                            iconColor = extended.movieAccent,
+                            selectedContainerColor = extended.movieContainer,
+                            selectedLabelColor = extended.onMovieContainer,
+                            selectedLeadingIconColor = extended.onMovieContainer,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = movieSelected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = extended.movieBorder,
+                            selectedBorderWidth = 0.85.dp,
+                        ),
                     )
                 }
 
@@ -664,75 +945,85 @@ fun CustomWorkDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                if (workType == WorkType.BOOK) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text(
-                        text = "ISBN & TRANSLATION EDITION (OPTIONAL)",
-                        style = MemoriesTextStyles.archivalOverline,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val trimmedIsbn = isbn.trim()
-                    val isbnValid = trimmedIsbn.isNotEmpty() && IsbnUtils.isValidIsbn(trimmedIsbn)
-                    OutlinedTextField(
-                        value = isbn,
-                        onValueChange = { isbn = it },
-                        label = { Text("ISBN-10 or ISBN-13") },
-                        placeholder = { Text("e.g. 978-0-8129-6825-5") },
-                        supportingText = if (trimmedIsbn.isNotEmpty()) {
-                            {
-                                Text(
-                                    text = if (isbnValid) {
-                                        "Valid ISBN · ${IsbnUtils.formatIsbnDisplay(trimmedIsbn)}"
-                                    } else {
-                                        "Check ISBN-10 / ISBN-13 digits (optional)"
-                                    },
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = editionLabel,
-                            onValueChange = { editionLabel = it },
-                            label = { Text("Edition / Publisher") },
-                            placeholder = { Text("e.g. Modern Library, 2002") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1.2f),
+                AnimatedVisibility(
+                    visible = workType == WorkType.BOOK,
+                    enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                    exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "ISBN & TRANSLATION EDITION (OPTIONAL)",
+                            style = MemoriesTextStyles.archivalOverline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        val trimmedIsbn = isbn.trim()
+                        val isbnValid = trimmedIsbn.isNotEmpty() && IsbnUtils.isValidIsbn(trimmedIsbn)
                         OutlinedTextField(
-                            value = originalLanguage,
-                            onValueChange = { originalLanguage = it },
-                            label = { Text("Original Lang.") },
-                            placeholder = { Text("e.g. Koine Greek") },
+                            value = isbn,
+                            onValueChange = { isbn = it },
+                            label = { Text("ISBN-10 or ISBN-13") },
+                            placeholder = { Text("e.g. 978-0-8129-6825-5") },
+                            supportingText = if (trimmedIsbn.isNotEmpty()) {
+                                {
+                                    Text(
+                                        text = if (isbnValid) {
+                                            "Valid ISBN · ${IsbnUtils.formatIsbnDisplay(trimmedIsbn)}"
+                                        } else {
+                                            "Check ISBN-10 / ISBN-13 digits (optional)"
+                                        },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             singleLine = true,
-                            modifier = Modifier.weight(0.9f),
-                        )
-                    }
-                    OutlinedTextField(
-                        value = translatorName,
-                        onValueChange = { translatorName = it },
-                        label = { Text("Translator Name (enables side-by-side Translator mode)") },
-                        placeholder = { Text("e.g. Gregory Hays") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (translatorName.isNotBlank()) {
-                        OutlinedTextField(
-                            value = translatorNotes,
-                            onValueChange = { translatorNotes = it },
-                            label = { Text("Translator Approach / Notes (optional)") },
-                            placeholder = { Text("Key lexical choices or preface focus…") },
-                            minLines = 2,
-                            maxLines = 3,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = editionLabel,
+                                onValueChange = { editionLabel = it },
+                                label = { Text("Edition / Publisher") },
+                                placeholder = { Text("e.g. Modern Library, 2002") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.2f),
+                            )
+                            OutlinedTextField(
+                                value = originalLanguage,
+                                onValueChange = { originalLanguage = it },
+                                label = { Text("Original Lang.") },
+                                placeholder = { Text("e.g. Koine Greek") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.9f),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = translatorName,
+                            onValueChange = { translatorName = it },
+                            label = { Text("Translator Name (enables side-by-side Translator mode)") },
+                            placeholder = { Text("e.g. Gregory Hays") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AnimatedVisibility(
+                            visible = translatorName.isNotBlank(),
+                            enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                            exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                        ) {
+                            OutlinedTextField(
+                                value = translatorNotes,
+                                onValueChange = { translatorNotes = it },
+                                label = { Text("Translator Approach / Notes (optional)") },
+                                placeholder = { Text("Key lexical choices or preface focus…") },
+                                minLines = 2,
+                                maxLines = 3,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
 
@@ -748,6 +1039,7 @@ fun CustomWorkDialog(
                     FilterChip(
                         selected = voiceGender == VoiceGender.MALE,
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             voiceGender = VoiceGender.MALE
                             if (GeminiVoiceCatalog.byName(selectedVoiceName)?.gender != VoiceGender.MALE) {
                                 selectedVoiceName = GeminiVoiceCatalog.defaultForGender(VoiceGender.MALE).name
@@ -758,6 +1050,7 @@ fun CustomWorkDialog(
                     FilterChip(
                         selected = voiceGender == VoiceGender.FEMALE,
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             voiceGender = VoiceGender.FEMALE
                             if (GeminiVoiceCatalog.byName(selectedVoiceName)?.gender != VoiceGender.FEMALE) {
                                 selectedVoiceName = GeminiVoiceCatalog.defaultForGender(VoiceGender.FEMALE).name
@@ -776,7 +1069,10 @@ fun CustomWorkDialog(
                     availableVoices.forEach { voice ->
                         FilterChip(
                             selected = selectedVoiceName == voice.name,
-                            onClick = { selectedVoiceName = voice.name },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedVoiceName = voice.name
+                            },
                             label = { Text("${voice.name} · ${voice.timbre}") },
                         )
                     }
@@ -797,45 +1093,107 @@ fun CustomWorkDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text(
-                    text = "STARTING ${workType.referenceUnitLabel.uppercase()} (OPTIONAL)",
-                    style = MemoriesTextStyles.archivalOverline,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Collapsible optional Starting Passage / Scene section
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .animateContentSize(
+                            animationSpec = if (reducedMotion) {
+                                MemoriesMotion.dpSpec(true)
+                            } else {
+                                MemoriesMotion.calmSpring()
+                            },
+                        ),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                    OutlinedTextField(
-                        value = initialSection,
-                        onValueChange = { initialSection = it },
-                        label = { Text(if (workType == WorkType.BOOK) "Chapter / Section" else "Scene") },
-                        placeholder = { Text(workType.sectionPlaceholder) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.3f),
-                    )
-                    OutlinedTextField(
-                        value = initialPosition,
-                        onValueChange = { initialPosition = it },
-                        label = { Text(if (workType == WorkType.BOOK) "Page" else "Timestamp") },
-                        placeholder = { Text(workType.positionPlaceholder) },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.9f),
-                    )
-                }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showStartingReference = !showStartingReference
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Starting ${workType.referenceUnitLabel} (Optional)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = if (workType == WorkType.BOOK) {
+                                        "Pin an opening chapter, page, or quote"
+                                    } else {
+                                        "Pin an opening scene, timestamp, or plotline"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.ExpandMore,
+                                contentDescription = "Toggle starting ${workType.referenceUnitLabel.lowercase()}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.graphicsLayer {
+                                    rotationZ = startingChevronRotation
+                                },
+                            )
+                        }
 
-                OutlinedTextField(
-                    value = initialExcerpt,
-                    onValueChange = { initialExcerpt = it },
-                    label = { Text(if (workType == WorkType.BOOK) "Passage Quote" else "Scene / Plotline Note") },
-                    placeholder = { Text(workType.excerptPlaceholder) },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                        AnimatedVisibility(
+                            visible = showStartingReference,
+                            enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                            exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = initialSection,
+                                        onValueChange = { initialSection = it },
+                                        label = { Text(if (workType == WorkType.BOOK) "Chapter / Section" else "Scene") },
+                                        placeholder = { Text(workType.sectionPlaceholder) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1.3f),
+                                    )
+                                    OutlinedTextField(
+                                        value = initialPosition,
+                                        onValueChange = { initialPosition = it },
+                                        label = { Text(if (workType == WorkType.BOOK) "Page" else "Timestamp") },
+                                        placeholder = { Text(workType.positionPlaceholder) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(0.9f),
+                                    )
+                                }
+
+                                OutlinedTextField(
+                                    value = initialExcerpt,
+                                    onValueChange = { initialExcerpt = it },
+                                    label = { Text(if (workType == WorkType.BOOK) "Passage Quote" else "Scene / Plotline Note") },
+                                    placeholder = { Text(workType.excerptPlaceholder) },
+                                    minLines = 2,
+                                    maxLines = 3,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

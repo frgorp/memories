@@ -12,13 +12,18 @@ val LocalMemoriesExtendedColors = staticCompositionLocalOf { LightMemoriesExtend
 @Composable
 fun MemoriesTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    reducedMotion: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = if (darkTheme) MemoriesDarkColorScheme else MemoriesLightColorScheme
     val extendedColors = if (darkTheme) DarkMemoriesExtendedColors else LightMemoriesExtendedColors
+    val systemReducedMotion = rememberSystemReducedMotion()
+    val effectiveReducedMotion = reducedMotion ?: systemReducedMotion
 
     CompositionLocalProvider(
         LocalMemoriesExtendedColors provides extendedColors,
+        LocalReducedMotion provides effectiveReducedMotion,
+        LocalAnimationsEnabled provides !effectiveReducedMotion,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -33,4 +38,9 @@ object MemoriesTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalMemoriesExtendedColors.current
+
+    val reducedMotion: Boolean
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalReducedMotion.current
 }

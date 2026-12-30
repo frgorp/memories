@@ -5,12 +5,28 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -22,7 +38,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -30,7 +49,9 @@ import com.frgorp.memories.di.AppContainer
 import com.frgorp.memories.ui.screens.ChatScreenContent
 import com.frgorp.memories.ui.screens.LibraryScreenContent
 import com.frgorp.memories.ui.screens.SettingsScreenContent
+import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTheme
+import kotlin.math.roundToInt
 
 /**
  * Top-level Jetpack Compose entry point for **Memories**.
@@ -65,12 +86,46 @@ fun MemoriesApp(
     }
 
     MemoriesTheme {
+        val reducedMotion = MemoriesTheme.reducedMotion
         val showBottomBar = uiState.destination !is MemoriesDestination.Chat
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (showBottomBar) {
+                AnimatedVisibility(
+                    visible = showBottomBar,
+                    enter = if (reducedMotion) {
+                        fadeIn(animationSpec = tween(MemoriesMotion.DurationInstant))
+                    } else {
+                        slideInVertically(
+                            animationSpec = tween(
+                                durationMillis = MemoriesMotion.DurationStandard,
+                                easing = MemoriesMotion.ArchivalEasing,
+                            ),
+                        ) { it } + fadeIn(
+                            animationSpec = tween(
+                                durationMillis = MemoriesMotion.DurationStandard,
+                                easing = MemoriesMotion.ArchivalEasing,
+                            ),
+                        )
+                    },
+                    exit = if (reducedMotion) {
+                        fadeOut(animationSpec = tween(MemoriesMotion.DurationInstant))
+                    } else {
+                        slideOutVertically(
+                            animationSpec = tween(
+                                durationMillis = MemoriesMotion.DurationQuick,
+                                easing = MemoriesMotion.ArchivalEasing,
+                            ),
+                        ) { it } + fadeOut(
+                            animationSpec = tween(
+                                durationMillis = MemoriesMotion.DurationQuick,
+                                easing = MemoriesMotion.ArchivalEasing,
+                            ),
+                        )
+                    },
+                ) {
                     MemoriesBottomBar(
                         destination = uiState.destination,
                         onSelectLibrary = viewModel::navigateToLibrary,
@@ -79,95 +134,189 @@ fun MemoriesApp(
                 }
             },
         ) { innerPadding ->
-            when (val dest = uiState.destination) {
-                MemoriesDestination.Library -> {
-                    LibraryScreenContent(
-                        state = uiState,
-                        onSelectFilter = viewModel::selectLibraryFilter,
-                        onOpenConversation = viewModel::openConversation,
-                        onDeleteConversation = viewModel::deleteConversation,
-                        onStartCuratedConversation = { creator, work ->
-                            viewModel.startCuratedConversation(creator = creator, work = work)
-                        },
-                        onCreateCustomConversation = viewModel::createCustomConversation,
-                        onDeleteSavedReference = viewModel::deleteSavedReference,
-                        onOpenAiDisclosure = viewModel::navigateToSettings,
-                        onUpdateIsbnQuery = viewModel::updateLibraryIsbnQuery,
-                        modifier = Modifier.padding(innerPadding),
-                    )
-                }
-
-                is MemoriesDestination.Chat -> {
-                    val activeConversation = uiState.activeConversation
-                    if (activeConversation != null) {
-                        ChatScreenContent(
-                            conversation = activeConversation,
-                            composerText = uiState.composerText,
-                            isGeneratingReply = uiState.isGeneratingReply,
-                            autoSpeakReplies = uiState.settings.autoSpeakReplies,
-                            showPrimarySourceCitations = uiState.settings.showPrimarySourceCitations,
-                            audioState = uiState.audioState,
-                            voiceInputState = uiState.voiceInputState,
-                            chatError = uiState.chatError,
-                            infoMessage = uiState.infoMessage,
-                            onBack = viewModel::navigateToLibrary,
-                            onComposerTextChanged = viewModel::updateComposerText,
-                            onSendMessage = viewModel::sendMessage,
-                            onToggleAutoSpeak = viewModel::updateAutoSpeakReplies,
-                            onMicClick = {
-                                if (!uiState.isVoiceRecognizerAvailable) {
-                                    viewModel.toggleVoiceListening(hasRecordPermission = false)
-                                } else {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO,
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) {
-                                        viewModel.toggleVoiceListening(hasRecordPermission = true)
-                                    } else {
-                                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                }
-                            },
-                            onDismissVoiceError = viewModel::dismissVoiceError,
-                            onUpdatePinnedReference = viewModel::updatePinnedReference,
-                            onBookmarkReference = viewModel::bookmarkActiveReference,
-                            onTogglePlayback = viewModel::toggleMessagePlayback,
-                            onReplayMessage = viewModel::replayMessage,
-                            onRetryAudio = viewModel::retryMessageAudio,
-                            onStopAudio = viewModel::stopAudioPlayback,
-                            onDismissChatError = viewModel::dismissChatError,
-                            onDismissInfoMessage = viewModel::dismissInfoMessage,
-                            onSelectSpeakerPerspective = viewModel::selectSpeakerPerspective,
-                            onAskPerspectiveAboutPassage = viewModel::askPerspectiveAboutCurrentPassage,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Box(modifier = Modifier.fillMaxSize())
+            AnimatedContent(
+                targetState = uiState.destination,
+                contentKey = { dest ->
+                    when (dest) {
+                        MemoriesDestination.Library -> "library"
+                        MemoriesDestination.Settings -> "settings"
+                        is MemoriesDestination.Chat -> "chat_${dest.conversationId}"
                     }
-                }
+                },
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn(animationSpec = tween(MemoriesMotion.DurationInstant)) togetherWith
+                            fadeOut(animationSpec = tween(MemoriesMotion.DurationInstant))
+                    } else {
+                        val enteringChat = targetState is MemoriesDestination.Chat &&
+                            initialState !is MemoriesDestination.Chat
+                        val leavingChat = initialState is MemoriesDestination.Chat &&
+                            targetState !is MemoriesDestination.Chat
+                        when {
+                            enteringChat -> {
+                                (slideInHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationScreen,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                ) { (it * 0.09f).roundToInt() } + fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationScreen,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                )) togetherWith (slideOutHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationScreen,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                ) { -(it * 0.04f).roundToInt() } + fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationStandard,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                ))
+                            }
 
-                MemoriesDestination.Settings -> {
-                    SettingsScreenContent(
-                        state = uiState,
-                        onSaveApiKey = viewModel::saveGeminiApiKey,
-                        onSelectChatModel = viewModel::updateChatModel,
-                        onSelectTtsModel = viewModel::updateTtsModel,
-                        onToggleStrictPrimarySource = viewModel::updateStrictPrimarySourceMode,
-                        onToggleShowCitations = viewModel::updateShowPrimarySourceCitations,
-                        onToggleAutoSpeak = viewModel::updateAutoSpeakReplies,
-                        onSelectAccentPolicy = viewModel::updateAccentPolicy,
-                        onSelectAccentIntensity = viewModel::updateAccentIntensity,
-                        onTogglePromptedVoiceDesign = viewModel::updateUsePromptedVoiceDesign,
-                        onSignInWithGoogle = viewModel::signInWithGoogle,
-                        onSignInAnonymously = viewModel::signInAnonymously,
-                        onSyncNow = viewModel::syncNow,
-                        onSignOut = viewModel::signOut,
-                        onApplyFirebaseOverride = viewModel::updateFirebaseConfigOverride,
-                        onDismissAuthError = viewModel::dismissAuthError,
-                        onDismissInfoMessage = viewModel::dismissInfoMessage,
-                        modifier = Modifier.padding(innerPadding),
-                    )
+                            leavingChat -> {
+                                (slideInHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationScreen,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                ) { -(it * 0.04f).roundToInt() } + fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationScreen,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                )) togetherWith (slideOutHorizontally(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationScreen,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                ) { (it * 0.09f).roundToInt() } + fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationStandard,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                ))
+                            }
+
+                            else -> {
+                                (fadeIn(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationTabCrossfade,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                ) + scaleIn(
+                                    initialScale = 0.985f,
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationTabCrossfade,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                )) togetherWith fadeOut(
+                                    animationSpec = tween(
+                                        durationMillis = MemoriesMotion.DurationQuick,
+                                        easing = MemoriesMotion.ArchivalEasing,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                },
+                label = "MemoriesDestinationTransition",
+            ) { dest ->
+                when (dest) {
+                    MemoriesDestination.Library -> {
+                        LibraryScreenContent(
+                            state = uiState,
+                            onSelectFilter = viewModel::selectLibraryFilter,
+                            onOpenConversation = viewModel::openConversation,
+                            onDeleteConversation = viewModel::deleteConversation,
+                            onStartCuratedConversation = { creator, work ->
+                                viewModel.startCuratedConversation(creator = creator, work = work)
+                            },
+                            onCreateCustomConversation = viewModel::createCustomConversation,
+                            onDeleteSavedReference = viewModel::deleteSavedReference,
+                            onOpenAiDisclosure = viewModel::navigateToSettings,
+                            onUpdateIsbnQuery = viewModel::updateLibraryIsbnQuery,
+                            modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                        )
+                    }
+
+                    is MemoriesDestination.Chat -> {
+                        val activeConversation = uiState.conversations
+                            .firstOrNull { it.id == dest.conversationId }
+                            ?: uiState.activeConversation
+                        if (activeConversation != null) {
+                            ChatScreenContent(
+                                conversation = activeConversation,
+                                composerText = uiState.composerText,
+                                isGeneratingReply = uiState.isGeneratingReply,
+                                autoSpeakReplies = uiState.settings.autoSpeakReplies,
+                                showPrimarySourceCitations = uiState.settings.showPrimarySourceCitations,
+                                audioState = uiState.audioState,
+                                voiceInputState = uiState.voiceInputState,
+                                chatError = uiState.chatError,
+                                infoMessage = uiState.infoMessage,
+                                onBack = viewModel::navigateToLibrary,
+                                onComposerTextChanged = viewModel::updateComposerText,
+                                onSendMessage = viewModel::sendMessage,
+                                onToggleAutoSpeak = viewModel::updateAutoSpeakReplies,
+                                onMicClick = {
+                                    if (!uiState.isVoiceRecognizerAvailable) {
+                                        viewModel.toggleVoiceListening(hasRecordPermission = false)
+                                    } else {
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            viewModel.toggleVoiceListening(hasRecordPermission = true)
+                                        } else {
+                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
+                                },
+                                onDismissVoiceError = viewModel::dismissVoiceError,
+                                onUpdatePinnedReference = viewModel::updatePinnedReference,
+                                onBookmarkReference = viewModel::bookmarkActiveReference,
+                                onTogglePlayback = viewModel::toggleMessagePlayback,
+                                onReplayMessage = viewModel::replayMessage,
+                                onRetryAudio = viewModel::retryMessageAudio,
+                                onStopAudio = viewModel::stopAudioPlayback,
+                                onDismissChatError = viewModel::dismissChatError,
+                                onDismissInfoMessage = viewModel::dismissInfoMessage,
+                                onSelectSpeakerPerspective = viewModel::selectSpeakerPerspective,
+                                onAskPerspectiveAboutPassage = viewModel::askPerspectiveAboutCurrentPassage,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize())
+                        }
+                    }
+
+                    MemoriesDestination.Settings -> {
+                        SettingsScreenContent(
+                            state = uiState,
+                            onSaveApiKey = viewModel::saveGeminiApiKey,
+                            onSelectChatModel = viewModel::updateChatModel,
+                            onSelectTtsModel = viewModel::updateTtsModel,
+                            onToggleStrictPrimarySource = viewModel::updateStrictPrimarySourceMode,
+                            onToggleShowCitations = viewModel::updateShowPrimarySourceCitations,
+                            onToggleAutoSpeak = viewModel::updateAutoSpeakReplies,
+                            onSelectAccentPolicy = viewModel::updateAccentPolicy,
+                            onSelectAccentIntensity = viewModel::updateAccentIntensity,
+                            onTogglePromptedVoiceDesign = viewModel::updateUsePromptedVoiceDesign,
+                            onSignInWithGoogle = viewModel::signInWithGoogle,
+                            onSignInAnonymously = viewModel::signInAnonymously,
+                            onSyncNow = viewModel::syncNow,
+                            onSignOut = viewModel::signOut,
+                            onApplyFirebaseOverride = viewModel::updateFirebaseConfigOverride,
+                            onDismissAuthError = viewModel::dismissAuthError,
+                            onDismissInfoMessage = viewModel::dismissInfoMessage,
+                            modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                        )
+                    }
                 }
             }
         }
@@ -180,6 +329,8 @@ internal fun MemoriesBottomBar(
     onSelectLibrary: () -> Unit,
     onSelectSettings: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
+    val reducedMotion = MemoriesTheme.reducedMotion
     val itemColors = NavigationBarItemDefaults.colors(
         indicatorColor = MaterialTheme.colorScheme.primaryContainer,
         selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -187,32 +338,69 @@ internal fun MemoriesBottomBar(
         unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
         unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    NavigationBar(
-        containerColor = MaterialTheme.colorScheme.surface,
-    ) {
-        NavigationBarItem(
-            selected = destination == MemoriesDestination.Library,
-            onClick = onSelectLibrary,
-            colors = itemColors,
-            icon = {
-                Icon(
-                    imageVector = Icons.Outlined.AutoStories,
-                    contentDescription = "Library",
-                )
-            },
-            label = { Text("Archive") },
+    Column {
+        HorizontalDivider(
+            thickness = 0.75.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
         )
-        NavigationBarItem(
-            selected = destination == MemoriesDestination.Settings,
-            onClick = onSelectSettings,
-            colors = itemColors,
-            icon = {
-                Icon(
-                    imageVector = Icons.Outlined.Settings,
-                    contentDescription = "Settings",
-                )
-            },
-            label = { Text("Settings") },
-        )
+        NavigationBar(
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+        ) {
+            val librarySelected = destination == MemoriesDestination.Library
+            NavigationBarItem(
+                selected = librarySelected,
+                onClick = {
+                    if (!librarySelected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onSelectLibrary()
+                },
+                colors = itemColors,
+                icon = {
+                    AnimatedContent(
+                        targetState = librarySelected,
+                        transitionSpec = {
+                            fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                                fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                        },
+                        label = "LibraryNavIcon",
+                    ) { selected ->
+                        Icon(
+                            imageVector = if (selected) Icons.Filled.AutoStories else Icons.Outlined.AutoStories,
+                            contentDescription = "Library",
+                        )
+                    }
+                },
+                label = { Text("Archive") },
+            )
+            val settingsSelected = destination == MemoriesDestination.Settings
+            NavigationBarItem(
+                selected = settingsSelected,
+                onClick = {
+                    if (!settingsSelected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onSelectSettings()
+                },
+                colors = itemColors,
+                icon = {
+                    AnimatedContent(
+                        targetState = settingsSelected,
+                        transitionSpec = {
+                            fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                                fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                        },
+                        label = "SettingsNavIcon",
+                    ) { selected ->
+                        Icon(
+                            imageVector = if (selected) Icons.Filled.Settings else Icons.Outlined.Settings,
+                            contentDescription = "Settings",
+                        )
+                    }
+                },
+                label = { Text("Settings") },
+            )
+        }
     }
 }
