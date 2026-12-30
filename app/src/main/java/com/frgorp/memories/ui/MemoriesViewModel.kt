@@ -1092,6 +1092,25 @@ class MemoriesViewModel(
                 emptyList()
             }
 
+            val effectiveTranslatorNotes = request.translatorNotes.trim().ifEmpty {
+                researchedTranslator?.let { tr ->
+                    listOfNotNull(
+                        tr.shortBio.takeIf { it.isNotBlank() },
+                        tr.eraAndOrigin.takeIf { it.isNotBlank() && !tr.shortBio.contains(it, ignoreCase = true) }
+                            ?.let { "Background: $it." },
+                    ).joinToString(" ")
+                }.orEmpty()
+            }
+            val effectiveForewordNotes = request.forewordNotes.trim().ifEmpty {
+                researchedForeword?.let { fw ->
+                    listOfNotNull(
+                        fw.shortBio.takeIf { it.isNotBlank() },
+                        fw.eraAndOrigin.takeIf { it.isNotBlank() && !fw.shortBio.contains(it, ignoreCase = true) }
+                            ?.let { "Background: $it." },
+                    ).joinToString(" ")
+                }.orEmpty()
+            }
+
             val (creator, work) = CuratedCatalog.createCustomCreatorAndWork(
                 workType = request.workType,
                 creatorName = primaryCreatorName,
@@ -1100,6 +1119,7 @@ class MemoriesViewModel(
                 yearOrEra = request.yearOrEra,
                 lifespan = researched?.lifespan.orEmpty(),
                 shortBio = researched?.shortBio.orEmpty(),
+                intellectualStyle = researched?.intellectualStyle.orEmpty(),
                 nativeLanguages = effectiveNativeLanguages,
                 mediumSpecificNotes = request.mediumSpecificNotes,
                 primarySources = effectiveSources,
@@ -1113,11 +1133,11 @@ class MemoriesViewModel(
                 editionLabel = request.editionLabel,
                 originalLanguage = effectiveOriginalLanguage,
                 translatorName = cleanTranslator,
-                translatorNotes = request.translatorNotes,
+                translatorNotes = effectiveTranslatorNotes,
                 coAuthorNames = coAuthors,
                 forewordAuthorName = cleanForeword,
                 forewordRoleLabel = request.forewordRoleLabel,
-                forewordNotes = request.forewordNotes,
+                forewordNotes = effectiveForewordNotes,
                 forewordPrimarySources = effectiveForewordSources,
                 coverImageUrl = request.coverImageUrl,
             )

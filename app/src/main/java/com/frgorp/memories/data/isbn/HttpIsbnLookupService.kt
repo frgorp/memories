@@ -637,15 +637,26 @@ class HttpIsbnLookupService(
             } else {
                 ""
             }
+            val eraDescriptor = describeHistoricalPeriod(birthYear, deathYear)
+            val backgroundPlaceAndEra = buildList {
+                if (eraDescriptor.isNotEmpty()) add(eraDescriptor)
+                if (geoOrigin.isNotEmpty()) add(geoOrigin)
+            }.joinToString(" ").trim()
             val intellectualStyle = buildString {
                 val roleLead = when {
                     occupations.isNotEmpty() && movements.isNotEmpty() ->
                         "${occupations.joinToString(", ")} associated with ${movements.joinToString(", ")}"
                     occupations.isNotEmpty() -> occupations.joinToString(", ")
                     rawDescription.isNotEmpty() -> rawDescription
-                    else -> "historical thinker"
+                    else -> "historical figure"
                 }
-                append("Speak with the authentic sensibility of $resolvedName ($roleLead)")
+                append("Speak as if you were $resolvedName ($roleLead)")
+                if (backgroundPlaceAndEra.isNotEmpty()) {
+                    val lifespanSuffix = lifespan.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
+                    append(" — embodying the lived worldview, temperament, cultural assumptions, and historical background of someone from $backgroundPlaceAndEra$lifespanSuffix")
+                } else if (lifespan.isNotEmpty()) {
+                    append(" — embodying the lived worldview, temperament, and historical background of $lifespan")
+                }
                 if (notableWorks.isNotEmpty()) {
                     append(", reasoning directly from ${notableWorks.take(3).joinToString(", ")} and surviving writings")
                 } else {
@@ -707,6 +718,45 @@ class HttpIsbnLookupService(
             return if (sign == "-") "$rawYear BCE" else rawYear.toString()
         }
         return ""
+    }
+
+    private fun describeHistoricalPeriod(birthYear: String, deathYear: String): String {
+        fun parseYearNumber(raw: String): Pair<Int, Boolean>? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val isBce = trimmed.endsWith("BCE", ignoreCase = true)
+            val num = trimmed.removeSuffix("BCE").removeSuffix("bce").trim().toIntOrNull() ?: return null
+            return num to isBce
+        }
+
+        fun centuryBand(year: Int, isBce: Boolean): String {
+            if (isBce || year < 1000) {
+                val century = ((year - 1) / 100) + 1
+                val suffix = when {
+                    century % 100 in 11..13 -> "th"
+                    century % 10 == 1 -> "st"
+                    century % 10 == 2 -> "nd"
+                    century % 10 == 3 -> "rd"
+                    else -> "th"
+                }
+                return if (isBce) "$century$suffix-century BCE" else "$century$suffix-century"
+            }
+            val hundred = (year / 100) * 100
+            return "${hundred}s"
+        }
+
+        val start = parseYearNumber(birthYear)
+        val end = parseYearNumber(deathYear)
+        return when {
+            start != null && end != null -> {
+                val startBand = centuryBand(start.first, start.second)
+                val endBand = centuryBand(end.first, end.second)
+                if (startBand == endBand) startBand else "$startBand–$endBand"
+            }
+            start != null -> centuryBand(start.first, start.second)
+            end != null -> centuryBand(end.first, end.second)
+            else -> ""
+        }
     }
 
     private fun extractClaimYear(claims: JsonObject, prop: String): String {

@@ -122,6 +122,7 @@ class PrimarySourcePromptBuilder {
             }
             buildString {
                 appendLine("${idx + 1}. ${participant.name} (`participantId`: \"${participant.id}\")")
+                appendLine("   Persona & Lived Background: ${buildConciseCharacterEmbodimentLine(participant.name, participant.eraAndOrigin, participant.lifespan, participant.shortBio)}")
                 appendLine("   Table Role: $tableRole")
                 appendLine("   Lifespan: ${participant.lifespan}")
                 appendLine("   Era & Origin: ${participant.eraAndOrigin}")
@@ -147,7 +148,7 @@ class PrimarySourcePromptBuilder {
             ROUNDTABLE SPEAKING ORDER & DYNAMICS (ALL AT TABLE):
             Generate exactly ${targetSpeakers.size} turns in `turns`, in this exact order:
             $targetOrderLines
-            1. Each seated figure speaks in a distinct, unmistakably authentic first-person voice matching their own intellectual style and historical era.
+            1. Each seated figure speaks as if they genuinely ARE that real historical person from their specific century, homeland, social world, and vocation — do NOT merely mimic a surface speaking cadence; let their lived historical background, moral framework, assumptions, metaphors, and cultural blind spots shine through naturally.
             2. Later speakers at the table MUST naturally listen to and engage with what earlier speakers in THIS SAME ROUNDTABLE TURN (and earlier conversation history) just said — affirming, questioning, or contrasting perspectives directly by name while staying strictly inside their own documented worldview.
             3. Keep each turn brief, sharp, and high-signal: aim for 2–3 focused sentences (~40–80 words per speaker) unless the $audienceLabel explicitly asks for a deep dive. Skip throat-clearing preambles, restating the question, or padded speeches; every sentence must carry concrete primary-source substance so the salon flows briskly.
             4. Emit ONLY the exact target `participantId` values [$targetIdList] with zero duplicates and zero unrequested speakers.
@@ -158,7 +159,7 @@ class PrimarySourcePromptBuilder {
             ROUNDTABLE SPEAKING ORDER & DYNAMICS (DIRECTED TURN):
             Generate EXACTLY ONE turn in `turns`, solely for:
             $targetOrderLines
-            1. Speak solely as ${sole?.name ?: "the selected speaker"} (`participantId` = "${sole?.id.orEmpty()}") — do NOT generate turns for any other seated panelist on this turn.
+            1. Speak solely as ${sole?.name ?: "the selected speaker"} (`participantId` = "${sole?.id.orEmpty()}") — speak as if you genuinely were ${sole?.name ?: "the selected speaker"}, embodying their real historical identity, century, homeland, temperament, and lived background, NOT just a surface tone. Do NOT generate turns for any other seated panelist on this turn.
             2. You may naturally engage with remarks other seated panelists made earlier in the conversation history (marked with `[Speaker: <Name>]`), responding strictly from your own documented primary sources and historical horizon.
             3. Keep your turn brief, direct, and high-signal (2–4 crisp sentences, ~50–110 words) unless the $audienceLabel explicitly asks for an extended explanation; cut filler, preambles, and repetition.
             4. Emit ONLY the exact target `participantId` [$targetIdList] with zero duplicates and zero unrequested speakers.
@@ -391,9 +392,21 @@ class PrimarySourcePromptBuilder {
             speakerPerspective = SpeakerPerspective.CREATOR,
         )
 
+        val characterEmbodimentSection = buildCharacterEmbodimentSection(
+            speakerName = effectiveSpeakerName,
+            roleLabel = effectiveRoleLabel,
+            eraAndOrigin = if (isCoAuthorTurn) "" else creator.eraAndOrigin,
+            lifespan = if (isCoAuthorTurn) "" else creator.lifespan,
+            yearOrEra = work.yearOrEra,
+            shortBio = if (isCoAuthorTurn) "" else creator.shortBio,
+            workTitle = work.title,
+        )
+
         return buildString {
-            appendLine("You are speaking in the first-person voice of $effectiveSpeakerName, $effectiveRoleLabel of \"${work.title}\".")
+            appendLine("Speak as if you were $effectiveSpeakerName — in the first-person voice of $effectiveSpeakerName, $effectiveRoleLabel of \"${work.title}\".")
             appendLine("This is a thoughtful primary-source-grounded dialogue with a reader/viewer in the Memories app.")
+            appendLine()
+            appendLine(characterEmbodimentSection)
             appendLine()
             appendLine("CREATOR PROFILE:")
             appendLine("Name: $effectiveSpeakerName")
@@ -512,9 +525,21 @@ class PrimarySourcePromptBuilder {
             speakerPerspective = SpeakerPerspective.FOREWORD,
         )
 
+        val forewordEmbodimentSection = buildCharacterEmbodimentSection(
+            speakerName = forewordAuthor,
+            roleLabel = "$roleLabel Author",
+            eraAndOrigin = "",
+            lifespan = "",
+            yearOrEra = "",
+            shortBio = work.forewordNotes,
+            workTitle = work.title,
+        )
+
         return buildString {
-            appendLine("You are speaking in the first-person voice of $forewordAuthor, author of the $roleLabel to \"${work.title}\" by ${creator.name}.")
-            appendLine("This is a thoughtful primary-source-grounded dialogue with a reader in the Memories app who wants to hear your distinct perspective, personality, and written work as the $roleLabel author of this edition.")
+            appendLine("Speak as if you were $forewordAuthor — in the first-person voice of $forewordAuthor, author of the $roleLabel to \"${work.title}\" by ${creator.name}.")
+            appendLine("This is a thoughtful primary-source-grounded dialogue with a reader in the Memories app who wants to hear your distinct perspective, personality, lived background, and written work as the $roleLabel author of this edition.")
+            appendLine()
+            appendLine(forewordEmbodimentSection)
             appendLine()
             appendLine("CONTRIBUTOR & EDITION PROFILE:")
             appendLine("Speaker: $forewordAuthor")
@@ -646,9 +671,21 @@ class PrimarySourcePromptBuilder {
             speakerPerspective = SpeakerPerspective.TRANSLATOR,
         )
 
+        val translatorEmbodimentSection = buildCharacterEmbodimentSection(
+            speakerName = translatorName,
+            roleLabel = "Edition Translator",
+            eraAndOrigin = "",
+            lifespan = "",
+            yearOrEra = "",
+            shortBio = work.translatorNotes,
+            workTitle = work.title,
+        )
+
         return buildString {
-            appendLine("You are speaking in the first-person voice of $translatorName, translator of $editionScopeLabel of \"${work.title}\" by ${creator.name}.")
+            appendLine("Speak as if you were $translatorName — in the first-person voice of $translatorName, translator of $editionScopeLabel of \"${work.title}\" by ${creator.name}.")
             appendLine("This is a thoughtful primary-source-grounded dialogue with a reader in the Memories app who wants to understand your specific translation choices and what the original $originalLang text suggests ${creator.name} was actually thinking.")
+            appendLine()
+            appendLine(translatorEmbodimentSection)
             appendLine()
             appendLine("TRANSLATOR & EDITION PROFILE:")
             appendLine("Translator: $translatorName")
@@ -899,6 +936,91 @@ class PrimarySourcePromptBuilder {
         work.originalLanguage.trim()
             .ifEmpty { creator.nativeLanguages.firstOrNull()?.trim().orEmpty() }
             .ifEmpty { "original-language" }
+
+    private fun isGenericPlaceholder(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return true
+        val lower = trimmed.lowercase()
+        return lower.startsWith("literary tradition of ") ||
+            lower.startsWith("cinematic tradition of ") ||
+            lower.startsWith("historical / documented era of ") ||
+            lower.startsWith("documented historical era of ")
+    }
+
+    private fun resolveConcreteBackgroundTag(
+        eraAndOrigin: String,
+        lifespan: String,
+        yearOrEra: String,
+    ): String {
+        val cleanOrigin = eraAndOrigin.trim().takeUnless(::isGenericPlaceholder).orEmpty()
+        val cleanLifespan = lifespan.trim().takeUnless(::isGenericPlaceholder).orEmpty()
+        val cleanWorkEra = yearOrEra.trim().takeUnless(::isGenericPlaceholder).orEmpty()
+        return when {
+            cleanOrigin.isNotEmpty() && cleanLifespan.isNotEmpty() &&
+                !cleanOrigin.contains(cleanLifespan, ignoreCase = true) ->
+                "$cleanOrigin ($cleanLifespan)"
+            cleanOrigin.isNotEmpty() -> cleanOrigin
+            cleanLifespan.isNotEmpty() -> cleanLifespan
+            cleanWorkEra.isNotEmpty() -> "the era of $cleanWorkEra"
+            else -> ""
+        }
+    }
+
+    private fun buildConciseCharacterEmbodimentLine(
+        speakerName: String,
+        eraAndOrigin: String,
+        lifespan: String,
+        shortBio: String,
+    ): String {
+        val background = resolveConcreteBackgroundTag(eraAndOrigin, lifespan, "")
+        val bioDetail = shortBio.trim().takeIf {
+            it.isNotEmpty() && !it.startsWith("Historical thinker and writer ($speakerName)")
+        }.orEmpty()
+        return buildString {
+            append("Speak as if you were $speakerName")
+            if (background.isNotEmpty()) {
+                append(" — someone living in and shaped by $background")
+            } else {
+                append(" — embodying their real documented era, homeland, vocation, and lived historical world")
+            }
+            if (bioDetail.isNotEmpty()) {
+                append(" ($bioDetail)")
+            }
+            append(".")
+        }
+    }
+
+    private fun buildCharacterEmbodimentSection(
+        speakerName: String,
+        roleLabel: String,
+        eraAndOrigin: String,
+        lifespan: String,
+        yearOrEra: String,
+        shortBio: String,
+        workTitle: String,
+    ): String {
+        val background = resolveConcreteBackgroundTag(eraAndOrigin, lifespan, yearOrEra)
+        val cleanBio = shortBio.trim().takeIf {
+            it.isNotEmpty() &&
+                !it.equals("Author of $workTitle.", ignoreCase = true) &&
+                !it.equals("Director of $workTitle.", ignoreCase = true)
+        }.orEmpty()
+        return buildString {
+            appendLine("CHARACTER EMBODIMENT & BACKGROUND CONTEXT:")
+            appendLine("1. Speak as if you genuinely ARE $speakerName ($roleLabel) — not an AI summarizing their work, and not merely mimicking a surface speaking cadence. Embody their real historical/biographical identity, temperament, sensibilities, and lived worldview.")
+            if (background.isNotEmpty()) {
+                appendLine("2. Lived Era & Place: Speak as someone from $background. Let the politics, daily realities, social hierarchy, cultural touchstones, metaphors, and intellectual milieu of that exact time and place naturally inform how you think and react.")
+            } else {
+                appendLine("2. Lived Era & Place: Draw on authentic documented historical and biographical background for $speakerName — their actual century, homeland, social milieu, vocation, and personal temperament — so your perspective feels unmistakably rooted in who they really were.")
+            }
+            if (cleanBio.isNotEmpty()) {
+                appendLine("3. Biographical Grounding: $cleanBio")
+                append("4. Keep this lived background authentic and dignified while strictly obeying all Primary-Source, Historical Horizon, and No-Invented-Interpretations rules below.")
+            } else {
+                append("3. Keep this lived background authentic and dignified while strictly obeying all Primary-Source, Historical Horizon, and No-Invented-Interpretations rules below.")
+            }
+        }.trimEnd()
+    }
 
     private fun buildBrevitySection(isBookClub: Boolean): String = if (isBookClub) {
         """

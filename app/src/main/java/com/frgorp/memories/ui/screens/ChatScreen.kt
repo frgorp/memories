@@ -464,8 +464,9 @@ fun ChatScreenContent(
                     }
                 }
 
-                // Tier 2: Book Club Table Roster Strip OR Side-by-Side Author / Translator Switcher
-                // OR single Locked Voice Identity Strip (for Movies & original-language Books)
+                // Tier 2: Book Club Table Roster Strip OR single Locked Voice & Language Strip
+                // (Book edition contributor/co-author/translator/foreword selection sits at the bottom
+                // right above the composer so users can target a different speaker on every turn.)
                 if (isBookClub) {
                     BookClubTableRosterStrip(
                         conversation = conversation,
@@ -489,36 +490,11 @@ fun ChatScreenContent(
                         onInspectVoices = { showVoiceDialog = true },
                         onOpenLanguageDialog = { showLanguageDialog = true },
                     )
-                } else if (conversation.supportsForewordPerspective || conversation.supportsCoAuthorSelector) {
-                    EditionSpeakerSelectorStrip(
-                        conversation = conversation,
-                        resolvedLanguage = resolvedLanguage,
-                        onSelectSpeaker = { perspective, coAuthor ->
-                            if (
-                                perspective != conversation.activeSpeakerPerspective ||
-                                coAuthor != conversation.effectiveActiveCoAuthorName
-                            ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onSelectEditionSpeaker(perspective, coAuthor)
-                        },
-                        onInspectVoices = { showVoiceDialog = true },
-                        onOpenLanguageDialog = { showLanguageDialog = true },
-                    )
-                } else if (conversation.supportsTranslatorPerspective) {
-                    SideBySideSpeakerSwitcher(
-                        conversation = conversation,
-                        resolvedLanguage = resolvedLanguage,
-                        onSelectPerspective = { perspective ->
-                            if (perspective != conversation.activeSpeakerPerspective) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onSelectSpeakerPerspective(perspective)
-                        },
-                        onInspectVoices = { showVoiceDialog = true },
-                        onOpenLanguageDialog = { showLanguageDialog = true },
-                    )
                 } else {
+                    val activeLockedVoice = conversation.voiceProfileFor(
+                        perspective = conversation.activeSpeakerPerspective,
+                        coAuthorName = conversation.effectiveActiveCoAuthorName,
+                    )
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -529,7 +505,7 @@ fun ChatScreenContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 0.dp),
+                                .padding(start = 12.dp, end = 2.dp, top = 0.dp, bottom = 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -540,15 +516,15 @@ fun ChatScreenContent(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = formatLockedVoicePrimary(conversation.lockedVoiceProfile),
+                                text = formatLockedVoicePrimary(activeLockedVoice),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = extended.onVoiceBrassContainer,
                                 maxLines = 1,
                                 softWrap = false,
                             )
-                            if (conversation.lockedVoiceProfile.accentLabel.isNotBlank()) {
+                            if (activeLockedVoice.accentLabel.isNotBlank()) {
                                 Text(
-                                    text = "· ${conversation.lockedVoiceProfile.accentLabel}",
+                                    text = "· ${activeLockedVoice.accentLabel}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
                                     color = extended.onVoiceBrassContainer.copy(alpha = 0.76f),
                                     maxLines = 1,
@@ -558,7 +534,7 @@ fun ChatScreenContent(
                             } else {
                                 Spacer(modifier = Modifier.weight(1f))
                             }
-                            if (conversation.work.formattedIsbn.isNotBlank()) {
+                            if (conversation.work.formattedIsbn.isNotBlank() && !conversation.supportsEditionSpeakerSelector) {
                                 IsbnBadge(isbn = conversation.work.isbn)
                             }
                             ResponseLanguagePill(
@@ -566,12 +542,24 @@ fun ChatScreenContent(
                                 workType = conversation.work.workType,
                                 onClick = { showLanguageDialog = true },
                             )
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = "Inspect locked voice profile",
-                                tint = extended.voiceBrass,
-                                modifier = Modifier.size(14.dp),
-                            )
+                            IconButton(
+                                onClick = { showVoiceDialog = true },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Info,
+                                    contentDescription = when {
+                                        conversation.supportsForewordPerspective || conversation.supportsCoAuthorSelector ->
+                                            "Inspect all locked voices"
+                                        conversation.supportsTranslatorPerspective ->
+                                            "Inspect both locked voices"
+                                        else ->
+                                            "Inspect locked voice profile"
+                                    },
+                                    tint = extended.voiceBrass,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1030,6 +1018,32 @@ fun ChatScreenContent(
                     .navigationBarsPadding(),
             ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                // Docked bottom contributor selector (Author, Co-Authors, Translator, Foreword)
+                // right above the input row so users can target a different speaker on every question.
+                if (!isBookClub && (conversation.supportsForewordPerspective || conversation.supportsCoAuthorSelector)) {
+                    EditionSpeakerSelectorStrip(
+                        conversation = conversation,
+                        onSelectSpeaker = { perspective, coAuthor ->
+                            if (
+                                perspective != conversation.activeSpeakerPerspective ||
+                                coAuthor != conversation.effectiveActiveCoAuthorName
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelectEditionSpeaker(perspective, coAuthor)
+                        },
+                    )
+                } else if (!isBookClub && conversation.supportsTranslatorPerspective) {
+                    SideBySideSpeakerSwitcher(
+                        conversation = conversation,
+                        onSelectPerspective = { perspective ->
+                            if (perspective != conversation.activeSpeakerPerspective) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelectSpeakerPerspective(perspective)
+                        },
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1382,10 +1396,7 @@ private fun MicActionButton(
 @Composable
 private fun SideBySideSpeakerSwitcher(
     conversation: Conversation,
-    resolvedLanguage: ResolvedResponseLanguage,
     onSelectPerspective: (SpeakerPerspective) -> Unit,
-    onInspectVoices: () -> Unit,
-    onOpenLanguageDialog: () -> Unit,
 ) {
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
@@ -1462,8 +1473,8 @@ private fun SideBySideSpeakerSwitcher(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 0.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -1593,78 +1604,27 @@ private fun SideBySideSpeakerSwitcher(
                         )
                     }
                 }
-
-                IconButton(
-                    onClick = onInspectVoices,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = "Inspect both locked voices",
-                        tint = extended.voiceBrass,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
             }
 
             // Sliding archival accent rail aligned with the two speaker panes
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Canvas(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(2.5.dp),
-                ) {
-                    val corner = CornerRadius(size.height / 2f, size.height / 2f)
-                    drawRoundRect(
-                        color = railTrackColor,
-                        cornerRadius = corner,
-                    )
-                    val gapPx = 6.dp.toPx()
-                    val segmentWidth = ((size.width - gapPx) / 2f).coerceAtLeast(0f)
-                    val startX = (segmentWidth + gapPx) * indicatorFraction
-                    drawRoundRect(
-                        color = indicatorColor,
-                        topLeft = Offset(startX, 0f),
-                        size = Size(segmentWidth, size.height),
-                        cornerRadius = corner,
-                    )
-                }
-                Spacer(modifier = Modifier.width(54.dp))
-            }
-
-            // Compact Response Language strip (tappable pill opens BookLanguageDialog)
-            Row(
+            Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .height(2.5.dp),
             ) {
-                val languageSummary = when {
-                    resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE -> {
-                        val nativeSuffix = resolvedLanguage.targetNativeName
-                            .takeIf { it.isNotBlank() && !it.equals(resolvedLanguage.targetLanguageName, ignoreCase = true) }
-                            ?.let { " ($it)" }
-                            .orEmpty()
-                        "Answering in ${resolvedLanguage.targetLanguageName}$nativeSuffix"
-                    }
-                    resolvedLanguage.isCrossLanguage ->
-                        "Explaining in ${resolvedLanguage.targetLanguageName} · Quotes original $origLang"
-                    else ->
-                        "Replying in ${resolvedLanguage.targetLanguageName}"
-                }
-                Text(
-                    text = languageSummary,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                val corner = CornerRadius(size.height / 2f, size.height / 2f)
+                drawRoundRect(
+                    color = railTrackColor,
+                    cornerRadius = corner,
                 )
-                ResponseLanguagePill(
-                    resolvedLanguage = resolvedLanguage,
-                    workType = conversation.work.workType,
-                    onClick = onOpenLanguageDialog,
+                val gapPx = 6.dp.toPx()
+                val segmentWidth = ((size.width - gapPx) / 2f).coerceAtLeast(0f)
+                val startX = (segmentWidth + gapPx) * indicatorFraction
+                drawRoundRect(
+                    color = indicatorColor,
+                    topLeft = Offset(startX, 0f),
+                    size = Size(segmentWidth, size.height),
+                    cornerRadius = corner,
                 )
             }
         }
@@ -1672,17 +1632,14 @@ private fun SideBySideSpeakerSwitcher(
 }
 
 /**
- * Horizontally scrollable contributor selector for editions with 2–4+ distinct speakers
- * (e.g., Author, split Co-Author(s), Edition Translator, and Foreword / Introduction Author),
- * allowing the user to direct any question to a specific contributor in their own locked voice.
+ * Horizontally scrollable contributor selector docked above the bottom composer for editions
+ * with 2–4+ distinct speakers (Author, split Co-Author(s), Edition Translator, and Foreword /
+ * Introduction Author), letting users target a different speaker before each question.
  */
 @Composable
 private fun EditionSpeakerSelectorStrip(
     conversation: Conversation,
-    resolvedLanguage: ResolvedResponseLanguage,
     onSelectSpeaker: (SpeakerPerspective, String?) -> Unit,
-    onInspectVoices: () -> Unit,
-    onOpenLanguageDialog: () -> Unit,
 ) {
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
@@ -1780,138 +1737,107 @@ private fun EditionSpeakerSelectorStrip(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 0.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState())
-                        .selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    tabs.forEach { tab ->
-                        val isSelected = conversation.activeSpeakerPerspective == tab.perspective &&
-                            (
-                                tab.perspective != SpeakerPerspective.CREATOR ||
-                                    conversation.effectiveActiveCoAuthorName.equals(tab.coAuthorName, ignoreCase = true)
-                                )
-                        val bg by animateColorAsState(
-                            targetValue = if (isSelected) tab.container else MaterialTheme.colorScheme.surface,
-                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
-                            label = "EditionTabBg_${tab.id}",
-                        )
-                        val borderColor by animateColorAsState(
-                            targetValue = if (isSelected) tab.accent else MaterialTheme.colorScheme.outlineVariant,
-                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
-                            label = "EditionTabBorder_${tab.id}",
-                        )
-                        val borderWidth by animateDpAsState(
-                            targetValue = if (isSelected) 1.35.dp else 0.75.dp,
-                            animationSpec = MemoriesMotion.dpSpec(reducedMotion),
-                            label = "EditionTabStroke_${tab.id}",
-                        )
-                        val labelColor by animateColorAsState(
-                            targetValue = if (isSelected) tab.onContainer else MaterialTheme.colorScheme.onSurface,
-                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
-                            label = "EditionTabLabel_${tab.id}",
-                        )
-                        Surface(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .selectable(
-                                    selected = isSelected,
-                                    role = Role.Tab,
-                                    onClick = { onSelectSpeaker(tab.perspective, tab.coAuthorName) },
-                                ),
-                            shape = RoundedCornerShape(10.dp),
-                            color = bg,
-                            border = BorderStroke(borderWidth, borderColor),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Text(
-                                        text = tab.title,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = labelColor,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Lock,
-                                            contentDescription = null,
-                                            tint = extended.voiceBrass,
-                                            modifier = Modifier.size(10.dp),
-                                        )
-                                        Text(
-                                            text = tab.voiceName,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = extended.voiceBrass,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = tab.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                }
-                IconButton(
-                    onClick = onInspectVoices,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = "Inspect all locked voices",
-                        tint = extended.voiceBrass,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
+            Text(
+                text = "Sending to ${conversation.activeSpeakerDisplayName()} (${conversation.activeSpeakerRoleLabel()})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .horizontalScroll(rememberScrollState())
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "Sending to ${conversation.activeSpeakerDisplayName()} (${conversation.activeSpeakerRoleLabel()})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                ResponseLanguagePill(
-                    resolvedLanguage = resolvedLanguage,
-                    workType = conversation.work.workType,
-                    onClick = onOpenLanguageDialog,
-                )
+                tabs.forEach { tab ->
+                    val isSelected = conversation.activeSpeakerPerspective == tab.perspective &&
+                        (
+                            tab.perspective != SpeakerPerspective.CREATOR ||
+                                conversation.effectiveActiveCoAuthorName.equals(tab.coAuthorName, ignoreCase = true)
+                            )
+                    val bg by animateColorAsState(
+                        targetValue = if (isSelected) tab.container else MaterialTheme.colorScheme.surface,
+                        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                        label = "EditionTabBg_${tab.id}",
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) tab.accent else MaterialTheme.colorScheme.outlineVariant,
+                        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                        label = "EditionTabBorder_${tab.id}",
+                    )
+                    val borderWidth by animateDpAsState(
+                        targetValue = if (isSelected) 1.35.dp else 0.75.dp,
+                        animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+                        label = "EditionTabStroke_${tab.id}",
+                    )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) tab.onContainer else MaterialTheme.colorScheme.onSurface,
+                        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                        label = "EditionTabLabel_${tab.id}",
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.Tab,
+                                onClick = { onSelectSpeaker(tab.perspective, tab.coAuthorName) },
+                            ),
+                        shape = RoundedCornerShape(10.dp),
+                        color = bg,
+                        border = BorderStroke(borderWidth, borderColor),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = tab.title,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = labelColor,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Lock,
+                                        contentDescription = null,
+                                        tint = extended.voiceBrass,
+                                        modifier = Modifier.size(10.dp),
+                                    )
+                                    Text(
+                                        text = tab.voiceName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = extended.voiceBrass,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = tab.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

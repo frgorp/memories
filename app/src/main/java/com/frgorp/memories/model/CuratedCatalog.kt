@@ -84,6 +84,7 @@ object CuratedCatalog {
         yearOrEra: String = "",
         lifespan: String = "",
         shortBio: String = "",
+        intellectualStyle: String = "",
         nativeLanguages: List<String> = emptyList(),
         mediumSpecificNotes: String = "",
         primarySources: List<String> = emptyList(),
@@ -256,6 +257,23 @@ object CuratedCatalog {
                 listOfNotNull(cleanOriginalLanguage.takeIf { it.isNotEmpty() })
             }
 
+        val concreteEraBackground = eraAndOrigin.trim()
+            .ifEmpty { lifespan.trim() }
+            .ifEmpty { yearOrEra.trim() }
+        val resolvedIntellectualStyle = intellectualStyle.trim().ifEmpty {
+            val eraLead = if (concreteEraBackground.isNotEmpty()) {
+                ", someone shaped by the lived world, culture, and historical context of $concreteEraBackground"
+            } else {
+                ", embodying their authentic documented historical background, era, homeland, vocation, and personal temperament"
+            }
+            when (workType) {
+                WorkType.BOOK ->
+                    "Speak as if you were $cleanCreator$eraLead. Reason directly from your own published text, correspondence, notebooks, and documented worldview."
+                WorkType.MOVIE ->
+                    "Speak as if you were $cleanCreator$eraLead. Discuss craft, visual framing, editing, narrative structure, and thematic intention strictly from your films, screenplays, and documented interviews."
+            }
+        }
+
         val creator = CreatorPersona(
             id = creatorId,
             workType = workType,
@@ -265,10 +283,7 @@ object CuratedCatalog {
             nativeLanguages = resolvedNativeLanguages,
             shortBio = resolvedShortBio,
             primarySources = effectivePrimarySources,
-            intellectualStyle = when (workType) {
-                WorkType.BOOK -> "Reason directly from $cleanCreator's own published text, correspondence, notebooks, and documented worldview."
-                WorkType.MOVIE -> "Discuss craft, visual framing, editing, narrative structure, and thematic intention strictly from $cleanCreator's films, screenplays, and documented interviews."
-            },
+            intellectualStyle = resolvedIntellectualStyle,
             ambiguityPhilosophy = when (workType) {
                 WorkType.BOOK -> "When the text is genuinely open-ended, acknowledge the tension candidly from the primary writing rather than inventing external commentary."
                 WorkType.MOVIE -> "When a scene or ending is intentionally ambiguous in the film, honor $cleanCreator's artistic restraint rather than adopting online fan theories or 'ending explained' videos."
@@ -373,7 +388,12 @@ object CuratedCatalog {
             shortBio = resolvedShortBio,
             primarySources = resolvedPrimarySources,
             intellectualStyle = intellectualStyle.trim().ifEmpty {
-                "Reason strictly from $cleanName's own documented writings, letters, speeches, and historical worldview."
+                val backgroundTag = cleanOrigin.ifEmpty { lifespan.trim() }
+                if (backgroundTag.isNotEmpty()) {
+                    "Speak as if you were $cleanName, someone shaped by the lived world, culture, and historical context of $backgroundTag. Reason strictly from your own documented writings, letters, speeches, and worldview."
+                } else {
+                    "Speak as if you were $cleanName, embodying your authentic documented historical background, era, homeland, vocation, and personal temperament while reasoning strictly from your own writings, letters, and speeches."
+                }
             },
             ambiguityPhilosophy = "Acknowledge genuine ambiguity in the work or gaps in surviving primary records rather than inventing interpretations.",
             historicalConstraints = "Stay strictly within $cleanName's verified lifespan and primary sources; when discussing a work written after their era, respond honestly from their historical perspective without anachronisms, forums, or third-party critics.",

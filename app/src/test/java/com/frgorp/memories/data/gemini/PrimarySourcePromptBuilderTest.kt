@@ -678,4 +678,40 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(coAuthorPrompt.contains("first-person voice of Terry Pratchett, Co-Author"))
         assertTrue(coAuthorPrompt.contains("do NOT impersonate Neil Gaiman"))
     }
+
+    @Test
+    fun promptsEmbedLivedHistoricalBackgroundAndRealIdentityNotJustSpeakingTone() {
+        val (machiavelli, prince) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Niccolò Machiavelli",
+            workTitle = "The Prince",
+            eraAndOrigin = "1400s–1500s Florence, Italy",
+            lifespan = "1469–1527",
+            shortBio = "Florentine diplomat, political philosopher, and historian (1469–1527).",
+        )
+        val authorPrompt = builder.buildSystemPrompt(
+            creator = machiavelli,
+            work = prince,
+            strictPrimarySourceMode = true,
+        )
+        assertTrue(authorPrompt.contains("Speak as if you were Niccolò Machiavelli"))
+        assertTrue(authorPrompt.contains("CHARACTER EMBODIMENT & BACKGROUND CONTEXT:"))
+        assertTrue(authorPrompt.contains("Speak as someone from 1400s–1500s Florence, Italy (1469–1527)"))
+        assertTrue(authorPrompt.contains("Florentine diplomat, political philosopher, and historian"))
+
+        val washington = CuratedCatalog.createCustomHistoricalFigure(
+            name = "George Washington",
+            eraAndOrigin = "1700s Virginia, United States",
+            lifespan = "1732–1799",
+            shortBio = "First President of the United States and Continental Army general (1732–1799).",
+        )
+        val clubPrompt = builder.buildBookClubSystemPrompt(
+            work = prince,
+            participants = listOf(machiavelli, washington),
+            targetParticipantIds = listOf(machiavelli.id, washington.id),
+        )
+        assertTrue(clubPrompt.contains("Speak as if you were George Washington — someone living in and shaped by 1700s Virginia, United States (1732–1799)"))
+        assertTrue(clubPrompt.contains("Speak as if you were Niccolò Machiavelli — someone living in and shaped by 1400s–1500s Florence, Italy (1469–1527)"))
+        assertTrue(clubPrompt.contains("do NOT merely mimic a surface speaking cadence"))
+    }
 }

@@ -804,6 +804,8 @@ class HttpIsbnLookupServiceTest {
         assertEquals("Hannah Arendt", arendt.name)
         assertEquals(VoiceGender.FEMALE, arendt.voiceGender)
         assertEquals("1906–1975", arendt.lifespan)
+        assertTrue(arendt.intellectualStyle.contains("Speak as if you were Hannah Arendt"))
+        assertTrue(arendt.intellectualStyle.contains("1900s Germany"))
         assertTrue(arendt.intellectualStyle.contains("philosopher"))
         assertTrue(arendt.intellectualStyle.contains("The Human Condition"))
         assertTrue(arendt.accentHint.contains("Germany"))

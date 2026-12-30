@@ -2330,6 +2330,96 @@ class UiMotionAndPolishTest {
         assertEquals(SpeakerPerspective.FOREWORD, activePerspective)
         composeTestRule.onNodeWithText("Sending to Tim Parks (Foreword)").assertIsDisplayed()
         composeTestRule.onNodeWithText("Ask Tim Parks (foreword)…").assertIsDisplayed()
+
+        // Contributor selector must sit at the bottom right above the composer input, below the top bar
+        val topTitleBounds = composeTestRule.onNodeWithText("The Prince").fetchSemanticsNode().boundsInRoot
+        val selectorBounds = composeTestRule.onNodeWithText("Foreword · Tim Parks").fetchSemanticsNode().boundsInRoot
+        val composerBounds = composeTestRule.onNodeWithText("Ask Tim Parks (foreword)…").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected edition speaker selector (${selectorBounds.top}) to sit below top bar (${topTitleBounds.bottom}) in lower half",
+            selectorBounds.top > topTitleBounds.bottom + 100f,
+        )
+        assertTrue(
+            "Expected edition speaker selector (${selectorBounds.bottom}) to sit right above composer (${composerBounds.top})",
+            selectorBounds.bottom <= composerBounds.top + 8f,
+        )
+    }
+
+    @Test
+    fun coAuthorSelectorLivesAtBottomAboveComposerSoUsersCanSwitchPerQuestion() {
+        val settings = AppSettings()
+        val (gaiman, goodOmens) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Neil Gaiman, Terry Pratchett",
+            workTitle = "Good Omens",
+        )
+        val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(gaiman, "good-omens-ui", settings)
+        val coAuthorVoices = CuratedCatalog.resolveCoAuthorVoiceProfilesForConversation(
+            work = goodOmens,
+            authorVoice = authorVoice,
+            translatorVoice = null,
+            forewordVoice = null,
+            settings = settings,
+            conversationId = "good-omens-ui",
+        )
+        val baseConv = Conversation(
+            id = "good-omens-ui",
+            title = "Good Omens",
+            creator = gaiman,
+            work = goodOmens,
+            lockedVoiceProfile = authorVoice,
+            lockedCoAuthorVoiceProfiles = coAuthorVoices,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T05:00:00Z",
+        )
+        var activeCoAuthor by mutableStateOf<String?>(null)
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = baseConv.copy(activeCoAuthorName = activeCoAuthor),
+                    composerText = "",
+                    isGeneratingReply = false,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Idle,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    onSelectEditionSpeaker = { _, coAuthor -> activeCoAuthor = coAuthor },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Author · Neil Gaiman").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Co-Author · Terry Pratchett").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Terry Pratchett", activeCoAuthor)
+        composeTestRule.onNodeWithText("Sending to Terry Pratchett (Co-Author)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ask Terry Pratchett…").assertIsDisplayed()
+
+        val coAuthorBounds = composeTestRule.onNodeWithText("Co-Author · Terry Pratchett").fetchSemanticsNode().boundsInRoot
+        val composerBounds = composeTestRule.onNodeWithText("Ask Terry Pratchett…").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Expected co-author selector (${coAuthorBounds.bottom}) to sit right above composer (${composerBounds.top})",
+            coAuthorBounds.bottom <= composerBounds.top + 8f,
+        )
     }
 
     @Test
