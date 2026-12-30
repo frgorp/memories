@@ -8,6 +8,7 @@ import com.frgorp.memories.data.audio.AudioCacheStore
 import com.frgorp.memories.data.firebase.FirebaseCloudSyncService
 import com.frgorp.memories.data.gemini.GeminiCreatorChatService
 import com.frgorp.memories.data.gemini.GeminiTtsServiceImpl
+import com.frgorp.memories.data.isbn.HttpIsbnLookupService
 import com.frgorp.memories.data.local.DataStoreSettingsRepository
 import com.frgorp.memories.data.local.LocalConversationRepository
 import com.frgorp.memories.domain.AudioPlayer
@@ -15,6 +16,7 @@ import com.frgorp.memories.domain.CloudSyncService
 import com.frgorp.memories.domain.ConversationRepository
 import com.frgorp.memories.domain.CreatorChatService
 import com.frgorp.memories.domain.GeminiTtsService
+import com.frgorp.memories.domain.IsbnLookupService
 import com.frgorp.memories.domain.SettingsRepository
 import com.frgorp.memories.domain.VoiceRecognizer
 import com.frgorp.memories.model.FirebaseConfig
@@ -37,6 +39,8 @@ interface AppContainer {
     val audioPlayer: AudioPlayer
     val voiceRecognizer: VoiceRecognizer
     val cloudSyncService: CloudSyncService
+    val isbnLookupService: IsbnLookupService
+        get() = IsbnLookupService.NoOp
 }
 
 /**
@@ -75,6 +79,10 @@ class DefaultAppContainer(
 
     override val geminiTtsService: GeminiTtsService by lazy {
         GeminiTtsServiceImpl()
+    }
+
+    override val isbnLookupService: IsbnLookupService by lazy {
+        HttpIsbnLookupService()
     }
 
     private val audioPlayerLazy: Lazy<AndroidAudioPlayer> = lazy {

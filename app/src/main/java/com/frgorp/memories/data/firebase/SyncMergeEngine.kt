@@ -443,8 +443,8 @@ object SyncMergeEngine {
         }
 
         val sorted = mergedList.sortedWith(
-            compareByDescending<SavedReference> { it.savedAtEpochMs }
-                .thenByDescending { it.updatedAtIso }
+            compareByDescending<SavedReference> { effectiveReferenceUpdatedEpochMs(it) }
+                .thenByDescending { it.savedAtEpochMs }
                 .thenBy { it.id },
         )
 
@@ -579,12 +579,36 @@ object SyncMergeEngine {
         )
     }
 
+    /**
+     * Resolves the canonical LWW timestamp for a [SavedReference] using `updatedAtIso.ifBlank { createdAtIso }`,
+     * where `createdAtIso` is derived from `savedAtEpochMs`.
+     */
+    fun effectiveReferenceUpdatedIso(reference: SavedReference): String {
+        val explicit = reference.updatedAtIso.trim()
+        if (explicit.isNotEmpty()) return explicit
+        return if (reference.savedAtEpochMs > 0L) {
+            Instant.ofEpochMilli(reference.savedAtEpochMs).toString()
+        } else {
+            ""
+        }
+    }
+
+    /**
+     * Resolves the epoch millisecond ordering key for a [SavedReference] from [effectiveReferenceUpdatedIso].
+     */
+    fun effectiveReferenceUpdatedEpochMs(reference: SavedReference): Long {
+        val effectiveIso = effectiveReferenceUpdatedIso(reference)
+        return parseRawInstantMillis(effectiveIso) ?: reference.savedAtEpochMs
+    }
+
     private fun pickNewerReference(local: SavedReference, remote: SavedReference): SavedReference {
+        val remoteIso = effectiveReferenceUpdatedIso(remote)
+        val localIso = effectiveReferenceUpdatedIso(local)
         val cmp = compareRecency(
-            remote.savedAtEpochMs,
-            remote.updatedAtIso,
-            local.savedAtEpochMs,
-            local.updatedAtIso,
+            effectiveReferenceUpdatedEpochMs(remote),
+            remoteIso,
+            effectiveReferenceUpdatedEpochMs(local),
+            localIso,
         )
         return if (cmp > 0) remote else local
     }

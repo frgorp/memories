@@ -2,32 +2,33 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Each signed-in user can only read and write their own Memories settings,
-    // conversations, and saved primary-source passages/scenes.
-    // Notes:
-    // - No user PII is stored on `/users/{userId}` (profile comes from Firebase Auth on-device).
-    // - BYOK Gemini API keys are local-only and never synced to Firestore.
+    // Google Sign-In-only ownership check. Anonymous and non-Google providers are rejected.
+    function isGoogleOwner(userId) {
+      return request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    // Strict Zero-PII root namespace:
+    // - Root `/users/{userId}` documents are explicitly denied so no user profile PII
+    //   (email, displayName, photoUrl, phoneNumber) can ever be stored in Firestore.
+    // - BYOK Gemini API keys and local Firebase config overrides remain device-local only.
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if false;
 
       // Syncable non-secret preferences (`users/{userId}/meta/preferences`).
       match /meta/{docId} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+        allow read, write: if isGoogleOwner(userId);
       }
 
       // Conversations with locked VoiceProfiles and sanitized messages (no device-local audio URIs).
       match /conversations/{conversationId} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+        allow read, write: if isGoogleOwner(userId);
       }
 
-      // Saved primary-source passages (books) and scenes/plotlines (movies).
+      // Reading & viewing notes and saved primary-source passages/scenes.
       match /references/{referenceId} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
-      }
-
-      // Legacy/alias collection for saved book passages.
-      match /passages/{passageId} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+        allow read, write: if isGoogleOwner(userId);
       }
     }
   }

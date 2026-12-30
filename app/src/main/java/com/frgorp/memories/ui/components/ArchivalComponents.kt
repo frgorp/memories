@@ -19,9 +19,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,20 +46,28 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,11 +93,14 @@ import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.AuthUser
 import com.frgorp.memories.model.GeminiVoiceCatalog
 import com.frgorp.memories.model.IsbnUtils
+import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.VoiceGender
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.CustomWorkRequest
+import com.frgorp.memories.ui.IsbnLookupUiState
+import com.frgorp.memories.ui.NoteDraftRequest
 import com.frgorp.memories.ui.theme.LocalReducedMotion
 import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
@@ -758,7 +771,8 @@ private data class StatusVisual(
 )
 
 /**
- * Modal dialog for creating any custom Book+Author or Movie+Director conversation.
+ * Modal dialog for creating any custom Book+Author or Movie+Director conversation,
+ * with integrated Camera ISBN scanning and automatic Open Library / Google Books lookup.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -766,6 +780,10 @@ fun CustomWorkDialog(
     settings: AppSettings,
     onDismiss: () -> Unit,
     onCreate: (CustomWorkRequest) -> Unit,
+    initialIsbn: String = "",
+    isbnLookupState: IsbnLookupUiState = IsbnLookupUiState.Idle,
+    onLookupIsbn: (String) -> Unit = {},
+    onClearLookup: () -> Unit = {},
 ) {
     var workType by remember { mutableStateOf(WorkType.BOOK) }
     var workTitle by remember { mutableStateOf("") }
@@ -773,7 +791,7 @@ fun CustomWorkDialog(
     var eraAndOrigin by remember { mutableStateOf("") }
     var yearOrEra by remember { mutableStateOf("") }
     var primarySourcesRaw by remember { mutableStateOf("") }
-    var isbn by remember { mutableStateOf("") }
+    var isbn by remember(initialIsbn) { mutableStateOf(initialIsbn) }
     var editionLabel by remember { mutableStateOf("") }
     var originalLanguage by remember { mutableStateOf("") }
     var translatorName by remember { mutableStateOf("") }
@@ -785,6 +803,39 @@ fun CustomWorkDialog(
     var initialPosition by remember { mutableStateOf("") }
     var initialExcerpt by remember { mutableStateOf("") }
     var showStartingReference by remember { mutableStateOf(false) }
+    var showIsbnScanner by remember { mutableStateOf(false) }
+    var lastAppliedLookupKey by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isbnLookupState) {
+        val found = isbnLookupState as? IsbnLookupUiState.Found ?: return@LaunchedEffect
+        val meta = found.metadata
+        val key = "${meta.isbn}:${meta.title}:${meta.formattedAuthors}"
+        if (lastAppliedLookupKey == key) return@LaunchedEffect
+        lastAppliedLookupKey = key
+        workType = WorkType.BOOK
+        if (meta.formattedIsbn.isNotBlank()) {
+            isbn = meta.formattedIsbn
+        }
+        if (meta.title.isNotBlank()) {
+            workTitle = meta.title
+        }
+        if (meta.formattedAuthors.isNotBlank()) {
+            creatorName = meta.formattedAuthors
+        }
+        if (meta.publishedYear.isNotBlank()) {
+            yearOrEra = meta.publishedYear
+        }
+        val resolvedEdition = meta.editionLabel.ifBlank { meta.publisher }
+        if (resolvedEdition.isNotBlank()) {
+            editionLabel = resolvedEdition
+        }
+        if (meta.originalLanguage.isNotBlank()) {
+            originalLanguage = meta.originalLanguage
+        }
+        if (meta.translatorName.isNotBlank()) {
+            translatorName = meta.translatorName
+        }
+    }
 
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
@@ -959,27 +1010,168 @@ fun CustomWorkDialog(
                         )
                         val trimmedIsbn = isbn.trim()
                         val isbnValid = trimmedIsbn.isNotEmpty() && IsbnUtils.isValidIsbn(trimmedIsbn)
-                        OutlinedTextField(
-                            value = isbn,
-                            onValueChange = { isbn = it },
-                            label = { Text("ISBN-10 or ISBN-13") },
-                            placeholder = { Text("e.g. 978-0-8129-6825-5") },
-                            supportingText = if (trimmedIsbn.isNotEmpty()) {
-                                {
-                                    Text(
-                                        text = if (isbnValid) {
-                                            "Valid ISBN · ${IsbnUtils.formatIsbnDisplay(trimmedIsbn)}"
-                                        } else {
-                                            "Check ISBN-10 / ISBN-13 digits (optional)"
-                                        },
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            singleLine = true,
+                        val isLookingUp = isbnLookupState is IsbnLookupUiState.Loading
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                        )
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = isbn,
+                                onValueChange = {
+                                    isbn = it
+                                    if (isbnLookupState !is IsbnLookupUiState.Idle) {
+                                        onClearLookup()
+                                    }
+                                },
+                                label = { Text("ISBN-10 or ISBN-13") },
+                                placeholder = { Text("e.g. 978-0-8129-6825-5") },
+                                supportingText = if (trimmedIsbn.isNotEmpty()) {
+                                    {
+                                        Text(
+                                            text = if (isbnValid) {
+                                                "Valid ISBN · ${IsbnUtils.formatIsbnDisplay(trimmedIsbn)}"
+                                            } else {
+                                                "Check ISBN-10 / ISBN-13 digits (optional)"
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showIsbnScanner = true
+                                },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = extended.voiceBrassContainer,
+                                    contentColor = extended.onVoiceBrassContainer,
+                                ),
+                                modifier = Modifier
+                                    .padding(top = 8.dp)
+                                    .size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCodeScanner,
+                                    contentDescription = "Scan book ISBN",
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = isbnValid || isbnLookupState !is IsbnLookupUiState.Idle,
+                            enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                            exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isbnValid) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onLookupIsbn(trimmedIsbn)
+                                            },
+                                            enabled = !isLookingUp,
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = extended.bookContainer,
+                                                contentColor = extended.onBookContainer,
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.height(34.dp),
+                                        ) {
+                                            if (isLookingUp) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(13.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = extended.onBookContainer,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Search,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = if (isLookingUp) "Looking up…" else "Look up",
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                when (isbnLookupState) {
+                                    is IsbnLookupUiState.Loading -> {
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = extended.voiceBrassContainer,
+                                            border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(13.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = extended.voiceBrass,
+                                                )
+                                                Text(
+                                                    text = "Looking up ISBN ${isbnLookupState.isbn}…",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = extended.onVoiceBrassContainer,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    is IsbnLookupUiState.Found -> {
+                                        val source = isbnLookupState.metadata.sourceLabel.ifBlank { "book catalog" }
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = extended.statusSuccessContainer,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = "Details filled from $source",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = extended.onStatusSuccessContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+
+                                    is IsbnLookupUiState.NotFound -> {
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = extended.disclaimerContainer,
+                                            border = BorderStroke(0.75.dp, extended.disclaimerBorder),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = isbnLookupState.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = extended.onDisclaimerContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+
+                                    IsbnLookupUiState.Idle -> Unit
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1232,6 +1424,273 @@ fun CustomWorkDialog(
             }
         },
     )
+
+    if (showIsbnScanner) {
+        IsbnScannerSheet(
+            onIsbnScanned = { scannedIsbn ->
+                showIsbnScanner = false
+                workType = WorkType.BOOK
+                isbn = IsbnUtils.formatIsbnDisplay(scannedIsbn)
+                onLookupIsbn(scannedIsbn)
+            },
+            onEnterManually = { showIsbnScanner = false },
+            onDismiss = { showIsbnScanner = false },
+        )
+    }
+}
+
+/**
+ * Modal dialog for creating or editing a first-class Reading or Viewing Note ([SavedReference]),
+ * stored locally first and automatically synced to Cloud Firestore when signed in with Google.
+ */
+@Composable
+fun NoteEditorDialog(
+    initial: SavedReference? = null,
+    onDismiss: () -> Unit,
+    onSave: (NoteDraftRequest) -> Unit,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
+
+    var workType by remember(initial) { mutableStateOf(initial?.workType ?: WorkType.BOOK) }
+    var workTitle by remember(initial) { mutableStateOf(initial?.reference?.workTitle.orEmpty()) }
+    var creatorName by remember(initial) { mutableStateOf(initial?.creatorName.orEmpty()) }
+    var isbn by remember(initial) { mutableStateOf(initial?.isbn?.let(IsbnUtils::formatIsbnDisplay).orEmpty()) }
+    var sectionOrScene by remember(initial) { mutableStateOf(initial?.reference?.sectionOrScene.orEmpty()) }
+    var pageOrTimestamp by remember(initial) { mutableStateOf(initial?.reference?.pageOrTimestamp.orEmpty()) }
+    var excerptOrPlotline by remember(initial) { mutableStateOf(initial?.reference?.excerptOrPlotline.orEmpty()) }
+    var personalReflection by remember(initial) { mutableStateOf(initial?.reference?.readerQuestionContext.orEmpty()) }
+    var showScanner by remember { mutableStateOf(false) }
+
+    val canSave = workTitle.isNotBlank() &&
+        (excerptOrPlotline.isNotBlank() || personalReflection.isNotBlank())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (initial != null) "Edit Reading / Viewing Note" else "New Reading / Viewing Note",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .animateContentSize(
+                        animationSpec = if (reducedMotion) {
+                            MemoriesMotion.dpSpec(true)
+                        } else {
+                            MemoriesMotion.calmSpring()
+                        },
+                    ),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Text(
+                    text = "Saved locally on device and synced to your private Firebase archive when signed in with Google.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isBook = workType == WorkType.BOOK
+                    FilterChip(
+                        selected = isBook,
+                        onClick = {
+                            if (!isBook) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            workType = WorkType.BOOK
+                        },
+                        label = { Text("Book Note") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoStories,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            iconColor = extended.bookAccent,
+                            selectedContainerColor = extended.bookContainer,
+                            selectedLabelColor = extended.onBookContainer,
+                            selectedLeadingIconColor = extended.onBookContainer,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isBook,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = extended.bookBorder,
+                            selectedBorderWidth = 0.85.dp,
+                        ),
+                    )
+                    val isMovie = workType == WorkType.MOVIE
+                    FilterChip(
+                        selected = isMovie,
+                        onClick = {
+                            if (!isMovie) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            workType = WorkType.MOVIE
+                        },
+                        label = { Text("Film Note") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Movie,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            iconColor = extended.movieAccent,
+                            selectedContainerColor = extended.movieContainer,
+                            selectedLabelColor = extended.onMovieContainer,
+                            selectedLeadingIconColor = extended.onMovieContainer,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = isMovie,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = extended.movieBorder,
+                            selectedBorderWidth = 0.85.dp,
+                        ),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = workTitle,
+                    onValueChange = { workTitle = it },
+                    label = { Text(if (workType == WorkType.BOOK) "Book Title *" else "Movie Title *") },
+                    placeholder = {
+                        Text(if (workType == WorkType.BOOK) "e.g. Meditations" else "e.g. Rashomon")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = creatorName,
+                    onValueChange = { creatorName = it },
+                    label = { Text(if (workType == WorkType.BOOK) "Author" else "Director") },
+                    placeholder = {
+                        Text(if (workType == WorkType.BOOK) "e.g. Marcus Aurelius" else "e.g. Akira Kurosawa")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (workType == WorkType.BOOK) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = isbn,
+                            onValueChange = { isbn = it },
+                            label = { Text("ISBN (optional)") },
+                            placeholder = { Text("978-0-8129-6825-5") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalIconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showScanner = true
+                            },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = extended.voiceBrassContainer,
+                                contentColor = extended.onVoiceBrassContainer,
+                            ),
+                            modifier = Modifier
+                                .padding(top = 8.dp)
+                                .size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCodeScanner,
+                                contentDescription = "Scan book ISBN",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = sectionOrScene,
+                    onValueChange = { sectionOrScene = it },
+                    label = { Text(if (workType == WorkType.BOOK) "Chapter / Section" else "Scene") },
+                    placeholder = { Text(workType.sectionPlaceholder) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = pageOrTimestamp,
+                    onValueChange = { pageOrTimestamp = it },
+                    label = { Text(if (workType == WorkType.BOOK) "Page" else "Timestamp") },
+                    placeholder = { Text(workType.positionPlaceholder) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = excerptOrPlotline,
+                    onValueChange = { excerptOrPlotline = it },
+                    label = { Text(if (workType == WorkType.BOOK) "Passage Quote (optional)" else "Scene Excerpt (optional)") },
+                    placeholder = { Text(workType.excerptPlaceholder) },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = personalReflection,
+                    onValueChange = { personalReflection = it },
+                    label = { Text("Personal Note / Reflection") },
+                    placeholder = { Text("Capture a thought, question, or motif to revisit…") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        NoteDraftRequest(
+                            existingId = initial?.id,
+                            workType = workType,
+                            workTitle = workTitle,
+                            creatorName = creatorName,
+                            isbn = isbn,
+                            sectionOrScene = sectionOrScene,
+                            pageOrTimestamp = pageOrTimestamp,
+                            excerptOrPlotline = excerptOrPlotline,
+                            personalReflection = personalReflection,
+                        ),
+                    )
+                },
+                enabled = canSave,
+            ) {
+                Text(if (initial != null) "Update Note" else "Save Note")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+
+    if (showScanner) {
+        IsbnScannerSheet(
+            onIsbnScanned = { scanned ->
+                showScanner = false
+                isbn = IsbnUtils.formatIsbnDisplay(scanned)
+            },
+            onEnterManually = { showScanner = false },
+            onDismiss = { showScanner = false },
+        )
+    }
 }
 
 /**

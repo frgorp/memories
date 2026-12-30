@@ -131,6 +131,9 @@ import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
 import com.frgorp.memories.ui.theme.MemoriesTheme
 import com.frgorp.memories.ui.theme.archivalPressScale
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
  * Stateless Chat screen for conversing with a book's Author or a movie's Director.
@@ -161,6 +164,7 @@ fun ChatScreenContent(
     onDismissChatError: () -> Unit,
     onDismissInfoMessage: () -> Unit,
     modifier: Modifier = Modifier,
+    isDesigningVoice: Boolean = false,
     onSelectSpeakerPerspective: (SpeakerPerspective) -> Unit = {},
     onAskPerspectiveAboutPassage: (SpeakerPerspective) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
@@ -492,6 +496,7 @@ fun ChatScreenContent(
                             message = message,
                             showCitations = showPrimarySourceCitations,
                             audioState = audioState,
+                            isDesigningVoice = isDesigningVoice,
                             onTogglePlayback = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onTogglePlayback(message)
@@ -508,6 +513,7 @@ fun ChatScreenContent(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onStopAudio()
                             },
+                            modifier = Modifier.animateItem(),
                             onAskOtherPerspective = if (conversation.supportsTranslatorPerspective) {
                                 { target ->
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -516,7 +522,6 @@ fun ChatScreenContent(
                             } else {
                                 null
                             },
-                            modifier = Modifier.animateItem(),
                         )
                         MessageRole.SYSTEM -> SystemNoteCard(
                             message = message,
@@ -528,33 +533,18 @@ fun ChatScreenContent(
 
             if (isGeneratingReply) {
                 item(key = "generating") {
-                    Surface(
+                    WaitingOnGeminiCard(
+                        speakerLabel = when {
+                            isTranslatorActive ->
+                                "${conversation.work.translatorName.ifBlank { "Translator" }} is examining the translation…"
+                            isBook ->
+                                "${conversation.creator.name} is consulting primary sources…"
+                            else ->
+                                "${conversation.creator.name} is revisiting the film…"
+                        },
+                        accentColor = accentColor,
                         modifier = Modifier.animateItem(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = accentColor,
-                            )
-                            Text(
-                                text = if (isTranslatorActive) {
-                                    "${conversation.work.translatorName.ifBlank { "Translator" }} is examining the translation…"
-                                } else {
-                                    "${conversation.creator.name} is reflecting on the primary text…"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -609,6 +599,20 @@ fun ChatScreenContent(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onMicClick()
             },
+        )
+
+        // Always-visible "Waiting on Gemini" latency hint strip above composer (visible even when scrolled up)
+        val isAnyTtsSynthesizing = audioState is SpeechAudioState.Synthesizing || isDesigningVoice
+        ComposerGeminiWaitingStrip(
+            isGeneratingReply = isGeneratingReply,
+            isDesigningVoice = isDesigningVoice,
+            isTtsSynthesizing = isAnyTtsSynthesizing,
+            speakerShortHint = when {
+                isTranslatorActive -> "Examining edition notes"
+                isBook -> "Consulting primary sources"
+                else -> "Revisiting the film"
+            },
+            accentColor = accentColor,
         )
 
         // Bottom Voice & Text Composer
@@ -742,6 +746,11 @@ fun ChatScreenContent(
                     )
 
                     val sendEnabled = composerText.isNotBlank() && !isGeneratingReply
+                    val sendContentColor = when {
+                        isTranslatorActive -> MaterialTheme.colorScheme.onSecondary
+                        isBook -> MaterialTheme.colorScheme.onPrimary
+                        else -> MaterialTheme.colorScheme.onSecondary
+                    }
                     FilledIconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -750,19 +759,38 @@ fun ChatScreenContent(
                         enabled = sendEnabled,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = accentColor,
-                            contentColor = when {
-                                isTranslatorActive -> MaterialTheme.colorScheme.onSecondary
-                                isBook -> MaterialTheme.colorScheme.onPrimary
-                                else -> MaterialTheme.colorScheme.onSecondary
-                            },
+                            contentColor = sendContentColor,
                         ),
                         modifier = Modifier.size(44.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = "Send message",
-                            modifier = Modifier.size(19.dp),
-                        )
+                        AnimatedContent(
+                            targetState = isGeneratingReply,
+                            transitionSpec = {
+                                if (reducedMotion) {
+                                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                } else {
+                                    (scaleIn(initialScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                        fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
+                                        (scaleOut(targetScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                            fadeOut(tween(MemoriesMotion.DurationQuick)))
+                                }
+                            },
+                            label = "SendButtonWaitingSwap",
+                        ) { generating ->
+                            if (generating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = accentColor,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                                    contentDescription = "Send message",
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1201,12 +1229,12 @@ private fun PinnedContextCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onBookmark, modifier = Modifier.size(26.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.BookmarkBorder,
-                        contentDescription = "Bookmark",
-                        tint = accent,
-                        modifier = Modifier.size(16.dp),
+                if (onAskPerspective != null && translatorName.isNotBlank()) {
+                    SaveNotePill(
+                        accent = accent,
+                        border = border,
+                        onClick = onBookmark,
+                        modifier = Modifier.padding(end = 2.dp),
                     )
                 }
                 IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
@@ -1316,6 +1344,35 @@ private fun PinnedContextCard(
                         }
                     }
                 }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (formattedIsbn.isNotBlank()) {
+                        Text(
+                            text = "ISBN $formattedIsbn",
+                            style = MemoriesTextStyles.monoMetadata,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    } else {
+                        Text(
+                            text = if (isBook) "Anchored passage" else "Anchored scene",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    SaveNotePill(
+                        accent = accent,
+                        border = border,
+                        onClick = onBookmark,
+                    )
+                }
             }
             if (reference.readerQuestionContext.isNotBlank()) {
                 Text(
@@ -1326,6 +1383,42 @@ private fun PinnedContextCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SaveNotePill(
+    accent: Color,
+    border: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        border = BorderStroke(0.75.dp, border),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.BookmarkBorder,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = "Save Note",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1380,6 +1473,7 @@ private fun CreatorMessageCard(
     message: ChatMessage,
     showCitations: Boolean,
     audioState: SpeechAudioState,
+    isDesigningVoice: Boolean,
     onTogglePlayback: () -> Unit,
     onReplay: () -> Unit,
     onRetryAudio: () -> Unit,
@@ -1491,6 +1585,7 @@ private fun CreatorMessageCard(
                 message = message,
                 voiceProfile = speakerVoiceProfile,
                 audioState = audioState,
+                isDesigningVoice = isDesigningVoice,
                 onTogglePlayback = onTogglePlayback,
                 onReplay = onReplay,
                 onRetry = onRetryAudio,
@@ -1747,6 +1842,7 @@ private fun InlineTtsAudioBar(
     message: ChatMessage,
     voiceProfile: VoiceProfile,
     audioState: SpeechAudioState,
+    isDesigningVoice: Boolean,
     onTogglePlayback: () -> Unit,
     onReplay: () -> Unit,
     onRetry: () -> Unit,
@@ -1904,7 +2000,8 @@ private fun InlineTtsAudioBar(
                         Text(
                             text = when {
                                 thisError != null -> thisError.message
-                                isThisSynthesizing -> "Synthesizing ${voiceProfile.prebuiltVoiceName}…"
+                                isThisSynthesizing && isDesigningVoice -> "Designing locked voice via Gemini…"
+                                isThisSynthesizing -> "Waiting on Gemini TTS · ${voiceProfile.prebuiltVoiceName}…"
                                 isThisPlaying -> "Speaking · ${voiceProfile.prebuiltVoiceName} (locked)"
                                 isThisPaused -> "Paused · ${voiceProfile.prebuiltVoiceName} (locked)"
                                 else -> "Listen · ${voiceProfile.prebuiltVoiceName} · Gemini TTS"
@@ -2209,6 +2306,202 @@ private fun ChatEmptyState(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun WaitingOnGeminiCard(
+    speakerLabel: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reducedMotion) {
+        if (reducedMotion) return@LaunchedEffect
+        while (true) {
+            delay(1_000L)
+            elapsedSeconds += 1
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = if (reducedMotion) {
+                    MemoriesMotion.dpSpec(true)
+                } else {
+                    MemoriesMotion.calmSpring()
+                },
+            ),
+        shape = RoundedCornerShape(
+            topStart = 6.dp,
+            topEnd = 16.dp,
+            bottomStart = 16.dp,
+            bottomEnd = 16.dp,
+        ),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .archivalMarginRule(color = accentColor, insetVertical = 10.dp)
+                .padding(start = 15.dp, end = 13.dp, top = 10.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    GeminiThinkingDots(color = accentColor)
+                    Text(
+                        text = "WAITING ON GEMINI…",
+                        style = MemoriesTextStyles.archivalOverline,
+                        color = accentColor,
+                    )
+                }
+                if (elapsedSeconds > 0) {
+                    Text(
+                        text = "${elapsedSeconds}s",
+                        style = MemoriesTextStyles.monoMetadata,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = speakerLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            AnimatedVisibility(
+                visible = elapsedSeconds >= 4,
+                enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+            ) {
+                Text(
+                    text = "Gemini can take a few seconds to ground replies in primary sources.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerGeminiWaitingStrip(
+    isGeneratingReply: Boolean,
+    isDesigningVoice: Boolean,
+    isTtsSynthesizing: Boolean,
+    speakerShortHint: String,
+    accentColor: Color,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val visible = isGeneratingReply || isTtsSynthesizing
+    val label = when {
+        isGeneratingReply -> "Waiting on Gemini… · $speakerShortHint"
+        isDesigningVoice -> "Designing locked voice via Gemini…"
+        else -> "Waiting on Gemini TTS…"
+    }
+    var lastLabel by remember { mutableStateOf(label) }
+    var lastWasChat by remember { mutableStateOf(isGeneratingReply) }
+    if (visible) {
+        lastLabel = label
+        lastWasChat = isGeneratingReply
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+        exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+    ) {
+        Surface(
+            color = if (lastWasChat) {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            } else {
+                extended.voiceBrassContainer
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (lastWasChat) {
+                    GeminiThinkingDots(color = accentColor)
+                } else {
+                    AnimatedVoiceWaveform(
+                        isPlaying = false,
+                        isSynthesizing = true,
+                        color = extended.voiceBrass,
+                    )
+                }
+                Text(
+                    text = lastLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (lastWasChat) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        extended.onVoiceBrassContainer
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeminiThinkingDots(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    val phase = if (!reducedMotion) {
+        val infiniteTransition = rememberInfiniteTransition(label = "GeminiDotsTransition")
+        val value by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = MemoriesMotion.DurationPulse, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "GeminiDotsPhase",
+        )
+        value
+    } else {
+        0f
+    }
+
+    Canvas(modifier = modifier.size(width = 24.dp, height = 8.dp)) {
+        val radius = 2.6.dp.toPx()
+        val spacing = (size.width - radius * 2f) / 2f
+        val staticAlphas = floatArrayOf(0.95f, 0.62f, 0.34f)
+        for (idx in 0 until 3) {
+            val alpha = if (reducedMotion) {
+                staticAlphas[idx]
+            } else {
+                val wave = (sin((phase - idx * 1.15f).toDouble()) * 0.5 + 0.5).toFloat()
+                0.28f + wave * 0.72f
+            }
+            val cx = radius + idx * spacing
+            drawCircle(
+                color = color.copy(alpha = alpha),
+                radius = radius,
+                center = Offset(cx, size.height / 2f),
+            )
         }
     }
 }

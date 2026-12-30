@@ -211,7 +211,30 @@ class FirestoreCodecTest {
     }
 
     @Test
-    fun savedReferenceRoundTripWorksForBothBooksAndMovies() {
+    fun savedReferenceRoundTripWorksForBothBooksWithIsbnAndMovies() {
+        val bookNote = SavedReference(
+            id = "ref-meditations-1",
+            creatorId = "marcus-aurelius",
+            creatorName = "Marcus Aurelius",
+            workType = WorkType.BOOK,
+            reference = ContextReference(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                sectionOrScene = "Book IV, §3",
+                pageOrTimestamp = "p. 34",
+                excerptOrPlotline = "Retreat into your own mind.",
+                readerQuestionContext = "Contrast Hays vs. Hard translation here.",
+            ),
+            savedAtEpochMs = 1_700_000_400_000L,
+            updatedAtIso = "2026-12-30T00:10:00Z",
+            isbn = "9780812968255",
+        )
+        val encodedBook = FirestoreCodec.toFirestoreMap(bookNote)
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(encodedBook))
+        assertEquals("9780812968255", encodedBook["isbn"])
+        assertEquals("2026-12-30T00:10:00Z", encodedBook["updatedAtIso"])
+        assertEquals(bookNote, FirestoreCodec.fromFirestoreReferenceMap(encodedBook))
+
         val movieRef = SavedReference(
             id = "ref-stalker-1",
             creatorId = "andrei-tarkovsky",
@@ -236,7 +259,7 @@ class FirestoreCodecTest {
     }
 
     @Test
-    fun containsForbiddenCloudKeyDetectsNestedSecrets() {
+    fun containsForbiddenCloudKeyDetectsNestedSecretsAndPiiKeys() {
         val nested = mapOf(
             "id" to "c1",
             "messages" to listOf(
@@ -246,6 +269,12 @@ class FirestoreCodecTest {
         assertTrue(FirestoreCodec.containsForbiddenCloudKey(nested))
         assertTrue(FirestoreCodec.containsForbiddenCloudKey(mapOf("geminiApiKey" to "secret")))
         assertTrue(FirestoreCodec.containsForbiddenCloudKey(mapOf("firebaseConfigOverride" to emptyMap<String, Any>())))
+        for (piiKey in listOf("email", "displayName", "photoUrl", "phoneNumber", "userName", "userEmail", "fullName")) {
+            assertTrue(
+                "Expected forbidden PII key '$piiKey' to be detected",
+                FirestoreCodec.containsForbiddenCloudKey(mapOf("nested" to mapOf(piiKey to "redacted"))),
+            )
+        }
     }
 
     @Test

@@ -159,17 +159,24 @@ data class AppSettings(
 }
 
 /**
- * Local-only Firebase Auth user summary. Never written to Firestore root doc `users/{uid}`
- * (preserving Penpal's zero-PII Firestore rule).
+ * Minimal Google Sign-In session identifier.
+ *
+ * Strict Zero-PII Invariant:
+ * User email, display name, photo URL, and phone number are intentionally never retained in
+ * memory, local storage, or Cloud Firestore — only the opaque Firebase UID and Google provider ID.
  */
 @Serializable
 data class AuthUser(
     val uid: String,
-    val email: String? = null,
-    val displayName: String? = null,
-    val photoUrl: String? = null,
-    val isAnonymous: Boolean = false,
-)
+    val providerId: String = GOOGLE_PROVIDER_ID,
+) {
+    val isGoogleProvider: Boolean
+        get() = providerId == GOOGLE_PROVIDER_ID
+
+    companion object {
+        const val GOOGLE_PROVIDER_ID: String = "google.com"
+    }
+}
 
 /**
  * Observable cloud sync lifecycle state.

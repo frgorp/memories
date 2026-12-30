@@ -101,6 +101,8 @@ interface ConversationRepository {
 
     suspend fun saveReference(reference: SavedReference)
 
+    suspend fun updateSavedReference(reference: SavedReference) = saveReference(reference)
+
     suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>)
 
     suspend fun deleteSavedReference(referenceId: String)

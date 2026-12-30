@@ -224,4 +224,44 @@ class LocalConversationRepositoryTest {
         )
         assertEquals("ref-cloud-1", reloaded.savedReferences.value.single().id)
     }
+
+    @Test
+    fun updateSavedReferenceStampsUpdatedAtIsoPreservesIsbnAndPersistsAcrossRestart() = runTest {
+        val dir = tempFolder.newFolder("memories_notes_crud")
+        var now = Instant.parse("2026-12-30T00:00:00Z")
+        val repo = LocalConversationRepository(storageDir = dir, clock = { now })
+
+        val original = SavedReference(
+            id = "note-1",
+            creatorId = "marcus-aurelius",
+            creatorName = "Marcus Aurelius",
+            workType = WorkType.BOOK,
+            reference = ContextReference(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                sectionOrScene = "Book IV, §3",
+                readerQuestionContext = "First draft note",
+            ),
+            savedAtEpochMs = now.toEpochMilli(),
+            isbn = "9780812968255",
+        )
+        repo.saveReference(original)
+        assertEquals("2026-12-30T00:00:00Z", repo.savedReferences.value.single().updatedAtIso)
+
+        now = Instant.parse("2026-12-30T00:15:00Z")
+        repo.updateSavedReference(
+            original.copy(
+                reference = original.reference.copy(readerQuestionContext = "Revised reflection on inward retreat"),
+            ),
+        )
+
+        val updated = repo.savedReferences.value.single()
+        assertEquals(Instant.parse("2026-12-30T00:00:00Z").toEpochMilli(), updated.savedAtEpochMs)
+        assertEquals("2026-12-30T00:15:00Z", updated.updatedAtIso)
+        assertEquals("9780812968255", updated.isbn)
+        assertEquals("Revised reflection on inward retreat", updated.reference.readerQuestionContext)
+
+        val reloaded = LocalConversationRepository(storageDir = dir, clock = { now })
+        assertEquals(updated, reloaded.savedReferences.value.single())
+    }
 }

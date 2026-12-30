@@ -303,6 +303,44 @@ class SyncMergeEngineTest {
     }
 
     @Test
+    fun mergeSavedReferencesUsesUpdatedAtIsoWithCreatedFallbackAndPreservesIsbn() {
+        // Local note has blank updatedAtIso (falls back to savedAtEpochMs = 2026-12-29T10:00:00Z)
+        val createdMs = java.time.Instant.parse("2026-12-29T10:00:00Z").toEpochMilli()
+        val localUnedited = SavedReference(
+            id = "note-isbn-1",
+            creatorId = "marcus-aurelius",
+            creatorName = "Marcus Aurelius",
+            workType = WorkType.BOOK,
+            reference = ContextReference(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                sectionOrScene = "Book II, §1",
+                readerQuestionContext = "Initial reflection",
+            ),
+            savedAtEpochMs = createdMs,
+            updatedAtIso = "",
+            isbn = "9780812968255",
+        )
+        // Remote edited the note later while keeping the original savedAtEpochMs
+        val remoteEdited = localUnedited.copy(
+            reference = localUnedited.reference.copy(readerQuestionContext = "Updated reflection after reread"),
+            updatedAtIso = "2026-12-29T11:15:00Z",
+        )
+
+        val result = SyncMergeEngine.mergeSavedReferencesDetailed(
+            local = listOf(localUnedited),
+            remote = listOf(remoteEdited),
+        )
+
+        assertTrue(result.localChanged)
+        assertTrue(result.referencesToPush.isEmpty())
+        val winner = result.merged.single()
+        assertEquals("Updated reflection after reread", winner.reference.readerQuestionContext)
+        assertEquals("2026-12-29T11:15:00Z", winner.updatedAtIso)
+        assertEquals("9780812968255", winner.isbn)
+    }
+
+    @Test
     fun chunkForWriteBatchSplitsLargeBatchesAt450OpsLimit() {
         assertTrue(SyncMergeEngine.chunkForWriteBatch(emptyList<Int>()).isEmpty())
 

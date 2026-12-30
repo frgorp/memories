@@ -98,7 +98,7 @@ data class Conversation(
 }
 
 /**
- * Bookmarked primary-source book passage or movie scene/plotline note.
+ * Bookmarked reading/viewing note or primary-source book passage / movie scene reference.
  */
 @Serializable
 data class SavedReference(
@@ -108,8 +108,15 @@ data class SavedReference(
     val workType: WorkType = WorkType.BOOK,
     val reference: ContextReference,
     val savedAtEpochMs: Long,
-    val updatedAtIso: String,
-)
+    val updatedAtIso: String = "",
+    val isbn: String = "",
+) {
+    val normalizedIsbn: String
+        get() = IsbnUtils.normalizeIsbn(isbn)
+
+    val formattedIsbn: String
+        get() = IsbnUtils.formatIsbnDisplay(isbn)
+}
 
 /** Compatibility alias for saved book passages. */
 typealias SavedPassage = SavedReference

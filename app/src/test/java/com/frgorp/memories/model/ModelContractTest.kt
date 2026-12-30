@@ -428,4 +428,36 @@ class ModelContractTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun authUserRetainsZeroPiiAndSavedReferenceSupportsOptionalIsbn() {
+        val googleUser = AuthUser(uid = "uid-google-zero-pii")
+        assertEquals(AuthUser.GOOGLE_PROVIDER_ID, googleUser.providerId)
+        assertTrue(googleUser.isGoogleProvider)
+        assertFalse(AuthUser(uid = "uid-other", providerId = "anonymous").isGoogleProvider)
+
+        val encodedUser = json.encodeToString(googleUser)
+        assertTrue(encodedUser.contains("uid-google-zero-pii"))
+        assertTrue(encodedUser.contains("google.com"))
+        for (piiField in listOf("email", "displayName", "photoUrl", "phoneNumber", "isAnonymous")) {
+            assertFalse("AuthUser JSON must not contain '$piiField': $encodedUser", encodedUser.contains(piiField))
+        }
+
+        val note = SavedReference(
+            id = "note-meditations",
+            creatorId = "marcus-aurelius",
+            creatorName = "Marcus Aurelius",
+            workType = WorkType.BOOK,
+            reference = ContextReference(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                sectionOrScene = "Book IV, §3",
+            ),
+            savedAtEpochMs = 1_000L,
+            isbn = "978-0-8129-6825-5",
+        )
+        assertEquals("", note.updatedAtIso)
+        assertEquals("9780812968255", note.normalizedIsbn)
+        assertEquals("978-0-8129-6825-5", note.formattedIsbn)
+    }
 }

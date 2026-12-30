@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -107,6 +108,7 @@ class ReadmeScreenshotTest {
         }
 
         composeTestRule.onNodeWithText("Memories").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Scan book ISBN").assertIsDisplayed()
         composeTestRule.onNodeWithText("AI Primary-Source Extrapolation").assertIsDisplayed()
         assertTrue(
             composeTestRule.onAllNodesWithText("Marcus Aurelius", substring = true)
@@ -180,6 +182,7 @@ class ReadmeScreenshotTest {
                 .fetchSemanticsNodes().isNotEmpty(),
         )
         composeTestRule.onNodeWithText("PINNED PASSAGE", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Save Note").assertIsDisplayed()
         composeTestRule.onNodeWithText("Speaking · Charon (locked)", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Gregory Hays · Translator", substring = true).assertIsDisplayed()
 
@@ -233,6 +236,7 @@ class ReadmeScreenshotTest {
         )
         composeTestRule.onNodeWithText("Locked Voice · Sadaltager", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("PINNED SCENE", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Save Note").assertIsDisplayed()
         composeTestRule.onNodeWithText("Something Like an Autobiography", substring = true).assertIsDisplayed()
 
         recordIfRequested("../docs/screenshots/03_chat_movie_director.png")
@@ -240,11 +244,7 @@ class ReadmeScreenshotTest {
 
     @Test
     fun capture04SettingsVoiceFirebaseAndAiDisclosure() {
-        val user = AuthUser(
-            uid = "reader-uid-9821",
-            email = "archivist@frgorp.dev",
-            displayName = "Archivist Reader",
-        )
+        val user = AuthUser(uid = "reader-uid-9821")
         val uiState = MemoriesUiState(
             destination = MemoriesDestination.Settings,
             settings = defaultPreviewSettings(),
@@ -286,7 +286,6 @@ class ReadmeScreenshotTest {
                         onSelectAccentIntensity = {},
                         onTogglePromptedVoiceDesign = {},
                         onSignInWithGoogle = {},
-                        onSignInAnonymously = {},
                         onSyncNow = {},
                         onSignOut = {},
                         onApplyFirebaseOverride = {},
@@ -301,6 +300,8 @@ class ReadmeScreenshotTest {
 
         composeTestRule.onNodeWithText("Voice & Accent Defaults").assertIsDisplayed()
         composeTestRule.onNodeWithText("Firebase Cloud Sync").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Signed in with Google").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Zero PII · UID namespace only").assertIsDisplayed()
         composeTestRule.onNodeWithText("Project: memories-archive-prod · Google Sign-In ready").assertIsDisplayed()
         composeTestRule.onNodeWithText("About Memories · AI Disclosure").assertIsDisplayed()
 

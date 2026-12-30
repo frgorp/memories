@@ -10,8 +10,8 @@ import com.frgorp.memories.model.SyncableSettings
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Optional Firebase Auth + Cloud Firestore synchronization service mirroring Penpal's
- * local-first, zero-PII, zero-secret-sync, per-setting LWW architecture.
+ * Optional Google-Sign-In-only Firebase Auth + Cloud Firestore synchronization service mirroring
+ * Penpal's local-first, strict zero-PII, zero-secret-sync, per-setting LWW architecture.
  *
  * When [isConfigured] is false, all operations degrade cleanly to offline/local mode
  * without crashing or requiring a `google-services.json` file.
@@ -26,8 +26,6 @@ interface CloudSyncService {
     fun reconfigure(config: FirebaseConfig)
 
     suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser>
-
-    suspend fun signInAnonymously(): Result<AuthUser>
 
     suspend fun signOut()
 

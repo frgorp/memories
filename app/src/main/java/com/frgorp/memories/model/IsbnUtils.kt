@@ -1,16 +1,47 @@
 package com.frgorp.memories.model
 
+import kotlinx.serialization.Serializable
 import java.util.Locale
 
 /**
- * Utilities for normalizing, validating, formatting, and disambiguating book editions by ISBN
- * (supporting both ISBN-10 and ISBN-13 check digits).
+ * Bibliographic book metadata resolved from an external ISBN catalog (e.g., Open Library or
+ * Google Books) after scanning or entering a book's ISBN-10 / ISBN-13.
+ */
+@Serializable
+data class IsbnBookMetadata(
+    val isbn: String,
+    val title: String,
+    val authors: List<String> = emptyList(),
+    val publisher: String = "",
+    val publishedYear: String = "",
+    val editionLabel: String = "",
+    val originalLanguage: String = "",
+    val translatorName: String = "",
+    val sourceLabel: String = "",
+) {
+    val primaryAuthor: String
+        get() = authors.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+
+    val formattedAuthors: String
+        get() = authors.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+
+    val formattedIsbn: String
+        get() = IsbnUtils.formatIsbnDisplay(isbn)
+}
+
+/**
+ * Utilities for normalizing, validating, extracting from camera barcodes, formatting, and
+ * disambiguating book editions by ISBN (supporting both ISBN-10 and ISBN-13 check digits).
  */
 object IsbnUtils {
 
     private val PREFIX_REGEX = Regex("(?i)^isbn(?:-?(?:10|13))?[:\\s]*")
     private val SEPARATOR_REGEX = Regex("[\\s-]+")
     private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+    private val PURE_BARCODE_CHARS_REGEX = Regex("^[0-9Xx\\s-]+$")
+    private val EXPLICIT_ISBN_LABEL_REGEX = Regex(
+        "(?i)(?:urn:isbn:|\\bisbn(?:[- ]?(?:10|13))?\\s*[:=/]\\s*)([0-9][0-9\\s-]{8,16}[0-9Xx])(?![0-9A-Za-z])",
+    )
 
     /**
      * Strips optional `ISBN` prefixes, hyphens, and whitespace, and uppercases trailing `X`.
@@ -20,6 +51,50 @@ object IsbnUtils {
         .replace(PREFIX_REGEX, "")
         .replace(SEPARATOR_REGEX, "")
         .uppercase(Locale.US)
+
+    /**
+     * Extracts a canonical normalized ISBN-13 (`978`/`979` Bookland prefix) or ISBN-10 from a raw
+     * barcode or QR payload, returning `null` for non-book retail barcodes (e.g. EAN-13 codes
+     * starting with `012...` / `400...`, UPC-A, EAN-8, GTIN-14) or invalid check digits.
+     *
+     * Supported inputs:
+     * - Raw or hyphenated/spaced ISBN-13 (`978...` / `979...`) and ISBN-10 (`...0-9` or `...X`)
+     * - Bookland EAN-13 with 2-digit or 5-digit price/currency add-on (15 or 18 digits total)
+     * - Labeled payloads (`ISBN-13: 978-...`, `urn:isbn:978...`, or URLs with `isbn=...` / `isbn/...`)
+     */
+    fun extractIsbnFromBarcode(rawValue: String): String? {
+        val trimmed = rawValue.trim()
+        if (trimmed.isEmpty()) return null
+
+        val withoutPrefix = trimmed.replace(PREFIX_REGEX, "").trim()
+        if (withoutPrefix.isNotEmpty() && PURE_BARCODE_CHARS_REGEX.matches(withoutPrefix)) {
+            val normalized = withoutPrefix.replace(SEPARATOR_REGEX, "").uppercase(Locale.US)
+            return when (normalized.length) {
+                13 -> normalized.takeIf { isValidIsbn13(it) }
+                10 -> normalized.takeIf { isValidIsbn10(it) }
+                15, 18 -> {
+                    // Bookland EAN-13 + 2-digit or 5-digit supplemental price/currency add-on.
+                    if (normalized.all { it in '0'..'9' }) {
+                        normalized.substring(0, 13).takeIf { isValidIsbn13(it) }
+                    } else {
+                        null
+                    }
+                }
+                else -> null
+            }
+        }
+
+        // Structured QR / URI payloads carrying an explicit ISBN tag (e.g. urn:isbn:... or /isbn/...).
+        for (match in EXPLICIT_ISBN_LABEL_REGEX.findAll(trimmed)) {
+            val candidate = match.groupValues[1]
+                .replace(SEPARATOR_REGEX, "")
+                .uppercase(Locale.US)
+            if (candidate.length == 13 && isValidIsbn13(candidate)) return candidate
+            if (candidate.length == 10 && isValidIsbn10(candidate)) return candidate
+        }
+
+        return null
+    }
 
     /**
      * Validates an ISBN-10 or ISBN-13 string (with or without hyphens/spaces) including its check digit.

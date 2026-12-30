@@ -215,6 +215,18 @@ dependencies {
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
+    // CameraX + on-device ML Kit Barcode Scanning for ISBN capture (Kotlin 2.0.21 compatible)
+    val cameraxVersion = "1.4.1"
+    implementation("androidx.camera:camera-core:$cameraxVersion")
+    implementation("androidx.camera:camera-camera2:$cameraxVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // Firebase Firestore pulls guava:32.1.3-android at runtime, which promotes listenablefuture to
+    // 9999.0-empty-to-avoid-conflict-with-guava on compileClasspath; declare matching guava so
+    // CameraX's ProcessCameraProvider ListenableFuture compiles cleanly with 0 extra APK size.
+    implementation("com.google.guava:guava:32.1.3-android")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 

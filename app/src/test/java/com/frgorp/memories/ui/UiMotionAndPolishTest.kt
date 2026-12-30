@@ -31,6 +31,7 @@ import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.IsbnBookMetadata
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
 import com.frgorp.memories.model.SourceCitation
@@ -40,6 +41,9 @@ import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.components.CustomWorkDialog
+import com.frgorp.memories.ui.components.IsbnScannerSheetContent
+import com.frgorp.memories.ui.components.IsbnScannerUiState
+import com.frgorp.memories.ui.components.NoteEditorDialog
 import com.frgorp.memories.ui.components.SyncStatusPill
 import com.frgorp.memories.ui.components.VoiceProfileDetailDialog
 import com.frgorp.memories.ui.screens.ChatScreenContent
@@ -78,7 +82,7 @@ class UiMotionAndPolishTest {
             ?.let(::File)
 
     @OptIn(ExperimentalRoborazziApi::class)
-    private fun recordDarkPreviewIfRequested(filename: String) {
+    private fun recordPreviewIfRequested(filename: String) {
         val dir = darkPreviewDir ?: return
         dir.mkdirs()
         composeTestRule.onRoot().captureRoboImage(
@@ -118,7 +122,7 @@ class UiMotionAndPolishTest {
     }
 
     @Test
-    fun chatPerspectiveSwitchFlipsPinnedQuickAskChipAndPlaceholderWithoutHanging() {
+    fun chatPerspectiveSwitchFlipsPinnedQuickAskChipAndShowsGeminiTtsWaitingHint() {
         val baseConversation = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
         var activePerspective by mutableStateOf(SpeakerPerspective.CREATOR)
 
@@ -156,9 +160,9 @@ class UiMotionAndPolishTest {
             }
         }
 
-        // Starts in Author perspective -> quick-ask targets Gregory Hays, synthesizing waveform active
         composeTestRule.onNodeWithText("Ask Gregory Hays").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Synthesizing Charon…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Waiting on Gemini TTS · Charon…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Waiting on Gemini TTS…").assertIsDisplayed()
         composeTestRule.onNodeWithText("Listening… speak your question").assertIsDisplayed()
 
         // Tap citation pill to expand note smoothly
@@ -170,6 +174,151 @@ class UiMotionAndPolishTest {
         composeTestRule.waitForIdle()
         assertEquals(SpeakerPerspective.TRANSLATOR, activePerspective)
         composeTestRule.onNodeWithText("Ask Marcus Aurelius").assertIsDisplayed()
+    }
+
+    @Test
+    fun waitingOnGeminiChatCardComposerStripAndVoiceDesignIndicatorsRenderUnderReducedMotion() {
+        val baseConversation = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+            .copy(
+                messages = listOf(
+                    ChatMessage(
+                        id = "u1",
+                        role = MessageRole.USER,
+                        text = "What did you mean by choridion in Book IV?",
+                        createdAtEpochMs = 1_000L,
+                    ),
+                ),
+            )
+        var generating by mutableStateOf(true)
+        var designingVoice by mutableStateOf(false)
+        var audioState by mutableStateOf<SpeechAudioState>(SpeechAudioState.Idle)
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = baseConversation,
+                    composerText = "",
+                    isGeneratingReply = generating,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = audioState,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    isDesigningVoice = designingVoice,
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("WAITING ON GEMINI…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Marcus Aurelius is consulting primary sources…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Waiting on Gemini… · Consulting primary sources").assertIsDisplayed()
+
+        generating = false
+        designingVoice = true
+        audioState = SpeechAudioState.Synthesizing(
+            messageId = "m1",
+            voiceName = baseConversation.lockedVoiceProfile.prebuiltVoiceName,
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Designing locked voice via Gemini…").assertIsDisplayed()
+    }
+
+    @Test
+    fun isbnScannerSheetContentRendersAllStatesDeterministicallyUnderReducedMotion() {
+        var state by mutableStateOf<IsbnScannerUiState>(IsbnScannerUiState.PermissionRequired)
+        var permissionRequested = false
+        var manualRequested = false
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                IsbnScannerSheetContent(
+                    state = state,
+                    onRequestCameraPermission = { permissionRequested = true },
+                    onToggleTorch = {},
+                    onEnterManually = { manualRequested = true },
+                    onClose = {},
+                )
+            }
+        }
+
+        // Permission required state
+        composeTestRule.onNodeWithText("Camera Access for ISBN Scanning").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Allow Camera").performClick()
+        assertTrue(permissionRequested)
+        composeTestRule.onNodeWithText("Enter ISBN Manually").performClick()
+        assertTrue(manualRequested)
+
+        // No camera hardware fallback
+        state = IsbnScannerUiState.NoCameraHardware
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("No Camera Available").assertIsDisplayed()
+
+        // Active scanning state with torch control (reducedMotion renders static centered brass beam)
+        state = IsbnScannerUiState.Scanning(torchAvailable = true, torchEnabled = false)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Align the ISBN barcode on the back cover").assertIsDisplayed()
+        recordPreviewIfRequested("isbn_scanner_viewfinder_preview.png")
+
+        // Locked confirmation state
+        state = IsbnScannerUiState.Locked("9780812968255")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("ISBN CAPTURED").assertIsDisplayed()
+        composeTestRule.onNodeWithText("978-0-8129-6825-5").assertIsDisplayed()
+    }
+
+    @Test
+    fun customWorkDialogAutoPrefillsFromIsbnLookupAndTriggersManualLookup() {
+        var lookupState by mutableStateOf<IsbnLookupUiState>(IsbnLookupUiState.Idle)
+        val lookupRequests = mutableListOf<String>()
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                CustomWorkDialog(
+                    settings = AppSettings(),
+                    onDismiss = {},
+                    onCreate = {},
+                    initialIsbn = "978-0-3933-5625-0",
+                    isbnLookupState = lookupState,
+                    onLookupIsbn = { isbn -> lookupRequests.add(isbn) },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Look up").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf("978-0-3933-5625-0"), lookupRequests)
+
+        lookupState = IsbnLookupUiState.Found(
+            IsbnBookMetadata(
+                isbn = "9780393356250",
+                title = "The Odyssey",
+                authors = listOf("Homer"),
+                editionLabel = "W. W. Norton, 2018",
+                originalLanguage = "Ancient Greek",
+                translatorName = "Emily Wilson",
+                sourceLabel = "Open Library",
+            ),
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Details filled from Open Library").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("The Odyssey").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Homer").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Emily Wilson").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -239,8 +388,8 @@ class UiMotionAndPolishTest {
     }
 
     @Test
-    fun syncStatusPillSyncingAndSettingsUnconfiguredSummaryRenderCleanlyUnderReducedMotion() {
-        val user = AuthUser(uid = "uid-1", displayName = "Reader")
+    fun syncStatusPillSyncingRendersCleanlyUnderReducedMotion() {
+        val user = AuthUser(uid = "uid-1")
         composeTestRule.setContent {
             MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 SyncStatusPill(
@@ -254,7 +403,7 @@ class UiMotionAndPolishTest {
     }
 
     @Test
-    fun settingsUnconfiguredFirebaseAndNeutralAccentPolicyShowHumanReadableCopy() {
+    fun settingsGoogleOnlySyncAndNeutralAccentPolicyShowZeroPiiCopy() {
         composeTestRule.setContent {
             MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 SettingsScreenContent(
@@ -274,7 +423,6 @@ class UiMotionAndPolishTest {
                     onSelectAccentIntensity = {},
                     onTogglePromptedVoiceDesign = {},
                     onSignInWithGoogle = {},
-                    onSignInAnonymously = {},
                     onSyncNow = {},
                     onSignOut = {},
                     onApplyFirebaseOverride = {},
@@ -286,7 +434,12 @@ class UiMotionAndPolishTest {
         }
 
         composeTestRule.onNodeWithText("Disabled while Accent Policy is Neutral").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sign in with Google").assertIsDisplayed()
         composeTestRule.onNodeWithText("Not configured · Local-only archive").assertIsDisplayed()
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Anonymous", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
         assertTrue(
             composeTestRule.onAllNodesWithText("FirebaseConfig(", substring = true)
                 .fetchSemanticsNodes().isEmpty(),
@@ -294,26 +447,29 @@ class UiMotionAndPolishTest {
     }
 
     @Test
-    fun voiceProfileDialogDirectorAndCustomWorkCollapsibleStartingPassageRenderCleanly() {
+    fun voiceProfileDialogDirectorCustomWorkCollapsibleAndNoteEditorRenderCleanly() {
         val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(kurosawa, "dir-1", AppSettings())
         var showDialog by mutableStateOf("voice")
 
         composeTestRule.setContent {
             MemoriesTheme(darkTheme = true, reducedMotion = true) {
-                if (showDialog == "voice") {
-                    VoiceProfileDetailDialog(
+                when (showDialog) {
+                    "voice" -> VoiceProfileDetailDialog(
                         creatorName = kurosawa.name,
                         workTitle = "Rashomon",
                         voiceProfile = voice,
                         workType = WorkType.MOVIE,
                         onDismiss = {},
                     )
-                } else {
-                    CustomWorkDialog(
+                    "custom" -> CustomWorkDialog(
                         settings = AppSettings(),
                         onDismiss = {},
                         onCreate = {},
+                    )
+                    else -> NoteEditorDialog(
+                        onDismiss = {},
+                        onSave = {},
                     )
                 }
             }
@@ -338,6 +494,23 @@ class UiMotionAndPolishTest {
         composeTestRule.onNodeWithText("Chapter / Section")
             .performScrollTo()
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun noteEditorDialogRendersBookAndFilmNoteFieldsCleanly() {
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = true, reducedMotion = true) {
+                NoteEditorDialog(
+                    onDismiss = {},
+                    onSave = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("New Reading / Viewing Note").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Book Note").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Film Note").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Save Note").assertIsDisplayed()
     }
 
     @Test
@@ -371,11 +544,7 @@ class UiMotionAndPolishTest {
             updatedAtEpochMs = 1_000L,
             updatedAtIso = "2026-12-29T22:00:00Z",
         )
-        val user = AuthUser(
-            uid = "reader-uid-9821",
-            email = "archivist@frgorp.dev",
-            displayName = "Archivist Reader",
-        )
+        val user = AuthUser(uid = "reader-uid-9821")
 
         var activePreview by mutableStateOf("library")
 
@@ -478,7 +647,6 @@ class UiMotionAndPolishTest {
                             onSelectAccentIntensity = {},
                             onTogglePromptedVoiceDesign = {},
                             onSignInWithGoogle = {},
-                            onSignInAnonymously = {},
                             onSyncNow = {},
                             onSignOut = {},
                             onApplyFirebaseOverride = {},
@@ -493,17 +661,18 @@ class UiMotionAndPolishTest {
         }
 
         composeTestRule.onNodeWithText("Memories").assertIsDisplayed()
-        recordDarkPreviewIfRequested("round2_dark_01_library.png")
+        recordPreviewIfRequested("final_dark_01_library.png")
 
         activePreview = "chat"
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Ask Marcus Aurelius").assertIsDisplayed()
-        recordDarkPreviewIfRequested("round2_dark_02_chat_translator.png")
+        recordPreviewIfRequested("final_dark_02_chat_translator.png")
 
         activePreview = "settings"
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Signed in with Google").assertIsDisplayed()
         composeTestRule.onNodeWithText("Project: memories-archive-prod · Google Sign-In ready").assertIsDisplayed()
-        recordDarkPreviewIfRequested("round2_dark_04_settings.png")
+        recordPreviewIfRequested("final_dark_04_settings.png")
     }
 
     private fun buildMarcusPreviewConversation(activePerspective: SpeakerPerspective): Conversation {

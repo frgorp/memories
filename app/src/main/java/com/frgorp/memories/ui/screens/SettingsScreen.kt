@@ -44,7 +44,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -97,7 +96,6 @@ fun SettingsScreenContent(
     onSelectAccentIntensity: (AccentIntensity) -> Unit,
     onTogglePromptedVoiceDesign: (Boolean) -> Unit,
     onSignInWithGoogle: () -> Unit,
-    onSignInAnonymously: () -> Unit,
     onSyncNow: () -> Unit,
     onSignOut: () -> Unit,
     onApplyFirebaseOverride: (FirebaseConfig?) -> Unit,
@@ -536,12 +534,12 @@ fun SettingsScreenContent(
                 }
             }
 
-            // Card 3: Firebase Cloud Sync
+            // Card 3: Optional Firebase Cloud Sync (Google Sign-In Only · Zero PII)
             item(key = "firebase_card") {
                 SettingsCard(
                     icon = Icons.Outlined.CloudSync,
                     title = "Firebase Cloud Sync",
-                    subtitle = "Optional cross-device archive & preference sync",
+                    subtitle = "Optional · Sync settings, reading notes & archive",
                     headerTrailing = {
                         SyncStatusPill(
                             syncStatus = state.syncStatus,
@@ -560,7 +558,7 @@ fun SettingsScreenContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -572,14 +570,14 @@ fun SettingsScreenContent(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = user.displayName ?: user.email ?: if (user.isAnonymous) "Anonymous Archive Account" else "Signed-In Account",
+                                        text = "Signed in with Google",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = user.email ?: "UID ${user.uid.take(10)}… · Local Auth only",
+                                        text = "Zero PII · UID namespace only",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -612,22 +610,24 @@ fun SettingsScreenContent(
                             }
                         }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
-                                onClick = onSignInWithGoogle,
-                                enabled = state.isFirebaseConfigured && !state.isAuthBusy,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSignInWithGoogle()
+                                },
+                                enabled = state.effectiveFirebaseConfig.hasGoogleSignInConfigured && !state.isAuthBusy,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.height(36.dp),
                             ) {
-                                Text("Google Sign-In", style = MaterialTheme.typography.labelMedium)
+                                Text("Sign in with Google", style = MaterialTheme.typography.labelMedium)
                             }
-                            OutlinedButton(
-                                onClick = onSignInAnonymously,
-                                enabled = state.isFirebaseConfigured && !state.isAuthBusy,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp),
-                            ) {
-                                Text("Anonymous", style = MaterialTheme.typography.labelMedium)
+                            if (!state.effectiveFirebaseConfig.hasGoogleSignInConfigured) {
+                                Text(
+                                    text = "Add a Google Web Client ID in .env or Runtime Config to enable Google Sign-In.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
@@ -666,7 +666,7 @@ fun SettingsScreenContent(
                     }
 
                     Text(
-                        text = "Zero PII in users/{uid} · Local audio URIs stripped · Gemini API key never synced.",
+                        text = "Google Sign-In only · Zero PII in users/{uid} (no email, name, or photo) · Local audio URIs & Gemini API key never synced.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -858,7 +858,7 @@ private fun formatFirebaseConfigSummary(config: FirebaseConfig): String {
         return "Not configured · Local-only archive"
     }
     val project = config.projectId.trim().ifBlank { "Configured" }
-    val authMode = if (config.hasGoogleSignInConfigured) "Google Sign-In ready" else "Anonymous auth"
+    val authMode = if (config.hasGoogleSignInConfigured) "Google Sign-In ready" else "Add Google Web Client ID"
     return "Project: $project · $authMode"
 }
 

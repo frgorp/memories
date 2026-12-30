@@ -38,8 +38,10 @@ import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
@@ -55,7 +57,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,10 +83,13 @@ import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.CustomWorkRequest
 import com.frgorp.memories.ui.LibraryFilter
 import com.frgorp.memories.ui.MemoriesUiState
+import com.frgorp.memories.ui.NoteDraftRequest
 import com.frgorp.memories.ui.components.AiExtrapolationBanner
 import com.frgorp.memories.ui.components.CustomWorkDialog
 import com.frgorp.memories.ui.components.IsbnBadge
+import com.frgorp.memories.ui.components.IsbnScannerSheet
 import com.frgorp.memories.ui.components.LockedVoiceChip
+import com.frgorp.memories.ui.components.NoteEditorDialog
 import com.frgorp.memories.ui.components.PrimarySourceTagRow
 import com.frgorp.memories.ui.components.TranslatorBadge
 import com.frgorp.memories.ui.components.WorkTypeBadge
@@ -109,13 +116,37 @@ fun LibraryScreenContent(
     onOpenAiDisclosure: () -> Unit,
     modifier: Modifier = Modifier,
     onUpdateIsbnQuery: (String) -> Unit = {},
+    onIsbnScanned: (String) -> Unit = {},
+    onLookupIsbn: (String) -> Unit = {},
+    onConsumeCustomWorkPrefill: () -> Unit = {},
+    onClearIsbnLookupState: () -> Unit = {},
+    onSaveOrUpdateNote: (NoteDraftRequest) -> Unit = {},
+    onDismissInfoMessage: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var showNewWorkDialog by remember { mutableStateOf(false) }
+    var prefilledDialogIsbn by remember { mutableStateOf("") }
     var showIsbnSearchBar by remember { mutableStateOf(false) }
+    var showScannerSheet by remember { mutableStateOf(false) }
+    var showNoteEditorDialog by remember { mutableStateOf(false) }
+    var editingNote by remember { mutableStateOf<SavedReference?>(null) }
+
+    val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
     val haptic = LocalHapticFeedback.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    LaunchedEffect(state.pendingCustomWorkPrefill?.requestToken) {
+        val prefill = state.pendingCustomWorkPrefill ?: return@LaunchedEffect
+        prefilledDialogIsbn = prefill.isbn
+        showNewWorkDialog = true
+        onConsumeCustomWorkPrefill()
+    }
+
+    var lastInfoMessage by remember { mutableStateOf(state.infoMessage) }
+    if (!state.infoMessage.isNullOrBlank()) {
+        lastInfoMessage = state.infoMessage
+    }
 
     val normalizedIsbnQuery = remember(state.libraryIsbnQuery) {
         IsbnUtils.normalizeIsbn(state.libraryIsbnQuery)
@@ -209,28 +240,49 @@ fun LibraryScreenContent(
                 label = "SearchToggleTint",
             )
             Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "ARCHIVAL STUDY · SCREENING ROOM",
+                    style = MemoriesTextStyles.archivalOverline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(1.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ARCHIVAL STUDY · SCREENING ROOM",
-                            style = MemoriesTextStyles.archivalOverline,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(1.dp))
-                        Text(
-                            text = "Memories",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                    }
+                    Text(
+                        text = "Memories",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = extended.voiceBrassContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showScannerSheet = true
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCodeScanner,
+                                    contentDescription = "Scan book ISBN",
+                                    tint = extended.onVoiceBrassContainer,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
                         Surface(
                             shape = CircleShape,
                             color = searchButtonBg,
@@ -240,7 +292,7 @@ fun LibraryScreenContent(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showIsbnSearchBar = !showIsbnSearchBar
                                 },
-                                modifier = Modifier.size(40.dp),
+                                modifier = Modifier.size(38.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Search,
@@ -253,24 +305,62 @@ fun LibraryScreenContent(
                         FilledTonalButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                prefilledDialogIsbn = ""
+                                onClearIsbnLookupState()
                                 showNewWorkDialog = true
                             },
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             ),
-                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
                                 contentDescription = null,
                                 modifier = Modifier.size(17.dp),
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "New Work",
                                 style = MaterialTheme.typography.labelLarge,
                             )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = !state.infoMessage.isNullOrBlank(),
+                    enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                    exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = extended.statusSuccessContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = lastInfoMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extended.onStatusSuccessContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onDismissInfoMessage,
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = extended.onStatusSuccessContainer,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("OK", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
@@ -298,23 +388,41 @@ fun LibraryScreenContent(
                                 modifier = Modifier.size(18.dp),
                             )
                         },
-                        trailingIcon = if (state.libraryIsbnQuery.isNotBlank()) {
-                            {
+                        trailingIcon = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (state.libraryIsbnQuery.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onUpdateIsbnQuery("")
+                                        },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Clear search",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onUpdateIsbnQuery("")
+                                        showScannerSheet = true
                                     },
+                                    modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Clear search",
-                                        modifier = Modifier.size(16.dp),
+                                        imageVector = Icons.Outlined.QrCodeScanner,
+                                        contentDescription = "Scan book ISBN",
+                                        tint = extended.voiceBrass,
+                                        modifier = Modifier.size(19.dp),
                                     )
                                 }
                             }
-                        } else {
-                            null
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -517,25 +625,110 @@ fun LibraryScreenContent(
             }
         }
 
-        // Saved Passages & Scenes (if bookmarked)
-        if (filteredSaved.isNotEmpty()) {
+        // First-Class Reading & Viewing Notes section
+        if (!isEmptySearchResult) {
             item(key = "saved_header") {
-                SectionHeading(
-                    overline = "BOOKMARKS",
-                    title = "Saved Passages & Scenes",
-                    trailingText = "${filteredSaved.size} saved",
-                    modifier = Modifier.animateItem(),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .animateItem(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column {
+                        Text(
+                            text = "NOTES & BOOKMARKS",
+                            style = MemoriesTextStyles.archivalOverline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Reading & Viewing Notes",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                editingNote = null
+                                showNoteEditorDialog = true
+                            },
+                        shape = RoundedCornerShape(999.dp),
+                        color = extended.voiceBrassContainer,
+                        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                tint = extended.voiceBrass,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "Add Note",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extended.onVoiceBrassContainer,
+                            )
+                        }
+                    }
+                }
             }
-            items(
-                items = filteredSaved,
-                key = { "saved_${it.id}" },
-            ) { saved ->
-                SavedReferenceCard(
-                    saved = saved,
-                    onDelete = { onDeleteSavedReference(saved.id) },
-                    modifier = Modifier.animateItem(),
-                )
+
+            if (filteredSaved.isEmpty()) {
+                item(key = "notes_empty") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 13.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Bookmark,
+                                contentDescription = null,
+                                tint = extended.voiceBrass,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Save passages, film scenes, or reflections here—stored locally and optionally synced with Google Sign-In.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(
+                    items = filteredSaved,
+                    key = { "saved_${it.id}" },
+                ) { saved ->
+                    SavedReferenceCard(
+                        saved = saved,
+                        onEdit = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            editingNote = saved
+                            showNoteEditorDialog = true
+                        },
+                        onDelete = { onDeleteSavedReference(saved.id) },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
             }
         }
 
@@ -547,11 +740,50 @@ fun LibraryScreenContent(
     if (showNewWorkDialog) {
         CustomWorkDialog(
             settings = state.settings,
-            onDismiss = { showNewWorkDialog = false },
+            onDismiss = {
+                showNewWorkDialog = false
+                prefilledDialogIsbn = ""
+                onClearIsbnLookupState()
+            },
             onCreate = { request ->
                 showNewWorkDialog = false
+                prefilledDialogIsbn = ""
+                onClearIsbnLookupState()
                 onCreateCustomConversation(request)
             },
+            initialIsbn = prefilledDialogIsbn,
+            isbnLookupState = state.isbnLookupState,
+            onLookupIsbn = onLookupIsbn,
+            onClearLookup = onClearIsbnLookupState,
+        )
+    }
+
+    if (showNoteEditorDialog) {
+        NoteEditorDialog(
+            initial = editingNote,
+            onDismiss = {
+                showNoteEditorDialog = false
+                editingNote = null
+            },
+            onSave = { draft ->
+                showNoteEditorDialog = false
+                editingNote = null
+                onSaveOrUpdateNote(draft)
+            },
+        )
+    }
+
+    if (showScannerSheet) {
+        IsbnScannerSheet(
+            onIsbnScanned = { scannedIsbn ->
+                showScannerSheet = false
+                onIsbnScanned(scannedIsbn)
+            },
+            onEnterManually = {
+                showScannerSheet = false
+                showIsbnSearchBar = true
+            },
+            onDismiss = { showScannerSheet = false },
         )
     }
 }
@@ -1026,10 +1258,12 @@ private fun CuratedCreatorCard(
 @Composable
 private fun SavedReferenceCard(
     saved: SavedReference,
+    onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
+    val accent = if (saved.workType == WorkType.BOOK) extended.bookAccent else extended.movieAccent
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -1037,7 +1271,10 @@ private fun SavedReferenceCard(
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .archivalMarginRule(color = accent, insetVertical = 9.dp)
+                .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -1061,28 +1298,56 @@ private fun SavedReferenceCard(
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Edit note",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                IconButton(
                     onClick = onDelete,
                     modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Remove bookmark",
+                        contentDescription = "Remove note",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                 }
             }
             val location = saved.reference.formattedLocation()
-            if (location.isNotEmpty()) {
-                Text(
-                    text = location,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (location.isNotEmpty() || saved.isbn.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (location.isNotEmpty()) {
+                        Text(
+                            text = location,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (saved.isbn.isNotBlank()) {
+                        IsbnBadge(isbn = saved.isbn)
+                    }
+                }
             }
             if (saved.reference.excerptOrPlotline.isNotBlank()) {
                 Text(
-                    text = saved.reference.excerptOrPlotline,
+                    text = if (saved.workType == WorkType.BOOK) {
+                        "“${saved.reference.excerptOrPlotline.trim().trim('"', '“', '”')}”"
+                    } else {
+                        saved.reference.excerptOrPlotline.trim()
+                    },
                     style = if (saved.workType == WorkType.BOOK) {
                         MemoriesTextStyles.passageQuote
                     } else {
@@ -1092,6 +1357,21 @@ private fun SavedReferenceCard(
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (saved.reference.readerQuestionContext.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = saved.reference.readerQuestionContext,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
     }

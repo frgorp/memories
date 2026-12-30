@@ -8,6 +8,7 @@ import com.frgorp.memories.domain.CreatorChatService
 import com.frgorp.memories.domain.CreatorReply
 import com.frgorp.memories.domain.DesignedVoiceResult
 import com.frgorp.memories.domain.GeminiTtsService
+import com.frgorp.memories.domain.IsbnLookupService
 import com.frgorp.memories.domain.MemoriesException
 import com.frgorp.memories.domain.SettingsRepository
 import com.frgorp.memories.domain.VoiceRecognizer
@@ -21,6 +22,7 @@ import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.IsbnBookMetadata
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
 import com.frgorp.memories.model.SavedReference
@@ -182,7 +184,7 @@ class MemoriesViewModelTest {
     @Test
     fun syncableSettingTriggersCloudSyncWhenSignedInButApiKeyNeverSyncs() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-42", email = "reader@example.com"))
+        fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-42"))
 
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
@@ -446,6 +448,130 @@ class MemoriesViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun scannedCuratedIsbnStartsMatchingCuratedEditionWithBanner() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        // Gregory Hays translation of Meditations
+        viewModel.onIsbnScannedFromLibrary("978-0-8129-6825-5")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.destination is MemoriesDestination.Chat)
+        assertEquals("Marcus Aurelius", state.activeConversation?.creator?.name)
+        assertEquals("Gregory Hays", state.activeConversation?.work?.translatorName)
+        assertEquals("9780812968255", state.activeConversation?.work?.normalizedIsbn)
+        assertTrue(state.infoMessage?.contains("Matched curated edition") == true)
+        assertEquals(0, fakeContainer.fakeIsbnLookup.lookupCalls.size)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun scannedNonCuratedIsbnPrefillsCustomWorkAndPopulatesMetadataFromLookup() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeIsbnLookup.nextResult = Result.success(
+            IsbnBookMetadata(
+                isbn = "9780393356250",
+                title = "The Odyssey",
+                authors = listOf("Homer"),
+                publisher = "W. W. Norton",
+                publishedYear = "2018",
+                editionLabel = "W. W. Norton, 2018",
+                originalLanguage = "Ancient Greek",
+                translatorName = "Emily Wilson",
+                sourceLabel = "Open Library",
+            ),
+        )
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.onIsbnScannedFromLibrary("9780393356250")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertNotNull(state.pendingCustomWorkPrefill)
+        assertEquals("978-0-3933-5625-0", state.pendingCustomWorkPrefill?.isbn)
+        assertTrue(state.isbnLookupState is IsbnLookupUiState.Found)
+        val found = state.isbnLookupState as IsbnLookupUiState.Found
+        assertEquals("The Odyssey", found.metadata.title)
+        assertEquals("Emily Wilson", found.metadata.translatorName)
+        assertEquals(listOf("9780393356250"), fakeContainer.fakeIsbnLookup.lookupCalls)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun isbnLookupOfflineOrNullFallsBackCleanlyToManualEntryHint() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeIsbnLookup.nextResult = Result.success(null)
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.lookupBookByIsbn("9780393356250")
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value.isbnLookupState
+        assertTrue(state is IsbnLookupUiState.NotFound)
+        assertTrue((state as IsbnLookupUiState.NotFound).message.contains("fill in book details"))
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun saveOrUpdateNotePersistsWithIsbnAndAutoSyncsWhenSignedInWithGoogle() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-google-notes"))
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.saveOrUpdateNote(
+            NoteDraftRequest(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                creatorName = "Marcus Aurelius",
+                isbn = "978-0-8129-6825-5",
+                sectionOrScene = "Book IV, §3",
+                pageOrTimestamp = "p. 37",
+                excerptOrPlotline = "Retreat into your own mind.",
+                personalReflection = "Compare choridion against Hard's edition.",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, fakeContainer.fakeConversations.savedReferences.value.size)
+        val created = fakeContainer.fakeConversations.savedReferences.value.first()
+        assertEquals("9780812968255", created.isbn)
+        assertEquals("Compare choridion against Hard's edition.", created.reference.readerQuestionContext)
+        assertEquals(1, fakeContainer.fakeCloud.syncReferencesCalls)
+
+        viewModel.saveOrUpdateNote(
+            NoteDraftRequest(
+                existingId = created.id,
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                creatorName = "Marcus Aurelius",
+                isbn = "978-0-8129-6825-5",
+                sectionOrScene = "Book IV, §3",
+                pageOrTimestamp = "p. 37",
+                excerptOrPlotline = "Retreat into your own mind.",
+                personalReflection = "Updated Stoic reflection.",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, fakeContainer.fakeConversations.savedReferences.value.size)
+        assertEquals(
+            "Updated Stoic reflection.",
+            fakeContainer.fakeConversations.savedReferences.value.first().reference.readerQuestionContext,
+        )
+        assertEquals(2, fakeContainer.fakeCloud.syncReferencesCalls)
+
+        collectJob.cancel()
+    }
 }
 
 private class FakeAppContainer : AppContainer {
@@ -459,6 +585,7 @@ private class FakeAppContainer : AppContainer {
     val fakeAudio = FakeAudioPlayer()
     val fakeVoice = FakeVoiceRecognizer()
     val fakeCloud = FakeCloudSyncService()
+    val fakeIsbnLookup = FakeIsbnLookupService()
 
     override val settingsRepository: SettingsRepository = fakeSettings
     override val conversationRepository: ConversationRepository = fakeConversations
@@ -467,6 +594,17 @@ private class FakeAppContainer : AppContainer {
     override val audioPlayer: AudioPlayer = fakeAudio
     override val voiceRecognizer: VoiceRecognizer = fakeVoice
     override val cloudSyncService: CloudSyncService = fakeCloud
+    override val isbnLookupService: IsbnLookupService = fakeIsbnLookup
+}
+
+private class FakeIsbnLookupService : IsbnLookupService {
+    val lookupCalls = mutableListOf<String>()
+    var nextResult: Result<IsbnBookMetadata?> = Result.success(null)
+
+    override suspend fun lookupByIsbn(isbn: String): Result<IsbnBookMetadata?> {
+        lookupCalls.add(isbn)
+        return nextResult
+    }
 }
 
 private class FakeCreatorChatService : CreatorChatService {
@@ -809,6 +947,10 @@ private class FakeConversationRepository : ConversationRepository {
         _saved.update { listOf(reference) + it }
     }
 
+    override suspend fun updateSavedReference(reference: SavedReference) {
+        _saved.update { list -> list.map { if (it.id == reference.id) reference else it } }
+    }
+
     override suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>) = Unit
     override suspend fun deleteSavedReference(referenceId: String) {
         _saved.update { list -> list.filterNot { it.id == referenceId } }
@@ -822,6 +964,7 @@ private class FakeCloudSyncService : CloudSyncService {
     override val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
     override val isConfigured: Boolean = true
     var syncSettingsCalls = 0
+    var syncReferencesCalls = 0
 
     fun setSignedIn(user: AuthUser) {
         _authUser.value = user
@@ -831,9 +974,6 @@ private class FakeCloudSyncService : CloudSyncService {
     override fun reconfigure(config: FirebaseConfig) = Unit
     override suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> =
         Result.success(AuthUser(uid = "uid-google"))
-
-    override suspend fun signInAnonymously(): Result<AuthUser> =
-        Result.success(AuthUser(uid = "uid-anon", isAnonymous = true))
 
     override suspend fun signOut() {
         _authUser.value = null
@@ -848,8 +988,10 @@ private class FakeCloudSyncService : CloudSyncService {
     override suspend fun syncConversations(localConversations: List<Conversation>): Result<List<Conversation>> =
         Result.success(localConversations)
 
-    override suspend fun syncSavedReferences(localReferences: List<SavedReference>): Result<List<SavedReference>> =
-        Result.success(localReferences)
+    override suspend fun syncSavedReferences(localReferences: List<SavedReference>): Result<List<SavedReference>> {
+        syncReferencesCalls++
+        return Result.success(localReferences)
+    }
 
     override suspend fun syncAll(): Result<Unit> = Result.success(Unit)
 }

@@ -66,10 +66,6 @@ class FirebaseCloudSyncServiceTest {
         assertTrue(googleResult.isFailure)
         assertTrue(googleResult.exceptionOrNull() is MemoriesException.FirebaseNotConfigured)
 
-        val anonResult = service.signInAnonymously()
-        assertTrue(anonResult.isFailure)
-        assertTrue(anonResult.exceptionOrNull() is MemoriesException.FirebaseNotConfigured)
-
         // Sync calls degrade cleanly to local-only success without writing to cloud
         assertTrue(service.syncAll().isSuccess)
         assertEquals(SyncStatus.Disabled, service.syncStatus.value)
@@ -142,6 +138,7 @@ class FirebaseCloudSyncServiceTest {
             ),
             savedAtEpochMs = 2_000L,
             updatedAtIso = "2026-12-29T11:40:00Z",
+            isbn = "9780812968255",
         )
         convRepo.saveReference(localRef)
 
@@ -177,6 +174,8 @@ class FirebaseCloudSyncServiceTest {
         val signIn = service.signInWithGoogleIdToken("valid-google-id-token")
         assertTrue(signIn.isSuccess)
         assertEquals("uid-google-1", service.authUser.value?.uid)
+        assertEquals(AuthUser.GOOGLE_PROVIDER_ID, service.authUser.value?.providerId)
+        assertTrue(service.authUser.value?.isGoogleProvider == true)
 
         val syncResult = service.syncAll()
         assertTrue(syncResult.isSuccess)
@@ -235,13 +234,41 @@ class FirebaseCloudSyncServiceTest {
         )
 
         assertTrue(service.isConfigured)
-        assertTrue(service.signInAnonymously().isSuccess)
+        assertTrue(service.signInWithGoogleIdToken("valid-google-id-token").isSuccess)
         assertNotNull(service.authUser.value)
 
         service.reconfigure(FirebaseConfig())
         assertFalse(service.isConfigured)
         assertNull(service.authUser.value)
         assertEquals(SyncStatus.Disabled, service.syncStatus.value)
+    }
+
+    @Test
+    fun rejectsNonGoogleAuthSessionsAndRefusesToSync() = runTest {
+        val backend = FakeCloudSyncBackend()
+        val settingsRepo = FakeSettingsRepository(AppSettings(), validConfig)
+        val convRepo = LocalConversationRepository(tempFolder.newFolder("store-google-only"))
+        val service = FirebaseCloudSyncService(
+            backend = backend,
+            settingsRepository = settingsRepo,
+            conversationRepository = convRepo,
+            initialConfig = validConfig,
+        )
+
+        // Attempt sign-in when backend yields a non-Google (anonymous) session -> rejected
+        backend.nextSignInProviderId = "anonymous"
+        val rejected = service.signInWithGoogleIdToken("non-google-token")
+        assertTrue(rejected.isFailure)
+        assertNull(service.authUser.value)
+        assertTrue(service.syncStatus.value is SyncStatus.Error)
+        assertEquals(1, backend.signOutCount)
+
+        // Stale non-Google session emitted via auth listener -> ignored & never synced
+        backend.emitExternalAuthUser(AuthUser(uid = "uid-password-1", providerId = "password"))
+        assertNull(service.authUser.value)
+        assertEquals(SyncStatus.SignedOut, service.syncStatus.value)
+        assertTrue(service.syncAll().isSuccess)
+        assertTrue(backend.remotePreferences.isEmpty())
     }
 
     @Test
@@ -259,7 +286,7 @@ class FirebaseCloudSyncServiceTest {
             initialConfig = validConfig,
         )
 
-        assertTrue(service.signInAnonymously().isSuccess)
+        assertTrue(service.signInWithGoogleIdToken("valid-google-id-token").isSuccess)
         assertTrue(service.syncAll().isSuccess)
         assertTrue(service.syncStatus.value is SyncStatus.OfflineLocal)
 
@@ -304,9 +331,16 @@ class FirebaseCloudSyncServiceTest {
         private var signedInUser: AuthUser? = null
 
         var failNextFetchWith: Exception? = null
+        var nextSignInProviderId: String = AuthUser.GOOGLE_PROVIDER_ID
+        var signOutCount: Int = 0
         val remotePreferences = mutableMapOf<String, Map<String, Any?>>()
         val remoteConversations = mutableMapOf<String, MutableMap<String, Map<String, Any?>>>()
         val remoteReferences = mutableMapOf<String, MutableMap<String, Map<String, Any?>>>()
+
+        fun emitExternalAuthUser(user: AuthUser?) {
+            signedInUser = user
+            authListener?.invoke(user)
+        }
 
         override val isConfigured: Boolean
             get() = activeConfig.isConfigured
@@ -329,23 +363,15 @@ class FirebaseCloudSyncServiceTest {
         override suspend fun signInWithGoogleIdToken(idToken: String): AuthUser {
             val user = AuthUser(
                 uid = "uid-google-1",
-                email = "reader@example.com",
-                displayName = "Reader",
-                isAnonymous = false,
+                providerId = nextSignInProviderId,
             )
             signedInUser = user
             authListener?.invoke(user)
             return user
         }
 
-        override suspend fun signInAnonymously(): AuthUser {
-            val user = AuthUser(uid = "uid-anon-1", isAnonymous = true)
-            signedInUser = user
-            authListener?.invoke(user)
-            return user
-        }
-
         override suspend fun signOut() {
+            signOutCount += 1
             signedInUser = null
             authListener?.invoke(null)
         }

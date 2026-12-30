@@ -16,6 +16,8 @@ import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.IsbnBookMetadata
+import com.frgorp.memories.model.IsbnUtils
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SpeakerPerspective
@@ -47,6 +49,39 @@ import java.time.Instant
 import java.util.UUID
 
 /**
+ * Bibliographic lookup state for scanned or manually entered book ISBNs.
+ */
+sealed interface IsbnLookupUiState {
+    data object Idle : IsbnLookupUiState
+    data class Loading(val isbn: String) : IsbnLookupUiState
+    data class Found(val metadata: IsbnBookMetadata) : IsbnLookupUiState
+    data class NotFound(val isbn: String, val message: String) : IsbnLookupUiState
+}
+
+/**
+ * One-shot prefill payload opening `+ New Work` in Book mode after scanning a non-curated ISBN.
+ */
+data class CustomWorkPrefill(
+    val isbn: String = "",
+    val requestToken: Long = 0L,
+)
+
+/**
+ * Draft payload for creating or editing a Reading or Viewing Note ([SavedReference]).
+ */
+data class NoteDraftRequest(
+    val existingId: String? = null,
+    val workType: WorkType = WorkType.BOOK,
+    val workTitle: String,
+    val creatorName: String = "",
+    val isbn: String = "",
+    val sectionOrScene: String = "",
+    val pageOrTimestamp: String = "",
+    val excerptOrPlotline: String = "",
+    val personalReflection: String = "",
+)
+
+/**
  * Immutable UDF state rendered by [MemoriesApp] and its stateless screen composables.
  */
 data class MemoriesUiState(
@@ -66,6 +101,9 @@ data class MemoriesUiState(
     val isVoiceRecognizerAvailable: Boolean = false,
     val composerText: String = "",
     val isGeneratingReply: Boolean = false,
+    val isDesigningVoice: Boolean = false,
+    val pendingCustomWorkPrefill: CustomWorkPrefill? = null,
+    val isbnLookupState: IsbnLookupUiState = IsbnLookupUiState.Idle,
     val chatError: String? = null,
     val infoMessage: String? = null,
     val authError: String? = null,
@@ -102,6 +140,9 @@ private data class LocalTransientState(
     val libraryIsbnQuery: String = "",
     val composerText: String = "",
     val isGeneratingReply: Boolean = false,
+    val isDesigningVoice: Boolean = false,
+    val pendingCustomWorkPrefill: CustomWorkPrefill? = null,
+    val isbnLookupState: IsbnLookupUiState = IsbnLookupUiState.Idle,
     val chatError: String? = null,
     val infoMessage: String? = null,
     val authError: String? = null,
@@ -119,6 +160,7 @@ class MemoriesViewModel(
 
     private val transient = MutableStateFlow(LocalTransientState())
     private var activeTtsJob: Job? = null
+    private var activeIsbnLookupJob: Job? = null
     private var lastHandledVoiceFinalKey: String? = null
 
     private val coreFlows = combine(
@@ -167,6 +209,9 @@ class MemoriesViewModel(
             isVoiceRecognizerAvailable = container.voiceRecognizer.isAvailable,
             composerText = core.local.composerText,
             isGeneratingReply = core.local.isGeneratingReply,
+            isDesigningVoice = core.local.isDesigningVoice,
+            pendingCustomWorkPrefill = core.local.pendingCustomWorkPrefill,
+            isbnLookupState = core.local.isbnLookupState,
             chatError = core.local.chatError,
             infoMessage = core.local.infoMessage,
             authError = core.local.authError,
@@ -290,6 +335,130 @@ class MemoriesViewModel(
         transient.update { it.copy(libraryIsbnQuery = query) }
     }
 
+    /**
+     * Handles an ISBN captured via the camera scanner from the Library screen:
+     * 1. Reopens an existing conversation matching that normalized ISBN when present.
+     * 2. Otherwise starts a curated book edition conversation when [CuratedCatalog.findBookByIsbn] matches.
+     * 3. Otherwise opens `+ New Work` in Book mode prefilled with the formatted ISBN and triggers
+     *    automatic Open Library / Google Books metadata lookup.
+     */
+    fun onIsbnScannedFromLibrary(rawIsbn: String) {
+        val normalized = IsbnUtils.extractIsbnFromBarcode(rawIsbn)
+            ?: IsbnUtils.normalizeIsbn(rawIsbn)
+        if (normalized.isEmpty()) return
+
+        val existingConversation = container.conversationRepository.conversations.value.firstOrNull {
+            it.work.workType == WorkType.BOOK && it.work.normalizedIsbn == normalized
+        }
+        if (existingConversation != null) {
+            stopActiveVoiceCapture()
+            transient.update {
+                it.copy(
+                    destination = MemoriesDestination.Chat(existingConversation.id),
+                    composerText = "",
+                    chatError = null,
+                    localVoiceError = null,
+                    infoMessage = "Opened ${existingConversation.work.title} (ISBN ${IsbnUtils.formatIsbnDisplay(normalized)}).",
+                )
+            }
+            return
+        }
+
+        val curatedMatch = CuratedCatalog.findBookByIsbn(normalized)
+        if (curatedMatch != null) {
+            startCuratedConversation(
+                creator = curatedMatch.creator,
+                work = curatedMatch.work,
+                bannerMessage = "Matched curated edition: ${curatedMatch.work.title} (ISBN ${curatedMatch.formattedIsbn}).",
+            )
+            return
+        }
+
+        val formatted = IsbnUtils.formatIsbnDisplay(normalized)
+        transient.update {
+            it.copy(
+                pendingCustomWorkPrefill = CustomWorkPrefill(
+                    isbn = formatted,
+                    requestToken = System.nanoTime(),
+                ),
+            )
+        }
+        lookupBookByIsbn(normalized)
+    }
+
+    /**
+     * Queries [AppContainer.isbnLookupService] (Open Library / Google Books) to prefill book
+     * metadata for a scanned or manually typed ISBN-10 / ISBN-13.
+     */
+    fun lookupBookByIsbn(rawIsbn: String) {
+        activeIsbnLookupJob?.cancel()
+        val normalized = IsbnUtils.extractIsbnFromBarcode(rawIsbn)
+            ?: IsbnUtils.normalizeIsbn(rawIsbn)
+        if (!IsbnUtils.isValidIsbn(normalized)) {
+            transient.update {
+                it.copy(
+                    isbnLookupState = IsbnLookupUiState.NotFound(
+                        isbn = rawIsbn.trim(),
+                        message = "Enter a valid 10- or 13-digit ISBN to look up.",
+                    ),
+                )
+            }
+            return
+        }
+
+        val formatted = IsbnUtils.formatIsbnDisplay(normalized)
+        transient.update {
+            it.copy(isbnLookupState = IsbnLookupUiState.Loading(formatted))
+        }
+
+        activeIsbnLookupJob = viewModelScope.launch {
+            val result = container.isbnLookupService.lookupByIsbn(normalized)
+            result.fold(
+                onSuccess = { metadata ->
+                    if (metadata != null && (metadata.title.isNotBlank() || metadata.authors.isNotEmpty())) {
+                        transient.update {
+                            it.copy(isbnLookupState = IsbnLookupUiState.Found(metadata))
+                        }
+                    } else {
+                        transient.update {
+                            it.copy(
+                                isbnLookupState = IsbnLookupUiState.NotFound(
+                                    isbn = formatted,
+                                    message = "ISBN captured — fill in book details.",
+                                ),
+                            )
+                        }
+                    }
+                },
+                onFailure = {
+                    transient.update {
+                        it.copy(
+                            isbnLookupState = IsbnLookupUiState.NotFound(
+                                isbn = formatted,
+                                message = "ISBN captured — fill in book details.",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun consumeCustomWorkPrefill() {
+        transient.update { it.copy(pendingCustomWorkPrefill = null) }
+    }
+
+    fun clearIsbnLookupState() {
+        activeIsbnLookupJob?.cancel()
+        activeIsbnLookupJob = null
+        transient.update {
+            it.copy(
+                pendingCustomWorkPrefill = null,
+                isbnLookupState = IsbnLookupUiState.Idle,
+            )
+        }
+    }
+
     fun dismissInfoMessage() {
         transient.update { it.copy(infoMessage = null) }
     }
@@ -310,6 +479,7 @@ class MemoriesViewModel(
         creator: CreatorPersona,
         work: WorkContext = creator.defaultWorks.first(),
         initialReference: ContextReference? = null,
+        bannerMessage: String? = null,
     ) {
         viewModelScope.launch {
             val conversationId = UUID.randomUUID().toString()
@@ -344,6 +514,7 @@ class MemoriesViewModel(
                     composerText = "",
                     chatError = null,
                     localVoiceError = null,
+                    infoMessage = bannerMessage ?: it.infoMessage,
                 )
             }
             triggerBackgroundConversationSync()
@@ -511,10 +682,70 @@ class MemoriesViewModel(
                 reference = reference,
                 savedAtEpochMs = now,
                 updatedAtIso = Instant.ofEpochMilli(now).toString(),
+                isbn = if (conversation.work.workType == WorkType.BOOK) conversation.work.normalizedIsbn else "",
             )
             container.conversationRepository.saveReference(saved)
             val label = if (conversation.work.workType == WorkType.BOOK) "Passage" else "Scene"
-            transient.update { it.copy(infoMessage = "$label bookmarked to your archive.") }
+            val section = if (conversation.work.workType == WorkType.BOOK) "Reading Notes" else "Viewing Notes"
+            transient.update { it.copy(infoMessage = "$label saved to $section.") }
+            triggerBackgroundReferenceSync()
+        }
+    }
+
+    /**
+     * Creates or updates a first-class Reading or Viewing Note ([SavedReference]), persisting
+     * locally first and automatically syncing to Cloud Firestore when signed in with Google.
+     */
+    fun saveOrUpdateNote(draft: NoteDraftRequest) {
+        val cleanTitle = draft.workTitle.trim()
+        if (cleanTitle.isEmpty()) return
+
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val nowIso = Instant.ofEpochMilli(now).toString()
+            val cleanCreator = draft.creatorName.trim().ifBlank {
+                if (draft.workType == WorkType.BOOK) "Unknown Author" else "Unknown Director"
+            }
+            val normalizedIsbn = if (draft.workType == WorkType.BOOK) {
+                IsbnUtils.normalizeIsbn(draft.isbn)
+            } else {
+                ""
+            }
+            val contextRef = ContextReference(
+                workType = draft.workType,
+                workTitle = cleanTitle,
+                sectionOrScene = draft.sectionOrScene.trim(),
+                pageOrTimestamp = draft.pageOrTimestamp.trim(),
+                excerptOrPlotline = draft.excerptOrPlotline.trim(),
+                readerQuestionContext = draft.personalReflection.trim(),
+            )
+            val existing = draft.existingId?.let { id ->
+                container.conversationRepository.savedReferences.value.firstOrNull { it.id == id }
+            }
+            if (existing != null) {
+                val updated = existing.copy(
+                    creatorName = cleanCreator,
+                    workType = draft.workType,
+                    reference = contextRef,
+                    updatedAtIso = nowIso,
+                    isbn = normalizedIsbn,
+                )
+                container.conversationRepository.updateSavedReference(updated)
+                transient.update { it.copy(infoMessage = "Note updated.") }
+            } else {
+                val created = SavedReference(
+                    id = UUID.randomUUID().toString(),
+                    creatorId = "note-${draft.workType.name.lowercase()}-${cleanCreator.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')}",
+                    creatorName = cleanCreator,
+                    workType = draft.workType,
+                    reference = contextRef,
+                    savedAtEpochMs = now,
+                    updatedAtIso = nowIso,
+                    isbn = normalizedIsbn,
+                )
+                container.conversationRepository.saveReference(created)
+                transient.update { it.copy(infoMessage = "Note saved to your archive.") }
+            }
             triggerBackgroundReferenceSync()
         }
     }
@@ -668,7 +899,7 @@ class MemoriesViewModel(
         activeTtsJob?.cancel()
         activeTtsJob = null
         container.audioPlayer.stop()
-        transient.update { it.copy(localAudioOverride = null) }
+        transient.update { it.copy(localAudioOverride = null, isDesigningVoice = false) }
     }
 
     private fun speakMessage(
@@ -747,11 +978,16 @@ class MemoriesViewModel(
                     } else {
                         conversation.creator
                     }
-                    val designResult = container.geminiTtsService.designPromptedVoice(
-                        creator = designCreator,
-                        voiceProfile = voiceProfile,
-                        apiKey = effectiveApiKey,
-                    )
+                    transient.update { it.copy(isDesigningVoice = true) }
+                    val designResult = try {
+                        container.geminiTtsService.designPromptedVoice(
+                            creator = designCreator,
+                            voiceProfile = voiceProfile,
+                            apiKey = effectiveApiKey,
+                        )
+                    } finally {
+                        transient.update { it.copy(isDesigningVoice = false) }
+                    }
                     designResult.onSuccess { designed ->
                         persistVoiceDesign(designed.voiceId, designed.expiresAtIso)
                         voiceProfile = voiceProfile.copy(
@@ -840,7 +1076,7 @@ class MemoriesViewModel(
                     },
                 )
             } catch (e: CancellationException) {
-                transient.update { it.copy(localAudioOverride = null) }
+                transient.update { it.copy(localAudioOverride = null, isDesigningVoice = false) }
                 throw e
             }
         }
@@ -1078,29 +1314,6 @@ class MemoriesViewModel(
         }
     }
 
-    fun signInAnonymously() {
-        viewModelScope.launch {
-            transient.update { it.copy(isAuthBusy = true, authError = null) }
-            val result = container.cloudSyncService.signInAnonymously()
-            result.fold(
-                onSuccess = {
-                    transient.update {
-                        it.copy(isAuthBusy = false, infoMessage = "Signed in anonymously. Syncing archive…")
-                    }
-                    syncNow()
-                },
-                onFailure = { err ->
-                    transient.update {
-                        it.copy(
-                            isAuthBusy = false,
-                            authError = err.message ?: "Anonymous Sign-In failed.",
-                        )
-                    }
-                },
-            )
-        }
-    }
-
     fun signOut() {
         viewModelScope.launch {
             transient.update { it.copy(isAuthBusy = true, authError = null) }
@@ -1170,6 +1383,7 @@ class MemoriesViewModel(
 
     override fun onCleared() {
         activeTtsJob?.cancel()
+        activeIsbnLookupJob?.cancel()
         container.audioPlayer.stop()
         container.voiceRecognizer.cancel()
         super.onCleared()

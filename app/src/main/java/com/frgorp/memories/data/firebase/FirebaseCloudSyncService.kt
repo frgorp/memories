@@ -42,8 +42,6 @@ internal interface CloudSyncBackend {
 
     suspend fun signInWithGoogleIdToken(idToken: String): AuthUser
 
-    suspend fun signInAnonymously(): AuthUser
-
     suspend fun signOut()
 
     suspend fun fetchPreferences(uid: String): Map<String, Any?>?
@@ -92,7 +90,13 @@ internal class AndroidFirebaseBackend(
             }
             val auth = runtimeManager.getAuth() ?: return false
             val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-                onAuthStateChanged(firebaseAuth.currentUser?.toAuthUser())
+                val rawUser = firebaseAuth.currentUser
+                if (rawUser != null && !rawUser.isGoogleSignedIn()) {
+                    runCatching { firebaseAuth.signOut() }
+                    onAuthStateChanged(null)
+                } else {
+                    onAuthStateChanged(rawUser?.toGoogleAuthUserOrNull())
+                }
             }
             auth.addAuthStateListener(listener)
             attachedAuth = auth
@@ -101,22 +105,31 @@ internal class AndroidFirebaseBackend(
         }
     }
 
-    override fun currentUser(): AuthUser? =
-        runtimeManager.getAuth()?.currentUser?.toAuthUser()
+    override fun currentUser(): AuthUser? {
+        val auth = runtimeManager.getAuth() ?: return null
+        val rawUser = auth.currentUser ?: return null
+        if (!rawUser.isGoogleSignedIn()) {
+            runCatching { auth.signOut() }
+            return null
+        }
+        return rawUser.toGoogleAuthUserOrNull()
+    }
 
     override suspend fun signInWithGoogleIdToken(idToken: String): AuthUser {
         val auth = requireAuth()
         val credential = GoogleAuthProvider.getCredential(idToken, null)
         val result = auth.signInWithCredential(credential).await()
-        return (result.user ?: auth.currentUser)?.toAuthUser()
+        val rawUser = result.user ?: auth.currentUser
             ?: throw MemoriesException.SyncError("Firebase Google Sign-In completed without a user.")
-    }
-
-    override suspend fun signInAnonymously(): AuthUser {
-        val auth = requireAuth()
-        val result = auth.signInAnonymously().await()
-        return (result.user ?: auth.currentUser)?.toAuthUser()
-            ?: throw MemoriesException.SyncError("Firebase anonymous sign-in completed without a user.")
+        val googleUser = rawUser.toGoogleAuthUserOrNull()
+        if (googleUser == null) {
+            runCatching { auth.signOut() }
+            throw MemoriesException.SyncError(
+                message = "Only Google Sign-In is supported for Memories cloud sync.",
+                isRetryable = false,
+            )
+        }
+        return googleUser
     }
 
     override suspend fun signOut() {
@@ -227,13 +240,22 @@ internal class AndroidFirebaseBackend(
         authStateListener = null
     }
 
-    private fun FirebaseUser.toAuthUser(): AuthUser = AuthUser(
-        uid = uid,
-        email = email,
-        displayName = displayName,
-        photoUrl = photoUrl?.toString(),
-        isAnonymous = isAnonymous,
-    )
+    private fun FirebaseUser.isGoogleSignedIn(): Boolean =
+        !isAnonymous && providerData.any { info ->
+            info.providerId == GoogleAuthProvider.PROVIDER_ID
+        }
+
+    /**
+     * Projects [FirebaseUser] down to a zero-PII [AuthUser] carrying only UID + Google provider ID.
+     * Email, display name, phone number, and photo URL are intentionally never accessed or stored.
+     */
+    private fun FirebaseUser.toGoogleAuthUserOrNull(): AuthUser? {
+        if (!isGoogleSignedIn()) return null
+        return AuthUser(
+            uid = uid,
+            providerId = AuthUser.GOOGLE_PROVIDER_ID,
+        )
+    }
 }
 
 /**
@@ -300,12 +322,12 @@ class FirebaseCloudSyncService internal constructor(
             _syncStatus.value = SyncStatus.Disabled
             return
         }
-        val current = backend.currentUser()
+        val current = backend.currentUser()?.takeIf { it.isGoogleProvider }
         _authUser.value = current
         _syncStatus.value = if (current == null) {
             SyncStatus.SignedOut
         } else {
-            SyncStatus.OfflineLocal("Signed in — ready to sync")
+            SyncStatus.OfflineLocal("Signed in with Google — ready to sync")
         }
     }
 
@@ -325,32 +347,23 @@ class FirebaseCloudSyncService internal constructor(
         }
         return try {
             val user = backend.signInWithGoogleIdToken(trimmed)
+            if (!user.isGoogleProvider) {
+                runCatching { backend.signOut() }
+                _authUser.value = null
+                val error = MemoriesException.SyncError(
+                    message = "Only Google Sign-In is supported for Memories cloud sync.",
+                    isRetryable = false,
+                )
+                _syncStatus.value = SyncStatus.Error(error.message, isRetryable = false)
+                return Result.failure(error)
+            }
             _authUser.value = user
-            _syncStatus.value = SyncStatus.OfflineLocal("Signed in — ready to sync")
+            _syncStatus.value = SyncStatus.OfflineLocal("Signed in with Google — ready to sync")
             Result.success(user)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val mapped = mapSyncFailure("Google Sign-In failed", e)
-            _syncStatus.value = SyncStatus.Error(mapped.message, mapped.isRetryable)
-            Result.failure(mapped)
-        }
-    }
-
-    override suspend fun signInAnonymously(): Result<AuthUser> {
-        if (!isConfigured) {
-            _syncStatus.value = SyncStatus.Disabled
-            return Result.failure(MemoriesException.FirebaseNotConfigured())
-        }
-        return try {
-            val user = backend.signInAnonymously()
-            _authUser.value = user
-            _syncStatus.value = SyncStatus.OfflineLocal("Signed in anonymously — ready to sync")
-            Result.success(user)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val mapped = mapSyncFailure("Anonymous Firebase sign-in failed", e)
             _syncStatus.value = SyncStatus.Error(mapped.message, mapped.isRetryable)
             Result.failure(mapped)
         }
@@ -541,8 +554,13 @@ class FirebaseCloudSyncService internal constructor(
         return mergeResult.merged
     }
 
-    private fun resolveSignedInUser(): AuthUser? {
+    private suspend fun resolveSignedInUser(): AuthUser? {
         val current = _authUser.value ?: backend.currentUser()
+        if (current != null && !current.isGoogleProvider) {
+            runCatching { backend.signOut() }
+            _authUser.value = null
+            return null
+        }
         if (current != null && _authUser.value != current) {
             _authUser.value = current
         }
@@ -550,13 +568,14 @@ class FirebaseCloudSyncService internal constructor(
     }
 
     private fun handleAuthStateChanged(user: AuthUser?) {
-        _authUser.value = user
+        val validGoogleUser = user?.takeIf { it.isGoogleProvider }
+        _authUser.value = validGoogleUser
         if (!isConfigured) {
             _syncStatus.value = SyncStatus.Disabled
-        } else if (user == null) {
+        } else if (validGoogleUser == null) {
             _syncStatus.value = SyncStatus.SignedOut
         } else if (_syncStatus.value is SyncStatus.SignedOut || _syncStatus.value is SyncStatus.Disabled) {
-            _syncStatus.value = SyncStatus.OfflineLocal("Signed in — ready to sync")
+            _syncStatus.value = SyncStatus.OfflineLocal("Signed in with Google — ready to sync")
         }
     }
 

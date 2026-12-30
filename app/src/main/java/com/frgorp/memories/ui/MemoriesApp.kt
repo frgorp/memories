@@ -238,8 +238,14 @@ fun MemoriesApp(
                             onCreateCustomConversation = viewModel::createCustomConversation,
                             onDeleteSavedReference = viewModel::deleteSavedReference,
                             onOpenAiDisclosure = viewModel::navigateToSettings,
-                            onUpdateIsbnQuery = viewModel::updateLibraryIsbnQuery,
                             modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                            onUpdateIsbnQuery = viewModel::updateLibraryIsbnQuery,
+                            onIsbnScanned = viewModel::onIsbnScannedFromLibrary,
+                            onLookupIsbn = viewModel::lookupBookByIsbn,
+                            onConsumeCustomWorkPrefill = viewModel::consumeCustomWorkPrefill,
+                            onClearIsbnLookupState = viewModel::clearIsbnLookupState,
+                            onSaveOrUpdateNote = viewModel::saveOrUpdateNote,
+                            onDismissInfoMessage = viewModel::dismissInfoMessage,
                         )
                     }
 
@@ -286,9 +292,10 @@ fun MemoriesApp(
                                 onStopAudio = viewModel::stopAudioPlayback,
                                 onDismissChatError = viewModel::dismissChatError,
                                 onDismissInfoMessage = viewModel::dismissInfoMessage,
+                                modifier = Modifier.fillMaxSize(),
+                                isDesigningVoice = uiState.isDesigningVoice,
                                 onSelectSpeakerPerspective = viewModel::selectSpeakerPerspective,
                                 onAskPerspectiveAboutPassage = viewModel::askPerspectiveAboutCurrentPassage,
-                                modifier = Modifier.fillMaxSize(),
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize())
@@ -308,7 +315,6 @@ fun MemoriesApp(
                             onSelectAccentIntensity = viewModel::updateAccentIntensity,
                             onTogglePromptedVoiceDesign = viewModel::updateUsePromptedVoiceDesign,
                             onSignInWithGoogle = viewModel::signInWithGoogle,
-                            onSignInAnonymously = viewModel::signInAnonymously,
                             onSyncNow = viewModel::syncNow,
                             onSignOut = viewModel::signOut,
                             onApplyFirebaseOverride = viewModel::updateFirebaseConfigOverride,

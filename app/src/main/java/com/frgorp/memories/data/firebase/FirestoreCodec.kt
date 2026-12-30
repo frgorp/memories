@@ -28,11 +28,18 @@ import com.frgorp.memories.model.WorkType
  */
 object FirestoreCodec {
 
-    /** Keys that must NEVER appear anywhere in any serialized Firestore payload. */
+    /** Keys that must NEVER appear anywhere in any serialized Firestore payload (secrets, device paths, PII). */
     val FORBIDDEN_CLOUD_KEYS: Set<String> = setOf(
         "geminiApiKey",
         "firebaseConfigOverride",
         "localAudioPath",
+        "email",
+        "displayName",
+        "photoUrl",
+        "phoneNumber",
+        "userName",
+        "userEmail",
+        "fullName",
     )
 
     /**
@@ -186,6 +193,7 @@ object FirestoreCodec {
         "reference" to toFirestoreMap(reference.reference),
         "savedAtEpochMs" to reference.savedAtEpochMs,
         "updatedAtIso" to reference.updatedAtIso,
+        "isbn" to reference.isbn,
     )
 
     fun fromFirestoreReferenceMap(data: Map<String, Any?>): SavedReference? {
@@ -203,6 +211,7 @@ object FirestoreCodec {
             reference = contextRef,
             savedAtEpochMs = data.longOrDefault("savedAtEpochMs", 0L),
             updatedAtIso = data.stringOrDefault("updatedAtIso", ""),
+            isbn = data.stringOrDefault("isbn", ""),
         )
     }
 

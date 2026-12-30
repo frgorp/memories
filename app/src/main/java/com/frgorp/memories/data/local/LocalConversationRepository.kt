@@ -344,8 +344,35 @@ class LocalConversationRepository(
 
     override suspend fun saveReference(reference: SavedReference) {
         mutex.withLock {
-            val updated = (listOf(reference) + _savedReferences.value.filterNot { it.id == reference.id })
-                .sortedByDescending { it.savedAtEpochMs }
+            val now = clock()
+            val stamped = reference.copy(
+                savedAtEpochMs = if (reference.savedAtEpochMs > 0L) reference.savedAtEpochMs else now.toEpochMilli(),
+                updatedAtIso = reference.updatedAtIso.trim().ifEmpty { now.toString() },
+            )
+            val updated = sortReferences(
+                listOf(stamped) + _savedReferences.value.filterNot { it.id == stamped.id },
+            )
+            persistReferences(updated)
+            _savedReferences.value = updated
+        }
+    }
+
+    override suspend fun updateSavedReference(reference: SavedReference) {
+        mutex.withLock {
+            val now = clock()
+            val existing = _savedReferences.value.firstOrNull { it.id == reference.id }
+            val preservedSavedAt = when {
+                existing != null && existing.savedAtEpochMs > 0L -> existing.savedAtEpochMs
+                reference.savedAtEpochMs > 0L -> reference.savedAtEpochMs
+                else -> now.toEpochMilli()
+            }
+            val stamped = reference.copy(
+                savedAtEpochMs = preservedSavedAt,
+                updatedAtIso = now.toString(),
+            )
+            val updated = sortReferences(
+                listOf(stamped) + _savedReferences.value.filterNot { it.id == stamped.id },
+            )
             persistReferences(updated)
             _savedReferences.value = updated
         }
@@ -373,6 +400,13 @@ class LocalConversationRepository(
         }
     }
 
+    private fun sortReferences(references: List<SavedReference>): List<SavedReference> =
+        references.sortedWith(
+            compareByDescending<SavedReference> { SyncMergeEngine.effectiveReferenceUpdatedEpochMs(it) }
+                .thenByDescending { it.savedAtEpochMs }
+                .thenBy { it.id },
+        )
+
     private fun loadConversationsFromDisk(): List<Conversation> {
         val file = conversationsFile
         if (!file.isFile) return emptyList()
@@ -386,8 +420,7 @@ class LocalConversationRepository(
         val file = referencesFile
         if (!file.isFile) return emptyList()
         return runCatching {
-            json.decodeFromString<List<SavedReference>>(file.readText(Charsets.UTF_8))
-                .sortedByDescending { it.savedAtEpochMs }
+            sortReferences(json.decodeFromString<List<SavedReference>>(file.readText(Charsets.UTF_8)))
         }.getOrDefault(emptyList())
     }
 
