@@ -68,6 +68,7 @@ enum class PrimarySourceType(val displayLabel: String) {
     TRANSLATOR_NOTES("Translator Introduction / Notes"),
     FOREWORD_OR_INTRODUCTION("Foreword / Introduction"),
     ORIGINAL_LANGUAGE_TEXT("Original-Language Text / Lexicon"),
+    SECONDARY_SCHOLARLY("Secondary Historical / Scholarly Source (Lower Weight)"),
     EXTRAPOLATION_FROM_CORPUS("Extrapolation from Primary Corpus"),
 }
 

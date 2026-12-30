@@ -773,4 +773,37 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(prologuePrompt.contains("You did NOT write the main body of \"The Prince\""))
         assertTrue(prologuePrompt.contains("composed the Prologue to frame, contextualize, and introduce"))
     }
+
+    @Test
+    fun promptsAllowCredibleThirdPartySourcesAtStrictlyLowerWeightThanPrimarySources() {
+        val (socrates, apology) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Socrates",
+            workTitle = "Apology",
+            eraAndOrigin = "5th-century BCE Athens, Greece",
+            lifespan = "470 BCE–399 BCE",
+        )
+        val bookPrompt = builder.buildSystemPrompt(socrates, apology, strictPrimarySourceMode = true)
+        assertTrue(bookPrompt.contains("Primary Sources Hold Dominant Weight"))
+        assertTrue(bookPrompt.contains("Credible Third-Party Sources Allowed ONLY at Much Lower Weight"))
+        assertTrue(bookPrompt.contains("ancient or sparsely documented figure with little surviving primary text"))
+        assertTrue(bookPrompt.contains("DRAMATICALLY LESS WEIGHT"))
+        assertTrue(bookPrompt.contains("SECONDARY_SCHOLARLY"))
+        assertTrue(bookPrompt.contains("Reddit"))
+
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
+        val moviePrompt = builder.buildSystemPrompt(kurosawa, kurosawa.defaultWorks.first(), strictPrimarySourceMode = true)
+        assertTrue(moviePrompt.contains("Primary Sources Hold Dominant Weight"))
+        assertTrue(moviePrompt.contains("Credible Third-Party Sources Allowed ONLY at Much Lower Weight"))
+        assertTrue(moviePrompt.contains("SECONDARY_SCHOLARLY"))
+
+        val clubPrompt = builder.buildBookClubSystemPrompt(
+            work = apology,
+            participants = listOf(socrates, TestFixtures.findById("seneca-the-younger")!!),
+            targetParticipantIds = listOf(socrates.id),
+        )
+        assertTrue(clubPrompt.contains("PRIMARY-SOURCE PRIORITY & LOWER-WEIGHT THIRD-PARTY SOURCES"))
+        assertTrue(clubPrompt.contains("DRAMATICALLY LESS WEIGHT"))
+        assertTrue(clubPrompt.contains("SECONDARY_SCHOLARLY"))
+    }
 }

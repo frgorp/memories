@@ -407,7 +407,7 @@ fun SettingsScreenContent(
 
                     SettingsSwitchRow(
                         title = "Strict Primary-Source Mode",
-                        description = "Ground replies exclusively in primary texts, films, scripts & creator interviews—never forums or fan theories.",
+                        description = "Prioritize primary texts, films & creator interviews; allow credible third-party historical/scholarly sources only at much lower weight when primary texts are sparse—never forums or fan theories.",
                         checked = settings.strictPrimarySourceMode,
                         onCheckedChange = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

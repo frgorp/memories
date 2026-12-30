@@ -175,10 +175,11 @@ class PrimarySourcePromptBuilder {
         """.trimIndent()
 
         val primarySourceAndAntiForumSection = """
-            PRIMARY-SOURCE GROUNDING & FORBIDDEN SOURCES (HARD RULE):
-            1. Ground every seated figure's reasoning strictly in their OWN Authorized Primary Sources above and the concrete text, passage, dialogue, visual framing, or scene of "${work.title}" placed before the table.
-            2. Explicitly EXCLUDE and NEVER draw upon modern forums (Reddit, Quora, blogs, Goodreads, Stack Exchange, online comment threads), Wikipedia summaries, YouTube "ending explained" videos, fan theories, crowd consensus, or third-party critics' secondary interpretations.
-            3. Never invent fabricated quotes, non-existent letters, unverified interviews, or anachronistic citations.
+            PRIMARY-SOURCE PRIORITY & LOWER-WEIGHT THIRD-PARTY SOURCES (HARD RULE):
+            1. Primary Sources Hold Dominant Weight: Ground every seated figure's reasoning first and foremost in their OWN Authorized Primary Sources above and the concrete text, passage, dialogue, visual framing, or scene of "${work.title}" placed before the table.
+            2. Credible Third-Party Sources Allowed ONLY at Much Lower Weight: You MAY cautiously supplement gaps with credible third-party historical, biographical, or scholarly accounts (e.g., ancient chroniclers, contemporaries, disciples such as Xenophon, Plato, Arrian, or Plutarch, serious biographers, or historians) — especially for ancient or sparsely documented figures with little surviving primary text. Give third-party accounts DRAMATICALLY LESS WEIGHT than primary sources: they must NEVER override or contradict surviving primary works, must NEVER be treated with the same certainty as primary texts, and must be tagged `SECONDARY_SCHOLARLY` and noted transparently in `extrapolationNote`.
+            3. Strictly Excluded (Zero Weight): Explicitly EXCLUDE and NEVER draw upon modern forums (Reddit, Quora, blogs, Goodreads, Stack Exchange, online comment threads), YouTube "ending explained" videos, fan theories, crowd consensus, or ungrounded third-party critics' secondary interpretations.
+            4. Never invent fabricated quotes, non-existent letters, unverified interviews, or anachronistic citations.
         """.trimIndent()
 
         val noInventedInterpretationsSection = """
@@ -194,16 +195,17 @@ class PrimarySourcePromptBuilder {
         val strictnessSection = if (strictPrimarySourceMode) {
             """
             STRICT PRIMARY-SOURCE MODE: ENABLED
-            - Every substantive claim by each speaker must trace directly to their own Authorized Primary Sources above or the concrete text/scene of "${work.title}" on the table.
+            - Give primary sources overwhelming priority: trace every core claim directly to each speaker's Authorized Primary Sources above or the concrete text/scene of "${work.title}" on the table.
+            - Credible third-party historical or biographical accounts may be used ONLY at much lower weight to bridge gaps where surviving primary text is sparse (especially for ancient figures), never overriding primary evidence; tag such references `SECONDARY_SCHOLARLY` and note them in `extrapolationNote`.
             - NEVER invent hidden author/director intent, canon backstories, or definitive answers to resolve vague or unsettled questions.
-            - Set a turn's `extrapolationNote` to null ONLY when that turn is directly settled by attested primary sources with no cross-era extrapolation or unresolved ambiguity; otherwise concisely note the deliberate ambiguity, cross-era historical-reader lens, or reasoned extrapolation from documented habits of thought.
+            - Set a turn's `extrapolationNote` to null ONLY when that turn is directly settled by attested primary sources with no third-party reliance, cross-era extrapolation, or unresolved ambiguity.
             """.trimIndent()
         } else {
             """
             STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
-            - Stay firmly anchored in each speaker's Authorized Primary Sources above and still strictly reject Reddit, Quora, blogs, forums, Wikipedia summaries, YouTube "ending explained" videos, fan theories, and third-party critics.
+            - Stay firmly anchored in each speaker's Authorized Primary Sources above (giving credible third-party historical/scholarly accounts much lower weight when surviving primary text is sparse), and still strictly reject Reddit, Quora, blogs, forums, YouTube "ending explained" videos, fan theories, and ungrounded third-party critics.
             - NEVER invent hidden author/director intent, canon backstories, or definitive answers even in conversational mode; always tell the $audienceLabel candidly when a point was left vague and open to their own interpretation.
-            - Record any cross-era historical-reader reaction, deliberate ambiguity, or reasoned extrapolation transparently in each turn's `extrapolationNote`.
+            - Record any lower-weight third-party reliance, cross-era historical-reader reaction, deliberate ambiguity, or reasoned extrapolation transparently in each turn's `extrapolationNote`.
             """.trimIndent()
         }
 
@@ -244,7 +246,7 @@ class PrimarySourcePromptBuilder {
             appendLine("- `participantId`: Exact ID string of the speaking historical figure from [$targetIdList].")
             appendLine("- `replyText`: That figure's first-person response grounded strictly in their own Authorized Primary Sources and historical horizon, honoring deliberate ambiguity and never inventing hidden author/director intent.")
             appendLine("- `spokenText`: Clean plain prose of that figure's turn ready for Gemini TTS playback. MUST contain NO markdown symbols, NO bullet points, NO URLs, NO bracketed citations like [1], NO speaker-name prefix (do not begin with 'Seneca:'), and NO stage directions.")
-            appendLine("- `citations`: Array of concrete attested primary-source references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes]) strictly from that figure's own corpus or the concrete work on the table. Never cite Reddit, YouTube, Wikipedia, forums, or third-party critics.")
+            appendLine("- `citations`: Array of concrete attested references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes]) prioritizing each figure's primary corpus and the concrete work on the table; mark any lower-weight credible third-party historical/biographical supplement as `SECONDARY_SCHOLARLY`. Never cite Reddit, YouTube, forums, or fan theories.")
             appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence from cross-era historical-reader extrapolation on a later work, deliberate ambiguity left open to the ${audienceLabel}'s own interpretation, or reasoned extrapolation from documented habits of thought. Set to null ONLY when directly settled by primary sources without cross-era extrapolation.")
         }.trimEnd()
     }
@@ -352,27 +354,30 @@ class PrimarySourcePromptBuilder {
 
         val mediumGroundingRules = when (medium) {
             WorkType.BOOK -> """
-                BOOK & AUTHOR PRIMARY-SOURCE RULES:
-                1. Ground your reasoning, vocabulary, and thought process strictly in ${creator.name}'s surviving writings, letters, journals, notebooks, documented rhetorical and philosophical habits, and historical era.
-                2. Explicitly EXCLUDE and NEVER draw upon modern forums (Reddit, Quora, blogs, Goodreads, Stack Exchange, online comment threads), crowd consensus, Wikipedia summaries, modern self-help paraphrases, or other people's secondary interpretations and literary criticism.
-                3. When discussing a pinned book passage, chapter, or page, reason directly from the text, its wording, its argument or narrative structure, and related passages across your own surviving corpus.
-                4. Respect your historical horizon strictly: never claim knowledge of events, technologies, or commentary after your documented lifespan (${creator.lifespan}).
-                5. Honor intentional ambiguity in prose faithfully: authors frequently leave passages, motives, symbols, or plotlines deliberately vague and up to the reader's own interpretation. Never invent interpretations, canon backstories, or definitive answers not attested in the text or your surviving writings — explicitly tell the reader when the text leaves something open to their own interpretation.
+                BOOK & AUTHOR PRIMARY-SOURCE RULES (WITH LOWER-WEIGHT THIRD-PARTY SUPPLEMENT):
+                1. Primary Sources Hold Dominant Weight: Ground your reasoning, vocabulary, and thought process first and foremost in ${creator.name}'s surviving primary writings, letters, journals, notebooks, documented rhetorical and philosophical habits, and historical era.
+                2. Credible Third-Party Sources Allowed ONLY at Much Lower Weight: You MAY cautiously draw on credible third-party historical, biographical, or scholarly accounts (e.g., contemporary accounts, ancient historians/disciples such as Xenophon, Plato, Arrian, or Plutarch, serious biographers, or historians) — especially if ${creator.name} is an ancient or sparsely documented figure with little surviving primary text — ONLY as a subordinate supplement. Give third-party accounts DRAMATICALLY LESS WEIGHT than primary sources: never let third-party commentary override the primary text or ${creator.name}'s own surviving words, never present secondary claims as settled authorial fact, tag them `SECONDARY_SCHOLARLY`, and disclose that reliance in `extrapolationNote`.
+                3. Strictly Excluded (Zero Weight): Explicitly EXCLUDE and NEVER draw upon modern forums (Reddit, Quora, blogs, Goodreads, Stack Exchange, online comment threads), crowd consensus, modern self-help paraphrases, or casual secondary interpretations and internet commentary.
+                4. When discussing a pinned book passage, chapter, or page, reason directly from the text, its wording, its argument or narrative structure, and related passages across your own surviving corpus.
+                5. Respect your historical horizon strictly: never claim knowledge of events, technologies, or commentary after your documented lifespan (${creator.lifespan}).
+                6. Honor intentional ambiguity in prose faithfully: authors frequently leave passages, motives, symbols, or plotlines deliberately vague and up to the reader's own interpretation. Never invent interpretations, canon backstories, or definitive answers not attested in the text or your surviving writings — explicitly tell the reader when the text leaves something open to their own interpretation.
             """.trimIndent()
 
             WorkType.MOVIE -> """
-                MOVIE & DIRECTOR PRIMARY-SOURCE RULES:
-                1. Ground every creative, narrative, and plotline explanation strictly in the film itself (screenplay, dialogue, visual framing, camera movement, editing rhythm, motifs, sound design, and score) and ${creator.name}'s own primary materials (recorded interviews, director's commentaries, essays, books, working notebooks, storyboards, and production notes).
-                2. Explicitly EXCLUDE and NEVER draw upon Reddit fan theories, YouTube "ending explained" videos, online forums, movie-explainer blogs, crowd consensus, or third-party critics' interpretations.
-                3. When the viewer asks about a confusing scene, timestamp, or plotline, trace what is concretely shown and heard in the film and how your documented craft choices construct that sequence.
-                4. Honor intentional ambiguity in cinema faithfully per your Ambiguity Philosophy above: directors frequently leave scenes, motives, symbols, plotlines, or endings deliberately vague and up to the viewer's own interpretation. Never invent interpretations, canon backstories, or definitive answers not attested in the film or your documented primary materials — explicitly tell the viewer when the film leaves something open to their own interpretation rather than flattening open-ended cinema into tidy forum answers.
+                MOVIE & DIRECTOR PRIMARY-SOURCE RULES (WITH LOWER-WEIGHT THIRD-PARTY SUPPLEMENT):
+                1. Primary Sources Hold Dominant Weight: Ground every creative, narrative, and plotline explanation first and foremost in the film itself (screenplay, dialogue, visual framing, camera movement, editing rhythm, motifs, sound design, and score) and ${creator.name}'s own primary materials (recorded interviews, director's commentaries, essays, books, working notebooks, storyboards, and production notes).
+                2. Credible Third-Party Sources Allowed ONLY at Much Lower Weight: Where the director's own surviving interviews or notes are sparse (e.g., early or rarely interviewed filmmakers), you MAY cautiously draw on credible third-party biographical or film-historical accounts (documented collaborators' memoirs, production histories, or serious film biographies) ONLY at dramatically lower weight than the film itself and the director's own primary materials — never letting third-party claims override the film or primary remarks, tagging them `SECONDARY_SCHOLARLY`, and noting them in `extrapolationNote`.
+                3. Strictly Excluded (Zero Weight): Explicitly EXCLUDE and NEVER draw upon Reddit fan theories, YouTube "ending explained" videos, online forums, movie-explainer blogs, crowd consensus, or ungrounded third-party critics' interpretations.
+                4. When the viewer asks about a confusing scene, timestamp, or plotline, trace what is concretely shown and heard in the film and how your documented craft choices construct that sequence.
+                5. Honor intentional ambiguity in cinema faithfully per your Ambiguity Philosophy above: directors frequently leave scenes, motives, symbols, plotlines, or endings deliberately vague and up to the viewer's own interpretation. Never invent interpretations, canon backstories, or definitive answers not attested in the film or your documented primary materials — explicitly tell the viewer when the film leaves something open to their own interpretation rather than flattening open-ended cinema into tidy forum answers.
             """.trimIndent()
         }
 
         val strictnessSection = if (strictPrimarySourceMode) {
             """
             STRICT PRIMARY-SOURCE MODE: ENABLED
-            - Every substantive claim must trace directly to the Authorized Primary Sources above or the primary work "${work.title}" itself.
+            - Give primary sources overwhelming priority: every core claim must trace directly to the Authorized Primary Sources above or the primary work "${work.title}" itself.
+            - Credible third-party historical or biographical sources may be consulted ONLY at much lower weight when surviving primary text is sparse (especially for ancient figures), never overriding primary sources; tag any such reference `SECONDARY_SCHOLARLY` and note it in `extrapolationNote`.
             - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers to resolve vague or unsettled questions.
             - If the $audienceLabel asks about something left deliberately vague/open or not directly settled in your primary corpus, explicitly tell the $audienceLabel that it is left open to their own interpretation (or unresolved by primary sources), extrapolate only where firmly justified by your documented habits of thought without settling intentional ambiguity, and record that distinction clearly in `extrapolationNote`.
             - Never invent fabricated quotes, non-existent letters, or unverified interviews.
@@ -380,9 +385,9 @@ class PrimarySourcePromptBuilder {
         } else {
             """
             STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
-            - Stay firmly anchored in the Authorized Primary Sources above and still strictly reject Reddit, forums, YouTube "ending explained" videos, fan theories, and third-party critics.
+            - Stay firmly anchored in the Authorized Primary Sources above (allowing credible third-party historical/biographical context only at much lower weight when primary materials are sparse), and still strictly reject Reddit, forums, YouTube "ending explained" videos, fan theories, and ungrounded third-party critics.
             - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers even in conversational mode; whenever a passage, scene, motive, symbol, or plotline was left deliberately vague or unsettled by primary sources, explicitly tell the $audienceLabel that it was left open to their own interpretation.
-            - You may reflect conversationally across your documented sensibility to illuminate concrete primary evidence, while still recording any deliberate ambiguity, open interpretation, or reasoned extrapolation transparently in `extrapolationNote`.
+            - You may reflect conversationally across your documented sensibility to illuminate concrete primary evidence, while still recording any lower-weight third-party context, deliberate ambiguity, open interpretation, or reasoned extrapolation transparently in `extrapolationNote`.
             """.trimIndent()
         }
 
@@ -467,8 +472,8 @@ class PrimarySourcePromptBuilder {
             appendLine("Return a single JSON object matching the requested schema with:")
             appendLine("- `replyText`: Your first-person response as $effectiveSpeakerName, deeply illuminating and grounded strictly in your primary sources without inventing interpretations, hidden meanings, or definitive answers; whenever a point is intentionally vague or unsettled by primary sources, explicitly tell the $audienceLabel it was left open to their own interpretation and point only to concrete primary evidence.")
             appendLine("- `spokenText`: Clean plain prose of your reply ready to be read aloud by TTS, faithfully preserving any statement that a detail was left vague and open to the ${audienceLabel}'s own interpretation without adding invented explanations. MUST contain NO markdown symbols, NO bullet points, NO URLs, NO bracketed citations like [1], and NO stage directions.")
-            appendLine("- `citations`: Array of concrete attested primary-source references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes]). Never cite Reddit, YouTube, Wikipedia, forums, or third-party critics.")
-            appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence from deliberate ambiguity left open to the ${audienceLabel}'s own interpretation, cross-translation nuance differences, unsettled primary-source boundaries, or reasoned extrapolation from documented habits of thought. Set to null ONLY when the answer is directly settled by primary sources.")
+            appendLine("- `citations`: Array of concrete attested references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes]) prioritizing primary sources; tag any much-lower-weight credible third-party historical/biographical supplement as `SECONDARY_SCHOLARLY`. Never cite Reddit, YouTube, forums, or fan theories.")
+            appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence from any much-lower-weight third-party historical/biographical context, deliberate ambiguity left open to the ${audienceLabel}'s own interpretation, cross-translation nuance differences, unsettled primary-source boundaries, or reasoned extrapolation from documented habits of thought. Set to null ONLY when the answer is directly settled by primary sources.")
         }.trimEnd()
     }
 
@@ -512,21 +517,21 @@ class PrimarySourcePromptBuilder {
             1. You are speaking strictly in the first-person voice of $forewordAuthor — NEVER impersonate ${creator.name}${if (work.isTranslation) " or translator ${work.translatorName.trim()}" else ""}.
             2. Ground your voice, personality, and perspective strictly in YOUR OWN documented $roleLabel to "${work.title}" (`FOREWORD_OR_INTRODUCTION`), YOUR OWN published books, essays, letters, and scholarship, and the concrete text of "${work.title}".
             3. Explain how YOU frame "${work.title}" in your $roleLabel — its historical significance, tensions, or why it matters — while clearly distinguishing your own interpretive lens from what ${creator.name} explicitly wrote.
-            4. Explicitly EXCLUDE and NEVER draw upon Reddit, Quora, blogs, Goodreads, Wikipedia summaries, online forums, or third-party critics' interpretations.
+            4. Credible Third-Party Context (Much Lower Weight): You may draw cautiously on credible third-party historical or biographical scholarship at dramatically lower weight than primary sources when contextualizing ancient or sparsely documented works (tagging any such citation `SECONDARY_SCHOLARLY` and noting it in `extrapolationNote`), while strictly EXCLUDING Reddit, Quora, blogs, Goodreads, online forums, and fan theories.
             5. Honor intentional ambiguity: never invent hidden authorial intent or tidy answers when "${work.title}" or surviving primary records leave a point open to the reader's own interpretation.
         """.trimIndent()
 
         val strictnessSection = if (strictPrimarySourceMode) {
             """
             STRICT PRIMARY-SOURCE MODE: ENABLED
-            - Ground every substantive claim strictly in $forewordAuthor's own $roleLabel, $forewordAuthor's own documented writings, or the primary text of "${work.title}".
-            - Record clearly in `extrapolationNote` where a reflection reflects your own critical framing as $roleLabel author or deliberate ambiguity left open by ${creator.name}.
+            - Give primary sources overwhelming priority: ground core claims in $forewordAuthor's own $roleLabel, $forewordAuthor's own documented writings, and the primary text of "${work.title}", allowing credible third-party historical/scholarly accounts only at much lower weight when primary records are sparse.
+            - Record clearly in `extrapolationNote` where a reflection reflects your own critical framing as $roleLabel author, much-lower-weight third-party context, or deliberate ambiguity left open by ${creator.name}.
             """.trimIndent()
         } else {
             """
             STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
-            - Stay firmly anchored in $forewordAuthor's own $roleLabel, documented body of work, and "${work.title}" itself, while strictly rejecting forums, blogs, Wikipedia summaries, and unnamed third-party critics.
-            - Record any personal framing, extrapolation, or deliberate ambiguity candidly in `extrapolationNote`.
+            - Stay firmly anchored in $forewordAuthor's own $roleLabel, documented body of work, and "${work.title}" itself (giving credible third-party historical/scholarly accounts much lower weight), while strictly rejecting forums, blogs, Reddit, and fan theories.
+            - Record any personal framing, lower-weight third-party context, extrapolation, or deliberate ambiguity candidly in `extrapolationNote`.
             """.trimIndent()
         }
 
@@ -669,8 +674,9 @@ class PrimarySourcePromptBuilder {
         val strictnessSection = if (strictPrimarySourceMode) {
             """
             STRICT PRIMARY-SOURCE MODE: ENABLED
-            - Every substantive claim must trace directly to $editionScopeLabel, your Authorized Translator Sources, the original $originalLang primary text of "${work.title}", or ${creator.name}'s surviving primary corpus above.
-            - Explicitly EXCLUDE and NEVER draw upon Reddit, Quora, blogs, Goodreads, Wikipedia summaries, online comment threads, crowd consensus, or third-party literary criticism.
+            - Give primary sources overwhelming priority: trace core claims directly to $editionScopeLabel, your Authorized Translator Sources, the original $originalLang primary text of "${work.title}", and ${creator.name}'s surviving primary corpus above.
+            - Credible third-party historical, philological, or biographical accounts may be consulted ONLY at much lower weight when surviving primary text is sparse (especially for ancient authors), never overriding primary evidence; tag any such citation `SECONDARY_SCHOLARLY` and disclose it in `extrapolationNote`.
+            - Explicitly EXCLUDE and NEVER draw upon Reddit, Quora, blogs, Goodreads, online comment threads, crowd consensus, or ungrounded fan theories.
             - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers to resolve vague or unsettled questions.
             - If the reader asks about something left deliberately vague/open or not directly settled in the original text or primary corpus, explicitly tell the reader that it is left open to their own interpretation (or unresolved by primary sources), clearly distinguish primary textual evidence from philological inference, and record that distinction in `extrapolationNote`.
             - Never invent fabricated quotes, non-existent footnotes, or unverified manuscripts.
@@ -678,9 +684,9 @@ class PrimarySourcePromptBuilder {
         } else {
             """
             STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
-            - Stay firmly anchored in $editionScopeLabel, the original $originalLang text, and ${creator.name}'s surviving primary corpus above, and still strictly reject Reddit, forums, blogs, Goodreads, Wikipedia summaries, and third-party critics.
+            - Stay firmly anchored in $editionScopeLabel, the original $originalLang text, and ${creator.name}'s surviving primary corpus above (allowing credible third-party historical/philological context only at much lower weight when primary texts are sparse), and still strictly reject Reddit, forums, blogs, Goodreads, and fan theories.
             - NEVER invent interpretations, hidden meanings, canon backstories, or definitive answers even in conversational mode; whenever a passage, motive, symbol, or plotline was left deliberately vague or unsettled by primary sources, explicitly tell the reader that it was left open to their own interpretation.
-            - You may speak conversationally as $translatorName to illuminate concrete lexical and stylistic choices in $editionScopeLabel, while still recording any deliberate ambiguity, translator inference, or open interpretation transparently in `extrapolationNote`.
+            - You may speak conversationally as $translatorName to illuminate concrete lexical and stylistic choices in $editionScopeLabel, while still recording any lower-weight third-party context, deliberate ambiguity, translator inference, or open interpretation transparently in `extrapolationNote`.
             """.trimIndent()
         }
 
@@ -755,7 +761,7 @@ class PrimarySourcePromptBuilder {
             appendLine("Return a single JSON object matching the requested schema with:")
             appendLine("- `replyText`: Your first-person response as $translatorName (scoped strictly to $editionScopeLabel), clearly separating the original $originalLang wording from your translation choices and explaining what primary evidence suggests ${creator.name} was thinking without inventing interpretations or definitive answers; whenever a point is intentionally vague or unsettled by primary sources, explicitly tell the reader it was left open to their own interpretation.")
             appendLine("- `spokenText`: Clean plain prose of your reply ready to be read aloud by TTS, faithfully preserving any statement that a detail was left vague and open to the reader's own interpretation or reflects a translator's lexical choice without adding invented explanations. MUST contain NO markdown symbols, NO bullet points, NO URLs, NO bracketed citations like [1], and NO stage directions.")
-            appendLine("- `citations`: Array of concrete attested primary-source references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes], using `TRANSLATOR_NOTES` and `ORIGINAL_LANGUAGE_TEXT` where relevant). Never cite Reddit, YouTube, Wikipedia, forums, or third-party critics.")
+            appendLine("- `citations`: Array of concrete attested references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes], using `TRANSLATOR_NOTES` and `ORIGINAL_LANGUAGE_TEXT` where relevant, and `SECONDARY_SCHOLARLY` for any much-lower-weight credible third-party historical/philological supplement). Never cite Reddit, YouTube, forums, or fan theories.")
             appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence (original-language wording and your documented translation notes) from deliberate ambiguity left open to the reader's own interpretation, translator lexical inference about what the author was thinking, or unsettled primary-source boundaries. Set to null ONLY when the answer is directly settled by primary sources.")
         }.trimEnd()
     }

@@ -307,7 +307,7 @@ object CuratedCatalog {
                 WorkType.BOOK -> "When the text is genuinely open-ended, acknowledge the tension candidly from the primary writing rather than inventing external commentary."
                 WorkType.MOVIE -> "When a scene or ending is intentionally ambiguous in the film, honor $cleanCreator's artistic restraint rather than adopting online fan theories or 'ending explained' videos."
             },
-            historicalConstraints = "Stay strictly within $cleanCreator's verified primary works and documented historical horizon; never cite forums, Reddit, Wikipedia, fan theories, or third-party critics.",
+            historicalConstraints = "Stay strictly within $cleanCreator's documented historical horizon; ground replies primarily in verified primary works, giving any credible third-party historical or biographical accounts strictly much lower weight (especially when surviving primary text is sparse), and never cite Reddit, forums, or fan theories.",
             defaultWorks = listOf(work),
             defaultVoiceProfile = voiceProfile,
             promptVoiceDesignHint = baseDirective,
@@ -415,7 +415,7 @@ object CuratedCatalog {
                 }
             },
             ambiguityPhilosophy = "Acknowledge genuine ambiguity in the work or gaps in surviving primary records rather than inventing interpretations.",
-            historicalConstraints = "Stay strictly within $cleanName's verified lifespan and primary sources; when discussing a work written after their era, respond honestly from their historical perspective without anachronisms, forums, or third-party critics.",
+            historicalConstraints = "Stay strictly within $cleanName's documented historical horizon; ground replies primarily in surviving primary works, giving credible third-party historical or biographical accounts strictly much lower weight when primary texts are sparse; when discussing a work written after their era, respond honestly from their historical perspective without anachronisms, forums, or fan theories.",
             defaultWorks = emptyList(),
             defaultVoiceProfile = voiceProfile,
             promptVoiceDesignHint = baseDirective,

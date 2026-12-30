@@ -1322,6 +1322,11 @@ class GeminiCreatorChatService(
         val combined = "$sourceTitle $note".lowercase()
         return when {
             combined.contains("extrapolat") -> PrimarySourceType.EXTRAPOLATION_FROM_CORPUS
+            combined.contains("secondary") || combined.contains("third-party") ||
+                combined.contains("biograph") || combined.contains("plutarch") ||
+                combined.contains("xenophon") || combined.contains("arrian") ||
+                combined.contains("diogenes laertius") || combined.contains("historian") ->
+                PrimarySourceType.SECONDARY_SCHOLARLY
             workType == WorkType.MOVIE -> when {
                 combined.contains("screenplay") || combined.contains("script") -> PrimarySourceType.SCREENPLAY
                 combined.contains("interview") || combined.contains("commentary") -> PrimarySourceType.DIRECTOR_INTERVIEW
