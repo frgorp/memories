@@ -3,6 +3,7 @@ package com.frgorp.memories.ui
 import com.frgorp.memories.di.AppContainer
 import com.frgorp.memories.domain.AudioPlayer
 import com.frgorp.memories.domain.CloudSyncService
+import com.frgorp.memories.domain.ClubSpeakerTurn
 import com.frgorp.memories.domain.ConversationRepository
 import com.frgorp.memories.domain.CreatorChatService
 import com.frgorp.memories.domain.CreatorReply
@@ -806,6 +807,228 @@ class MemoriesViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun startBookClubPresetAndCustomTableLockDistinctVoicesEvenOnCollidingDefaults() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        // 1. Curated preset: Stoicism Meets St. Petersburg (3 distinct voices)
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        val presetConv = viewModel.uiState.value.activeConversation
+        assertNotNull(presetConv)
+        assertTrue(presetConv!!.isBookClub)
+        assertEquals(3, presetConv.clubParticipants.size)
+        assertEquals(3, presetConv.lockedParticipantVoiceProfiles.size)
+        val presetVoiceNames = presetConv.lockedParticipantVoiceProfiles.values.map { it.prebuiltVoiceName }.toSet()
+        assertEquals(3, presetVoiceNames.size)
+        assertNull(presetConv.activeClubSpeakerId)
+
+        // 2. Custom table with colliding default voices: Lu Xun (Sadaltager) + Akira Kurosawa (Sadaltager)
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        viewModel.startBookClubConversation(
+            BookClubSetupRequest(
+                work = kurosawa.defaultWorks.first(),
+                participants = listOf(luXun, kurosawa),
+                title = "Cross-Medium Salon",
+            ),
+        )
+        advanceUntilIdle()
+
+        val collidingConv = viewModel.uiState.value.activeConversation!!
+        assertTrue(collidingConv.isBookClub)
+        assertEquals(2, collidingConv.clubParticipants.size)
+        val luXunVoice = collidingConv.voiceProfileForParticipant(luXun.id)
+        val kurosawaVoice = collidingConv.voiceProfileForParticipant(kurosawa.id)
+        assertNotEquals(luXunVoice.prebuiltVoiceName, kurosawaVoice.prebuiltVoiceName)
+        assertNotEquals(luXunVoice.voiceSeed, kurosawaVoice.voiceSeed)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun bookClubAllAtTableGeneratesThreeSpeakerRepliesAndPlaysSequentialMultiVoiceQueue() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Can inner stillness survive deep suffering?")
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        // 1 user message + 3 seated speaker turns
+        assertEquals(4, conv.messages.size)
+        val clubReplies = conv.messages.drop(1)
+        assertEquals(
+            listOf("marcus-aurelius", "seneca-the-younger", "fyodor-dostoevsky"),
+            clubReplies.map { it.speakerCreatorId },
+        )
+        assertEquals(
+            listOf("marcus-aurelius", "seneca-the-younger", "fyodor-dostoevsky"),
+            fakeContainer.fakeChat.lastClubTargetIds,
+        )
+
+        // Sequential queue: Speaker 1 starts first (NO overlapping playback of speakers 2 or 3)
+        val marcusVoice = conv.voiceProfileForParticipant("marcus-aurelius")
+        val senecaVoice = conv.voiceProfileForParticipant("seneca-the-younger")
+        val dostoevskyVoice = conv.voiceProfileForParticipant("fyodor-dostoevsky")
+
+        assertEquals(listOf(clubReplies[0].id), fakeContainer.fakeAudio.playedMessageIds)
+        assertEquals(listOf(marcusVoice.prebuiltVoiceName), fakeContainer.fakeTts.synthesizeCalls.map { it.prebuiltVoiceName })
+        assertTrue(viewModel.uiState.value.audioQueueState.isQueueActive)
+        assertEquals(0, viewModel.uiState.value.audioQueueState.currentIndex)
+        assertEquals(3, viewModel.uiState.value.audioQueueState.totalCount)
+
+        // Speaker 1 finishes -> Speaker 2 synthesizes & plays in Seneca's distinct locked voice
+        fakeContainer.fakeAudio.completeCurrentPlayback()
+        advanceUntilIdle()
+        assertEquals(listOf(clubReplies[0].id, clubReplies[1].id), fakeContainer.fakeAudio.playedMessageIds)
+        assertEquals(
+            listOf(marcusVoice.prebuiltVoiceName, senecaVoice.prebuiltVoiceName),
+            fakeContainer.fakeTts.synthesizeCalls.map { it.prebuiltVoiceName },
+        )
+        assertEquals(1, viewModel.uiState.value.audioQueueState.currentIndex)
+
+        // Speaker 2 finishes -> Speaker 3 synthesizes & plays in Dostoevsky's distinct locked voice
+        fakeContainer.fakeAudio.completeCurrentPlayback()
+        advanceUntilIdle()
+        assertEquals(
+            listOf(clubReplies[0].id, clubReplies[1].id, clubReplies[2].id),
+            fakeContainer.fakeAudio.playedMessageIds,
+        )
+        assertEquals(
+            listOf(marcusVoice.prebuiltVoiceName, senecaVoice.prebuiltVoiceName, dostoevskyVoice.prebuiltVoiceName),
+            fakeContainer.fakeTts.synthesizeCalls.map { it.prebuiltVoiceName },
+        )
+        assertEquals(2, viewModel.uiState.value.audioQueueState.currentIndex)
+
+        // Speaker 3 finishes -> queue clears cleanly
+        fakeContainer.fakeAudio.completeCurrentPlayback()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.audioQueueState.isQueueActive)
+
+        val updatedConv = viewModel.uiState.value.activeConversation!!
+        val finalReplies = updatedConv.messages.drop(1)
+        assertEquals(marcusVoice.signature(), finalReplies[0].voiceSignature)
+        assertEquals(senecaVoice.signature(), finalReplies[1].voiceSignature)
+        assertEquals(dostoevskyVoice.signature(), finalReplies[2].voiceSignature)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun bookClubDirectedSpeakerAndInviteModerationTargetSingleFigure() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeSettings.updateSettings { it.copy(autoSpeakReplies = false) }
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        // Direct next question strictly to Marcus Aurelius
+        viewModel.selectActiveClubSpeaker("marcus-aurelius")
+        advanceUntilIdle()
+        assertEquals("marcus-aurelius", viewModel.uiState.value.activeConversation?.activeClubSpeakerId)
+
+        viewModel.sendMessage("What did you mean by choridion?")
+        advanceUntilIdle()
+
+        assertEquals(listOf("marcus-aurelius"), fakeContainer.fakeChat.lastClubTargetIds)
+        val afterDirected = viewModel.uiState.value.activeConversation!!
+        assertEquals(2, afterDirected.messages.size)
+        assertEquals("marcus-aurelius", afterDirected.messages.last().speakerCreatorId)
+
+        // 1-tap Invite Seneca to weigh in
+        viewModel.inviteClubParticipant("seneca-the-younger")
+        advanceUntilIdle()
+
+        assertEquals(listOf("seneca-the-younger"), fakeContainer.fakeChat.lastClubTargetIds)
+        val afterInvite = viewModel.uiState.value.activeConversation!!
+        assertEquals(4, afterInvite.messages.size)
+        assertEquals("seneca-the-younger", afterInvite.messages.last().speakerCreatorId)
+        assertEquals("Seneca the Younger", afterInvite.messages.last().speakerDisplayName)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun bookClubAudioQueueSkipNextAdvancesAndStopClearsRemainingQueue() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeSettings.updateSettings { it.copy(autoSpeakReplies = false) }
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Debate duty versus freedom.")
+        advanceUntilIdle()
+        assertEquals(0, fakeContainer.fakeAudio.playedMessageIds.size)
+
+        // Tap "Play Table" -> starts Speaker 1
+        viewModel.playBookClubTable()
+        advanceUntilIdle()
+        val clubReplies = viewModel.uiState.value.activeConversation!!.messages.drop(1)
+        assertEquals(listOf(clubReplies[0].id), fakeContainer.fakeAudio.playedMessageIds)
+        assertTrue(viewModel.uiState.value.audioQueueState.hasNext)
+
+        // Tap "Next" -> advances immediately to Speaker 2
+        viewModel.skipToNextQueuedAudio()
+        advanceUntilIdle()
+        assertEquals(listOf(clubReplies[0].id, clubReplies[1].id), fakeContainer.fakeAudio.playedMessageIds)
+        assertEquals(1, viewModel.uiState.value.audioQueueState.currentIndex)
+
+        // Tap "Stop" -> clears queue cleanly so Speaker 3 NEVER plays
+        viewModel.stopAudioPlayback()
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.audioQueueState.isQueueActive)
+        assertEquals(SpeechAudioState.Idle, viewModel.uiState.value.audioState)
+        assertEquals(listOf(clubReplies[0].id, clubReplies[1].id), fakeContainer.fakeAudio.playedMessageIds)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun bookClubPromptedVoiceDesignUpdatesOnlyTargetParticipantProfile() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeSettings.updateSettings {
+            it.copy(
+                usePromptedVoiceDesign = true,
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            )
+        }
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "creation-and-irony" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        viewModel.selectActiveClubSpeaker("jane-austen")
+        advanceUntilIdle()
+        viewModel.sendMessage("How do you judge Victor Frankenstein's pride?")
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        assertNull(conv.voiceProfileForParticipant("mary-shelley").designedVoiceId)
+        assertEquals("voice_designed_123", conv.voiceProfileForParticipant("jane-austen").designedVoiceId)
+        assertEquals("Jane Austen", fakeContainer.fakeTts.lastDesignCreator?.name)
+
+        collectJob.cancel()
+    }
 }
 
 private class FakeAppContainer : AppContainer {
@@ -844,6 +1067,7 @@ private class FakeIsbnLookupService : IsbnLookupService {
 private class FakeCreatorChatService : CreatorChatService {
     var lastPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR
     var lastResolvedLanguage: ResolvedResponseLanguage? = null
+    var lastClubTargetIds: List<String> = emptyList()
 
     override suspend fun generateCreatorReply(
         conversation: Conversation,
@@ -920,6 +1144,44 @@ private class FakeCreatorChatService : CreatorChatService {
         work: WorkContext,
         strictPrimarySourceMode: Boolean,
     ): String = "prompt"
+
+    override suspend fun generateBookClubReplies(
+        conversation: Conversation,
+        userMessage: String,
+        targetParticipantIds: List<String>,
+        contextReference: ContextReference?,
+        apiKey: String,
+        chatModel: String,
+        strictPrimarySourceMode: Boolean,
+        resolvedLanguage: ResolvedResponseLanguage?,
+    ): Result<List<ClubSpeakerTurn>> {
+        lastClubTargetIds = targetParticipantIds
+        lastResolvedLanguage = resolvedLanguage
+        val targets = targetParticipantIds
+            .mapNotNull { conversation.participantById(it) }
+            .ifEmpty { conversation.clubParticipants }
+        return Result.success(
+            targets.map { participant ->
+                ClubSpeakerTurn(
+                    participantId = participant.id,
+                    speakerName = participant.name,
+                    reply = CreatorReply(
+                        replyText = "${participant.name} responds strictly from primary sources regarding ${conversation.work.title}.",
+                        citations = listOf(
+                            SourceCitation(
+                                workTitle = participant.primarySources.firstOrNull() ?: conversation.work.title,
+                                location = "Primary record",
+                                note = "Grounded in ${participant.name}'s surviving writings.",
+                                sourceType = PrimarySourceType.BOOK_PASSAGE,
+                            ),
+                        ),
+                        reasoningNote = "Extrapolated from ${participant.name}'s primary corpus.",
+                        modelUsed = chatModel,
+                    ),
+                )
+            },
+        )
+    }
 }
 
 private class FakeGeminiTtsService : GeminiTtsService {
@@ -1006,6 +1268,10 @@ private class FakeAudioPlayer : AudioPlayer {
         playedMessageIds.add(messageId)
         _state.value = SpeechAudioState.Playing(messageId, voiceName, 0.25f, 12_000L)
         return Result.success(Unit)
+    }
+
+    fun completeCurrentPlayback() {
+        _state.value = SpeechAudioState.Idle
     }
 
     override fun pause() = Unit
@@ -1220,6 +1486,70 @@ private class FakeConversationRepository : ConversationRepository {
         _conversations.update { list ->
             list.map { c ->
                 if (c.id == conversationId) c.copy(responseLanguageOverride = mode) else c
+            }
+        }
+    }
+
+    override suspend fun createBookClubConversation(
+        work: WorkContext,
+        participants: List<CreatorPersona>,
+        lockedParticipantVoiceProfiles: Map<String, VoiceProfile>,
+        title: String,
+        conversationId: String,
+    ): Conversation {
+        val distinct = participants.distinctBy { it.id }
+        val lead = distinct.first()
+        val leadVoice = lockedParticipantVoiceProfiles[lead.id] ?: lead.defaultVoiceProfile
+        val now = System.currentTimeMillis()
+        val conv = Conversation(
+            id = conversationId,
+            title = title.ifBlank { "Book Club — ${work.title}" },
+            creator = lead,
+            work = work,
+            lockedVoiceProfile = leadVoice,
+            clubParticipants = distinct,
+            lockedParticipantVoiceProfiles = lockedParticipantVoiceProfiles,
+            activeClubSpeakerId = null,
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            updatedAtIso = Instant.ofEpochMilli(now).toString(),
+        )
+        _conversations.update { listOf(conv) + it }
+        return conv
+    }
+
+    override suspend fun updateActiveClubSpeaker(
+        conversationId: String,
+        speakerCreatorId: String?,
+    ) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id == conversationId) c.copy(activeClubSpeakerId = speakerCreatorId) else c
+            }
+        }
+    }
+
+    override suspend fun updateLockedParticipantVoiceProfileDesign(
+        conversationId: String,
+        creatorId: String,
+        designedVoiceId: String?,
+        expiresAtIso: String?,
+    ) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id != conversationId) {
+                    c
+                } else {
+                    val existing = c.lockedParticipantVoiceProfiles[creatorId] ?: return@map c
+                    val updated = existing.copy(
+                        designedVoiceId = designedVoiceId,
+                        designedVoiceExpiresAtIso = if (designedVoiceId == null) null else expiresAtIso,
+                    )
+                    c.copy(
+                        lockedVoiceProfile = if (c.creator.id == creatorId) updated else c.lockedVoiceProfile,
+                        lockedParticipantVoiceProfiles = c.lockedParticipantVoiceProfiles + (creatorId to updated),
+                    )
+                }
             }
         }
     }

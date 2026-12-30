@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.gemini
 
+import com.frgorp.memories.domain.ClubSpeakerTurn
 import com.frgorp.memories.domain.CreatorChatService
 import com.frgorp.memories.domain.CreatorReply
 import com.frgorp.memories.domain.MemoriesException
@@ -47,6 +48,20 @@ data class StructuredCreatorReplyPayload(
     val spokenText: String = "",
     val citations: List<StructuredCreatorCitationDto> = emptyList(),
     val extrapolationNote: String? = null,
+)
+
+@Serializable
+data class StructuredClubTurnDto(
+    val participantId: String = "",
+    val replyText: String = "",
+    val spokenText: String = "",
+    val citations: List<StructuredCreatorCitationDto> = emptyList(),
+    val extrapolationNote: String? = null,
+)
+
+@Serializable
+data class StructuredBookClubReplyPayload(
+    val turns: List<StructuredClubTurnDto> = emptyList(),
 )
 
 /**
@@ -106,6 +121,154 @@ class GeminiCreatorChatService(
         speakerPerspective = speakerPerspective,
         resolvedLanguage = resolvedLanguage,
     )
+
+    override fun buildBookClubSystemPrompt(
+        work: WorkContext,
+        participants: List<CreatorPersona>,
+        targetParticipantIds: List<String>,
+        strictPrimarySourceMode: Boolean,
+        resolvedLanguage: ResolvedResponseLanguage?,
+    ): String = promptBuilder.buildBookClubSystemPrompt(
+        work = work,
+        participants = participants,
+        targetParticipantIds = targetParticipantIds,
+        strictPrimarySourceMode = strictPrimarySourceMode,
+        resolvedLanguage = resolvedLanguage,
+    )
+
+    override suspend fun generateBookClubReplies(
+        conversation: Conversation,
+        userMessage: String,
+        targetParticipantIds: List<String>,
+        contextReference: ContextReference?,
+        apiKey: String,
+        chatModel: String,
+        strictPrimarySourceMode: Boolean,
+        resolvedLanguage: ResolvedResponseLanguage?,
+    ): Result<List<ClubSpeakerTurn>> {
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.isEmpty()) {
+            return Result.failure(MemoriesException.MissingApiKey())
+        }
+
+        val cleanUserMessage = userMessage.trim()
+        if (cleanUserMessage.isEmpty()) {
+            return Result.failure(
+                MemoriesException.ApiError(
+                    statusCode = 400,
+                    message = "Please enter a question before sending.",
+                    isRetryable = false,
+                ),
+            )
+        }
+
+        val participants = conversation.clubParticipants.distinctBy { it.id }
+        if (participants.size < 2) {
+            return Result.failure(
+                MemoriesException.ApiError(
+                    statusCode = 400,
+                    message = "Book Club roundtable requires at least 2 seated participants.",
+                    isRetryable = false,
+                ),
+            )
+        }
+
+        val participantsById = participants.associateBy { it.id }
+        val targetParticipants = if (targetParticipantIds.isEmpty()) {
+            participants
+        } else {
+            targetParticipantIds.distinct().mapNotNull { participantsById[it] }
+        }
+        if (targetParticipants.isEmpty()) {
+            return Result.failure(
+                MemoriesException.ApiError(
+                    statusCode = 400,
+                    message = "No valid Book Club participants matched the requested speaker selection.",
+                    isRetryable = false,
+                ),
+            )
+        }
+
+        val effectiveModel = chatModel.trim().ifEmpty { GeminiModels.DEFAULT_CHAT_MODEL }
+        val effectiveReference = contextReference?.takeUnless { it.isEmpty }
+            ?: conversation.work.activeReference?.takeUnless { it.isEmpty }
+
+        val systemPrompt = buildBookClubSystemPrompt(
+            work = conversation.work,
+            participants = participants,
+            targetParticipantIds = targetParticipants.map { it.id },
+            strictPrimarySourceMode = strictPrimarySourceMode,
+            resolvedLanguage = resolvedLanguage,
+        )
+
+        val requestBodyJson = buildBookClubRequestJson(
+            conversation = conversation,
+            systemPrompt = systemPrompt,
+            userMessage = cleanUserMessage,
+            contextReference = effectiveReference,
+            targetParticipants = targetParticipants,
+            strictPrimarySourceMode = strictPrimarySourceMode,
+        )
+
+        val endpointUrl = GeminiHttpSupport.buildGenerateContentUrl(
+            baseUrl = baseUrl,
+            model = effectiveModel,
+            apiKey = trimmedKey,
+        )
+
+        return try {
+            logger.log(
+                GeminiLogger.Level.DEBUG,
+                TAG,
+                "Sending Gemini Book Club roundtable request model=$effectiveModel workType=${conversation.work.workType} targets=${targetParticipants.size}/${participants.size} lang=${resolvedLanguage?.bcp47LanguageCode ?: "default"} historyTurns=${conversation.messages.size}",
+            )
+
+            val response = GeminiHttpSupport.executePostJsonWithRetry(
+                httpClient = httpClient,
+                url = endpointUrl,
+                requestJson = requestBodyJson,
+                apiKey = trimmedKey,
+                operationName = "book club chat generation ($effectiveModel)",
+                tag = TAG,
+                ioDispatcher = ioDispatcher,
+                maxRetries = maxRetries,
+                initialRetryDelayMs = initialRetryDelayMs,
+                delayFn = delayFn,
+                logger = logger,
+            )
+
+            val candidateText = extractCandidateText(response.body, trimmedKey)
+            val resolvedTurns = parseAndValidateBookClubTurns(
+                rawText = candidateText,
+                targetParticipants = targetParticipants,
+                work = conversation.work,
+                modelUsed = effectiveModel,
+            )
+            if (resolvedTurns.isEmpty()) {
+                return Result.failure(
+                    MemoriesException.ApiError(
+                        statusCode = 502,
+                        message = "Gemini returned no valid Book Club speaker turns.",
+                        isRetryable = true,
+                    ),
+                )
+            }
+
+            Result.success(resolvedTurns)
+        } catch (e: MemoriesException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            val safeMsg = GeminiHttpSupport.sanitizeSecrets(e.message ?: "Unexpected error", trimmedKey)
+            Result.failure(
+                MemoriesException.ApiError(
+                    statusCode = 500,
+                    message = "Failed to process Gemini Book Club response: $safeMsg",
+                    isRetryable = false,
+                    cause = e,
+                ),
+            )
+        }
+    }
 
     override suspend fun generateCreatorReply(
         conversation: Conversation,
@@ -320,6 +483,265 @@ class GeminiCreatorChatService(
 
         return GeminiHttpSupport.json.encodeToString(JsonObject.serializer(), payload)
     }
+
+    internal fun buildBookClubRequestJson(
+        conversation: Conversation,
+        systemPrompt: String,
+        userMessage: String,
+        contextReference: ContextReference?,
+        targetParticipants: List<CreatorPersona>,
+        strictPrimarySourceMode: Boolean,
+    ): String {
+        val contentsArray = buildBookClubContentsArray(
+            conversation = conversation,
+            userMessage = userMessage,
+            contextReference = contextReference,
+        )
+
+        val payload = buildJsonObject {
+            put(
+                "systemInstruction",
+                buildJsonObject {
+                    put(
+                        "parts",
+                        buildJsonArray {
+                            add(buildJsonObject { put("text", systemPrompt) })
+                        },
+                    )
+                },
+            )
+            put("contents", contentsArray)
+            put(
+                "generationConfig",
+                buildJsonObject {
+                    put("temperature", if (strictPrimarySourceMode) 0.35 else 0.55)
+                    put("maxOutputTokens", BOOK_CLUB_MAX_OUTPUT_TOKENS)
+                    put("responseMimeType", "application/json")
+                    put("responseSchema", buildBookClubResponseSchema(targetParticipants))
+                },
+            )
+        }
+
+        return GeminiHttpSupport.json.encodeToString(JsonObject.serializer(), payload)
+    }
+
+    private fun buildBookClubContentsArray(
+        conversation: Conversation,
+        userMessage: String,
+        contextReference: ContextReference?,
+    ): JsonArray {
+        val historyMessages = conversation.messages.filter {
+            it.role != MessageRole.SYSTEM && it.text.isNotBlank()
+        }
+
+        val lastIsSameUserTurn = historyMessages.lastOrNull()?.let { last ->
+            last.role == MessageRole.USER && last.text.trim() == userMessage.trim()
+        } == true
+
+        val priorTurns = if (lastIsSameUserTurn) {
+            historyMessages.dropLast(1)
+        } else {
+            historyMessages
+        }
+
+        // Coalesce consecutive same-role entries (e.g. 2-3 Book Club speaker turns in a row)
+        // into alternating "user" / "model" Gemini content turns while preserving explicit
+        // `[Speaker: <Name>]` attribution on every historical figure's turn.
+        val groupedTurns = mutableListOf<Pair<String, MutableList<String>>>()
+        fun appendGrouped(apiRole: String, text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty()) return
+            val last = groupedTurns.lastOrNull()
+            if (last != null && last.first == apiRole) {
+                last.second += clean
+            } else {
+                groupedTurns += apiRole to mutableListOf(clean)
+            }
+        }
+
+        for (msg in priorTurns) {
+            when (msg.role) {
+                MessageRole.USER -> {
+                    val formatted = promptBuilder.formatUserTurnWithContext(
+                        userMessage = msg.text,
+                        contextReference = msg.contextReference,
+                        work = conversation.work,
+                    )
+                    appendGrouped("user", formatted)
+                }
+                MessageRole.CREATOR -> {
+                    val speakerName = msg.speakerDisplayName.trim()
+                        .ifEmpty { msg.speakerCreatorId?.let { conversation.participantById(it)?.name }.orEmpty() }
+                        .ifEmpty { conversation.creator.name }
+                    val attributed = "[Speaker: $speakerName] ${msg.text.trim()}"
+                    appendGrouped("model", attributed)
+                }
+                MessageRole.SYSTEM -> continue
+            }
+        }
+
+        val currentUserText = promptBuilder.formatUserTurnWithContext(
+            userMessage = userMessage,
+            contextReference = contextReference,
+            work = conversation.work,
+        )
+        appendGrouped("user", currentUserText)
+
+        return buildJsonArray {
+            for ((apiRole, segments) in groupedTurns) {
+                add(
+                    buildJsonObject {
+                        put("role", apiRole)
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                add(buildJsonObject { put("text", segments.joinToString("\n\n")) })
+                            },
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    internal fun buildBookClubResponseSchema(targetParticipants: List<CreatorPersona>): JsonObject =
+        buildJsonObject {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                buildJsonObject {
+                    put(
+                        "turns",
+                        buildJsonObject {
+                            put("type", "ARRAY")
+                            put(
+                                "description",
+                                "Ordered roundtable turns — one entry per requested target historical figure.",
+                            )
+                            put(
+                                "items",
+                                buildJsonObject {
+                                    put("type", "OBJECT")
+                                    put(
+                                        "properties",
+                                        buildJsonObject {
+                                            put(
+                                                "participantId",
+                                                buildJsonObject {
+                                                    put("type", "STRING")
+                                                    put(
+                                                        "description",
+                                                        "Exact participantId of the historical figure speaking this turn.",
+                                                    )
+                                                    if (targetParticipants.isNotEmpty()) {
+                                                        put(
+                                                            "enum",
+                                                            buildJsonArray {
+                                                                targetParticipants.forEach {
+                                                                    add(JsonPrimitive(it.id))
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                            put(
+                                                "replyText",
+                                                buildJsonObject {
+                                                    put("type", "STRING")
+                                                    put(
+                                                        "description",
+                                                        "First-person reply grounded strictly in this figure's own Authorized Primary Sources and historical horizon. Never invent interpretations, hidden author/director intent, canon backstories, or definitive answers; explicitly state when a detail was left open to the reader's/viewer's own interpretation or reflects a cross-era historical-reader reaction.",
+                                                    )
+                                                },
+                                            )
+                                            put(
+                                                "spokenText",
+                                                buildJsonObject {
+                                                    put("type", "STRING")
+                                                    put(
+                                                        "description",
+                                                        "Clean plain prose of replyText ready for Gemini TTS with no markdown, URLs, citation brackets, stage directions, or speaker-name prefix.",
+                                                    )
+                                                },
+                                            )
+                                            put(
+                                                "citations",
+                                                buildJsonObject {
+                                                    put("type", "ARRAY")
+                                                    put(
+                                                        "items",
+                                                        buildJsonObject {
+                                                            put("type", "OBJECT")
+                                                            put(
+                                                                "properties",
+                                                                buildJsonObject {
+                                                                    put("sourceTitle", buildJsonObject { put("type", "STRING") })
+                                                                    put("sectionOrMoment", buildJsonObject { put("type", "STRING") })
+                                                                    put("relevanceNote", buildJsonObject { put("type", "STRING") })
+                                                                    put(
+                                                                        "sourceType",
+                                                                        buildJsonObject {
+                                                                            put("type", "STRING")
+                                                                            put(
+                                                                                "enum",
+                                                                                buildJsonArray {
+                                                                                    PrimarySourceType.entries.forEach {
+                                                                                        add(JsonPrimitive(it.name))
+                                                                                    }
+                                                                                },
+                                                                            )
+                                                                        },
+                                                                    )
+                                                                },
+                                                            )
+                                                            put(
+                                                                "required",
+                                                                buildJsonArray {
+                                                                    add(JsonPrimitive("sourceTitle"))
+                                                                    add(JsonPrimitive("sectionOrMoment"))
+                                                                    add(JsonPrimitive("relevanceNote"))
+                                                                },
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                            put(
+                                                "extrapolationNote",
+                                                buildJsonObject {
+                                                    put("type", "STRING")
+                                                    put("nullable", true)
+                                                    put(
+                                                        "description",
+                                                        "Concise note explicitly distinguishing attested primary evidence from cross-era historical-reader extrapolation on a later work, deliberate ambiguity left open to the reader's/viewer's own interpretation, or reasoned extrapolation from documented habits of thought. Null ONLY when directly settled by primary sources without cross-era extrapolation.",
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
+                                    put(
+                                        "required",
+                                        buildJsonArray {
+                                            add(JsonPrimitive("participantId"))
+                                            add(JsonPrimitive("replyText"))
+                                            add(JsonPrimitive("spokenText"))
+                                            add(JsonPrimitive("citations"))
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+            put(
+                "required",
+                buildJsonArray {
+                    add(JsonPrimitive("turns"))
+                },
+            )
+        }
 
     private fun buildContentsArray(
         conversation: Conversation,
@@ -638,6 +1060,166 @@ class GeminiCreatorChatService(
         )
     }
 
+    internal fun parseAndValidateBookClubTurns(
+        rawText: String,
+        targetParticipants: List<CreatorPersona>,
+        work: WorkContext,
+        modelUsed: String,
+    ): List<ClubSpeakerTurn> {
+        val candidateJson = unwrapCodeFence(rawText)
+        val decodedPayload = decodeBookClubPayload(candidateJson)
+
+        val seenParticipantIds = LinkedHashSet<String>()
+        val validatedTurns = mutableListOf<ClubSpeakerTurn>()
+
+        if (decodedPayload != null && decodedPayload.turns.isNotEmpty()) {
+            for (dto in decodedPayload.turns) {
+                val matched = resolveTargetParticipant(dto.participantId, targetParticipants) ?: continue
+                if (!seenParticipantIds.add(matched.id)) continue
+
+                val replyText = dto.replyText.trim().ifEmpty { dto.spokenText.trim() }
+                if (replyText.isEmpty()) continue
+
+                val mappedCitations = dto.citations
+                    .filter { it.sourceTitle.isNotBlank() }
+                    .map { cite ->
+                        val effectiveWorkType = if (
+                            work.title.isNotBlank() &&
+                            cite.sourceTitle.contains(work.title, ignoreCase = true)
+                        ) {
+                            work.workType
+                        } else {
+                            matched.workType
+                        }
+                        SourceCitation(
+                            workTitle = cite.sourceTitle.trim(),
+                            location = cite.sectionOrMoment.trim(),
+                            note = cite.relevanceNote.trim(),
+                            sourceType = resolveSourceType(
+                                rawType = cite.sourceType,
+                                workType = effectiveWorkType,
+                                sourceTitle = cite.sourceTitle,
+                                note = cite.relevanceNote,
+                            ),
+                        )
+                    }
+
+                validatedTurns += ClubSpeakerTurn(
+                    participantId = matched.id,
+                    speakerName = matched.name,
+                    reply = CreatorReply(
+                        replyText = replyText,
+                        citations = mappedCitations,
+                        reasoningNote = dto.extrapolationNote?.trim()?.takeIf { it.isNotEmpty() },
+                        modelUsed = modelUsed,
+                    ),
+                )
+            }
+        }
+
+        // Graceful directed 1-speaker fallback ONLY when the model omitted the `turns` wrapper altogether.
+        if (decodedPayload == null && validatedTurns.isEmpty() && targetParticipants.size == 1) {
+            val sole = targetParticipants.single()
+            val single = parseStructuredPayload(candidateJson, work.workType)
+            val replyText = single.replyText.trim().ifEmpty { single.spokenText.trim() }
+            if (replyText.isNotEmpty()) {
+                val mappedCitations = single.citations
+                    .filter { it.sourceTitle.isNotBlank() }
+                    .map { cite ->
+                        val effectiveWorkType = if (
+                            work.title.isNotBlank() &&
+                            cite.sourceTitle.contains(work.title, ignoreCase = true)
+                        ) {
+                            work.workType
+                        } else {
+                            sole.workType
+                        }
+                        SourceCitation(
+                            workTitle = cite.sourceTitle.trim(),
+                            location = cite.sectionOrMoment.trim(),
+                            note = cite.relevanceNote.trim(),
+                            sourceType = resolveSourceType(
+                                rawType = cite.sourceType,
+                                workType = effectiveWorkType,
+                                sourceTitle = cite.sourceTitle,
+                                note = cite.relevanceNote,
+                            ),
+                        )
+                    }
+                validatedTurns += ClubSpeakerTurn(
+                    participantId = sole.id,
+                    speakerName = sole.name,
+                    reply = CreatorReply(
+                        replyText = replyText,
+                        citations = mappedCitations,
+                        reasoningNote = single.extrapolationNote?.trim()?.takeIf { it.isNotEmpty() },
+                        modelUsed = modelUsed,
+                    ),
+                )
+            }
+        }
+
+        return validatedTurns
+    }
+
+    private fun decodeBookClubPayload(candidateJson: String): StructuredBookClubReplyPayload? {
+        fun tryDecode(raw: String): StructuredBookClubReplyPayload? {
+            val obj = runCatching {
+                GeminiHttpSupport.json.parseToJsonElement(raw).jsonObject
+            }.getOrNull() ?: return null
+            if (!obj.containsKey("turns")) return null
+            return runCatching {
+                GeminiHttpSupport.json.decodeFromString(
+                    StructuredBookClubReplyPayload.serializer(),
+                    raw,
+                )
+            }.getOrNull()
+        }
+        return tryDecode(candidateJson)
+            ?: extractJsonObjectSubstring(candidateJson)?.let(::tryDecode)
+    }
+
+    internal fun resolveTargetParticipant(
+        rawIdentifier: String,
+        targetParticipants: List<CreatorPersona>,
+    ): CreatorPersona? {
+        val cleaned = rawIdentifier.trim()
+        if (cleaned.isEmpty()) return null
+
+        // 1. Exact ID match (case-insensitive)
+        targetParticipants.firstOrNull { it.id.equals(cleaned, ignoreCase = true) }?.let { return it }
+
+        // 2. Exact display name match (case-insensitive)
+        targetParticipants.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }?.let { return it }
+
+        // 3. Normalized slug match against ID or name (e.g. "marcus_aurelius", "Marcus Aurelius")
+        val slug = normalizeSpeakerIdentifier(cleaned)
+        if (slug.isEmpty()) return null
+        targetParticipants.firstOrNull {
+            normalizeSpeakerIdentifier(it.id) == slug || normalizeSpeakerIdentifier(it.name) == slug
+        }?.let { return it }
+
+        // 4. Unique partial name/ID match (e.g. "Seneca" -> "Seneca the Younger", "Dostoevsky" -> "Fyodor Dostoevsky")
+        if (slug.length < 2) return null
+        val partialMatches = targetParticipants.filter { participant ->
+            val idSlug = normalizeSpeakerIdentifier(participant.id)
+            val nameSlug = normalizeSpeakerIdentifier(participant.name)
+            val nameTokens = nameSlug.split('-').filter { it.isNotEmpty() }
+            slug in nameTokens ||
+                nameSlug.contains(slug) ||
+                idSlug.contains(slug) ||
+                (nameSlug.length >= 2 && slug.contains(nameSlug)) ||
+                (idSlug.length >= 2 && slug.contains(idSlug))
+        }
+        return partialMatches.singleOrNull()
+    }
+
+    private fun normalizeSpeakerIdentifier(value: String): String = value
+        .trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9]+"), "-")
+        .trim('-')
+
     private fun unwrapCodeFence(text: String): String {
         val trimmed = text.trim()
         if (!trimmed.startsWith("```")) return trimmed
@@ -699,5 +1281,6 @@ class GeminiCreatorChatService(
     companion object {
         private const val TAG = "GeminiCreatorChat"
         private const val MAX_OUTPUT_TOKENS = 2048
+        private const val BOOK_CLUB_MAX_OUTPUT_TOKENS = 4096
     }
 }

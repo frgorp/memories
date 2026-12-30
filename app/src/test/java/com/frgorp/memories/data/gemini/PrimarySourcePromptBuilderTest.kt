@@ -529,4 +529,76 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(prompt.contains("el-GR"))
         assertTrue(prompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
     }
+
+    @Test
+    fun bookClubRoundtablePromptEnforcesHistoricalHorizonCrossEraHonestyAntiInventionAndLanguage() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
+        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val participants = listOf(marcus, seneca, dostoevsky)
+
+        val resolvedEnglish = LanguageCatalog.resolveResponseLanguage(
+            work = meditations,
+            creator = marcus,
+            settings = AppSettings(
+                defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                preferredExplanationLanguageCode = "en-US",
+            ),
+        )
+
+        val allAtTablePrompt = builder.buildBookClubSystemPrompt(
+            work = meditations,
+            participants = participants,
+            targetParticipantIds = participants.map { it.id },
+            strictPrimarySourceMode = true,
+            resolvedLanguage = resolvedEnglish,
+        )
+
+        // All 3 seated dossiers, IDs, lifespans, primary sources, and historical constraints included
+        for (p in participants) {
+            assertTrue("Missing name ${p.name}", allAtTablePrompt.contains(p.name))
+            assertTrue("Missing participantId ${p.id}", allAtTablePrompt.contains("\"${p.id}\""))
+            assertTrue("Missing lifespan ${p.lifespan}", allAtTablePrompt.contains(p.lifespan))
+            assertTrue("Missing historicalConstraints for ${p.name}", allAtTablePrompt.contains(p.historicalConstraints))
+            for (src in p.primarySources) {
+                assertTrue("Missing primary source $src", allAtTablePrompt.contains(src))
+            }
+        }
+
+        // Cross-era honesty, primary-source grounding, anti-forum, anti-invention, roundtable engagement
+        assertTrue(allAtTablePrompt.contains("ROUNDTABLE SPEAKING ORDER & DYNAMICS (ALL AT TABLE)"))
+        assertTrue(allAtTablePrompt.contains("Later speakers at the table MUST naturally listen to and engage"))
+        assertTrue(allAtTablePrompt.contains("HISTORICAL HORIZON & CROSS-ERA HONESTY (HARD RULE)"))
+        assertTrue(allAtTablePrompt.contains("MUST NEVER pretend to have known"))
+        assertTrue(allAtTablePrompt.contains("historical reader reacting to the concrete passage"))
+        assertTrue(allAtTablePrompt.contains("Reddit"))
+        assertTrue(allAtTablePrompt.contains("YouTube \"ending explained\""))
+        assertTrue(allAtTablePrompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY (HARD RULE)"))
+        assertTrue(allAtTablePrompt.contains("NEVER invent interpretations"))
+        assertTrue(allAtTablePrompt.contains("Explicitly tell the reader that it was left vague and open to their own interpretation"))
+        assertTrue(allAtTablePrompt.contains("RESPONSE LANGUAGE POLICY (CROSS-LANGUAGE EXPLANATION — ALL TABLE TURNS)"))
+        assertTrue(allAtTablePrompt.contains("`turns`"))
+        assertTrue(allAtTablePrompt.contains("`participantId`"))
+
+        // Directed 1-speaker prompt restricts output strictly to Seneca
+        val directedPrompt = builder.buildBookClubSystemPrompt(
+            work = meditations,
+            participants = participants,
+            targetParticipantIds = listOf(seneca.id),
+            strictPrimarySourceMode = false,
+            resolvedLanguage = LanguageCatalog.resolveResponseLanguage(
+                work = meditations,
+                creator = marcus,
+                settings = AppSettings(defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+            ),
+        )
+        assertTrue(directedPrompt.contains("ROUNDTABLE SPEAKING ORDER & DYNAMICS (DIRECTED TURN)"))
+        assertTrue(directedPrompt.contains("Generate EXACTLY ONE turn in `turns`"))
+        assertTrue(directedPrompt.contains("Speak solely as Seneca the Younger"))
+        assertTrue(directedPrompt.contains("STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL"))
+        assertTrue(directedPrompt.contains("CLASSICAL LANGUAGE ADAPTATION — ALL TABLE TURNS"))
+        assertTrue(directedPrompt.contains("el-GR"))
+        assertTrue(directedPrompt.contains("NEVER invent hidden author/director intent"))
+    }
 }

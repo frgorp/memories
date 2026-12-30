@@ -121,6 +121,51 @@ class LocalConversationRepository(
         conversation
     }
 
+    override suspend fun createBookClubConversation(
+        work: WorkContext,
+        participants: List<CreatorPersona>,
+        lockedParticipantVoiceProfiles: Map<String, VoiceProfile>,
+        title: String,
+        conversationId: String,
+    ): Conversation = mutex.withLock {
+        val distinctParticipants = participants.distinctBy { it.id }
+        require(distinctParticipants.size >= 2) {
+            "Book Club conversation requires at least 2 distinct participants."
+        }
+        val lead = distinctParticipants.first()
+        val normalizedProfiles = LinkedHashMap<String, VoiceProfile>(distinctParticipants.size)
+        for (participant in distinctParticipants) {
+            normalizedProfiles[participant.id] =
+                lockedParticipantVoiceProfiles[participant.id] ?: participant.defaultVoiceProfile
+        }
+        val leadVoice = normalizedProfiles[lead.id] ?: lead.defaultVoiceProfile
+        val effectiveTitle = title.trim().ifEmpty { "Book Club — ${work.title}" }
+
+        val now = clock()
+        val nowMs = now.toEpochMilli()
+        val conversation = Conversation(
+            id = conversationId,
+            title = effectiveTitle,
+            creator = lead,
+            work = work,
+            lockedVoiceProfile = leadVoice,
+            messages = emptyList(),
+            createdAtEpochMs = nowMs,
+            updatedAtEpochMs = nowMs,
+            updatedAtIso = now.toString(),
+            lockedTranslatorVoiceProfile = null,
+            activeSpeakerPerspective = SpeakerPerspective.CREATOR,
+            clubParticipants = distinctParticipants,
+            lockedParticipantVoiceProfiles = normalizedProfiles,
+            activeClubSpeakerId = null,
+        )
+        val updated = (listOf(conversation) + _conversations.value.filterNot { it.id == conversationId })
+            .sortedByDescending { it.updatedAtEpochMs }
+        persistConversations(updated)
+        _conversations.value = updated
+        conversation
+    }
+
     override suspend fun appendMessage(
         conversationId: String,
         message: ChatMessage,
@@ -232,11 +277,29 @@ class LocalConversationRepository(
                 } else {
                     changed = true
                     val normalizedId = designedVoiceId?.trim()?.takeIf { it.isNotEmpty() }
+                    val updatedLeadVoice = conv.lockedVoiceProfile.copy(
+                        designedVoiceId = normalizedId,
+                        designedVoiceExpiresAtIso = if (normalizedId == null) null else expiresAtIso,
+                    )
+                    val updatedParticipantVoices = if (conv.lockedParticipantVoiceProfiles.containsKey(conv.creator.id)) {
+                        LinkedHashMap(conv.lockedParticipantVoiceProfiles).apply {
+                            val existing = get(conv.creator.id)
+                            if (existing != null) {
+                                put(
+                                    conv.creator.id,
+                                    existing.copy(
+                                        designedVoiceId = normalizedId,
+                                        designedVoiceExpiresAtIso = if (normalizedId == null) null else expiresAtIso,
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        conv.lockedParticipantVoiceProfiles
+                    }
                     conv.copy(
-                        lockedVoiceProfile = conv.lockedVoiceProfile.copy(
-                            designedVoiceId = normalizedId,
-                            designedVoiceExpiresAtIso = if (normalizedId == null) null else expiresAtIso,
-                        ),
+                        lockedVoiceProfile = updatedLeadVoice,
+                        lockedParticipantVoiceProfiles = updatedParticipantVoices,
                         updatedAtEpochMs = nowMs,
                         updatedAtIso = now.toString(),
                     )
@@ -336,6 +399,94 @@ class LocalConversationRepository(
                     changed = true
                     conv.copy(
                         responseLanguageOverride = mode,
+                        updatedAtEpochMs = nowMs,
+                        updatedAtIso = now.toString(),
+                    )
+                }
+            }
+            if (changed) {
+                val sorted = updated.sortedByDescending { it.updatedAtEpochMs }
+                persistConversations(sorted)
+                _conversations.value = sorted
+            }
+        }
+    }
+
+    override suspend fun updateActiveClubSpeaker(
+        conversationId: String,
+        speakerCreatorId: String?,
+    ) {
+        mutex.withLock {
+            val now = clock()
+            val nowMs = now.toEpochMilli()
+            var changed = false
+            val trimmedId = speakerCreatorId?.trim()?.takeIf { it.isNotEmpty() }
+            val updated = _conversations.value.map { conv ->
+                if (conv.id != conversationId) {
+                    conv
+                } else {
+                    val effective = when {
+                        !conv.isBookClub -> null
+                        trimmedId == null -> null
+                        conv.participantById(trimmedId) != null -> trimmedId
+                        else -> return@map conv
+                    }
+                    if (conv.activeClubSpeakerId == effective) {
+                        conv
+                    } else {
+                        changed = true
+                        conv.copy(
+                            activeClubSpeakerId = effective,
+                            updatedAtEpochMs = nowMs,
+                            updatedAtIso = now.toString(),
+                        )
+                    }
+                }
+            }
+            if (changed) {
+                val sorted = updated.sortedByDescending { it.updatedAtEpochMs }
+                persistConversations(sorted)
+                _conversations.value = sorted
+            }
+        }
+    }
+
+    override suspend fun updateLockedParticipantVoiceProfileDesign(
+        conversationId: String,
+        creatorId: String,
+        designedVoiceId: String?,
+        expiresAtIso: String?,
+    ) {
+        mutex.withLock {
+            val now = clock()
+            val nowMs = now.toEpochMilli()
+            var changed = false
+            val updated = _conversations.value.map { conv ->
+                val existingProfile = conv.lockedParticipantVoiceProfiles[creatorId]
+                if (conv.id != conversationId || existingProfile == null) {
+                    conv
+                } else {
+                    changed = true
+                    val normalizedId = designedVoiceId?.trim()?.takeIf { it.isNotEmpty() }
+                    val normalizedExpiry = if (normalizedId == null) null else expiresAtIso
+                    val updatedProfile = existingProfile.copy(
+                        designedVoiceId = normalizedId,
+                        designedVoiceExpiresAtIso = normalizedExpiry,
+                    )
+                    val updatedProfiles = LinkedHashMap(conv.lockedParticipantVoiceProfiles).apply {
+                        put(creatorId, updatedProfile)
+                    }
+                    val updatedLeadVoice = if (conv.creator.id == creatorId) {
+                        conv.lockedVoiceProfile.copy(
+                            designedVoiceId = normalizedId,
+                            designedVoiceExpiresAtIso = normalizedExpiry,
+                        )
+                    } else {
+                        conv.lockedVoiceProfile
+                    }
+                    conv.copy(
+                        lockedVoiceProfile = updatedLeadVoice,
+                        lockedParticipantVoiceProfiles = updatedProfiles,
                         updatedAtEpochMs = nowMs,
                         updatedAtIso = now.toString(),
                     )

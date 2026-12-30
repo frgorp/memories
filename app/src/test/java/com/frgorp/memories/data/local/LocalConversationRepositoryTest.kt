@@ -304,4 +304,108 @@ class LocalConversationRepositoryTest {
         val reloaded2 = LocalConversationRepository(storageDir = dir, clock = { now })
         assertNull(reloaded2.conversations.value.single().responseLanguageOverride)
     }
+
+    @Test
+    fun bookClubCrudPersistsParticipantsLockedVoicesActiveSpeakerAndDesignsAcrossRestart() = runTest {
+        val dir = tempFolder.newFolder("memories_book_club_crud")
+        var now = Instant.parse("2026-12-30T02:00:00Z")
+        val repo1 = LocalConversationRepository(storageDir = dir, clock = { now })
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
+        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val participants = listOf(marcus, seneca, dostoevsky)
+        val voices = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = participants,
+            settings = AppSettings(),
+            conversationId = "club-stoic-1",
+        )
+
+        val created = repo1.createBookClubConversation(
+            work = meditations,
+            participants = participants,
+            lockedParticipantVoiceProfiles = voices,
+            title = "Stoicism Meets St. Petersburg",
+            conversationId = "club-stoic-1",
+        )
+        assertTrue(created.isBookClub)
+        assertEquals(marcus.id, created.creator.id)
+        assertEquals(voices[marcus.id], created.lockedVoiceProfile)
+        assertEquals(3, created.clubParticipants.size)
+        assertEquals(3, created.lockedParticipantVoiceProfiles.size)
+        assertNull(created.activeClubSpeakerId)
+
+        // Direct next turn to Seneca; unknown ID should be safely ignored
+        now = Instant.parse("2026-12-30T02:01:00Z")
+        repo1.updateActiveClubSpeaker("club-stoic-1", "seneca-the-younger")
+        assertEquals("seneca-the-younger", repo1.conversations.value.single().activeClubSpeakerId)
+
+        repo1.updateActiveClubSpeaker("club-stoic-1", "not-at-this-table")
+        assertEquals("seneca-the-younger", repo1.conversations.value.single().activeClubSpeakerId)
+
+        // Append attributed club messages
+        now = Instant.parse("2026-12-30T02:02:00Z")
+        repo1.appendMessage(
+            conversationId = "club-stoic-1",
+            message = ChatMessage(
+                id = "club-m1",
+                role = MessageRole.CREATOR,
+                text = "Time is the one possession we squander most lightly.",
+                createdAtEpochMs = now.toEpochMilli(),
+                speakerDisplayName = seneca.name,
+                speakerCreatorId = seneca.id,
+            ),
+        )
+
+        // Set and clear Gemini 3.8 prompted design ID on both non-lead (Seneca) and lead (Marcus)
+        now = Instant.parse("2026-12-30T02:03:00Z")
+        repo1.updateLockedParticipantVoiceProfileDesign(
+            conversationId = "club-stoic-1",
+            creatorId = seneca.id,
+            designedVoiceId = "voice_seneca_38",
+            expiresAtIso = "2027-05-01T00:00:00Z",
+        )
+        repo1.updateLockedParticipantVoiceProfileDesign(
+            conversationId = "club-stoic-1",
+            creatorId = marcus.id,
+            designedVoiceId = "voice_marcus_38",
+            expiresAtIso = "2027-05-01T00:00:00Z",
+        )
+        val afterSet = repo1.conversations.value.single()
+        assertEquals("voice_seneca_38", afterSet.voiceProfileForParticipant(seneca.id).designedVoiceId)
+        assertEquals("voice_marcus_38", afterSet.voiceProfileForParticipant(marcus.id).designedVoiceId)
+        assertEquals("voice_marcus_38", afterSet.lockedVoiceProfile.designedVoiceId)
+
+        // Clear Seneca's designedVoiceId while keeping base immutable fields untouched
+        now = Instant.parse("2026-12-30T02:04:00Z")
+        repo1.updateLockedParticipantVoiceProfileDesign(
+            conversationId = "club-stoic-1",
+            creatorId = seneca.id,
+            designedVoiceId = null,
+            expiresAtIso = null,
+        )
+
+        // Re-instantiate repository from disk to verify full atomic persistence
+        val repo2 = LocalConversationRepository(storageDir = dir, clock = { now })
+        val reloaded = repo2.conversations.value.single()
+        assertTrue(reloaded.isBookClub)
+        assertEquals(listOf(marcus.id, seneca.id, dostoevsky.id), reloaded.clubParticipants.map { it.id })
+        assertEquals("seneca-the-younger", reloaded.activeClubSpeakerId)
+        assertEquals("seneca-the-younger", reloaded.messages.single().speakerCreatorId)
+
+        val reloadedSenecaVoice = reloaded.voiceProfileForParticipant(seneca.id)
+        assertNull(reloadedSenecaVoice.designedVoiceId)
+        assertNull(reloadedSenecaVoice.designedVoiceExpiresAtIso)
+        assertEquals(voices[seneca.id]!!.prebuiltVoiceName, reloadedSenecaVoice.prebuiltVoiceName)
+        assertEquals(voices[seneca.id]!!.voiceSeed, reloadedSenecaVoice.voiceSeed)
+        assertEquals(voices[seneca.id]!!.accentDirective, reloadedSenecaVoice.accentDirective)
+        assertEquals("voice_marcus_38", reloaded.voiceProfileForParticipant(marcus.id).designedVoiceId)
+
+        // Reset back to All at Table (null)
+        now = Instant.parse("2026-12-30T02:05:00Z")
+        repo2.updateActiveClubSpeaker("club-stoic-1", null)
+        val repo3 = LocalConversationRepository(storageDir = dir, clock = { now })
+        assertNull(repo3.conversations.value.single().activeClubSpeakerId)
+    }
 }

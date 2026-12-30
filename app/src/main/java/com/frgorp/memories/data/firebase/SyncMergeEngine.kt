@@ -526,8 +526,25 @@ object SyncMergeEngine {
             localConv.lockedTranslatorVoiceProfile != null -> localConv.lockedTranslatorVoiceProfile
             else -> remoteConv.lockedTranslatorVoiceProfile
         }
+        val mergedClubParticipants = if (localConv.clubParticipants.isNotEmpty()) {
+            localConv.clubParticipants
+        } else {
+            remoteConv.clubParticipants
+        }
+        val mergedParticipantVoiceProfiles = mergeLockedParticipantVoiceProfiles(
+            localProfiles = localConv.lockedParticipantVoiceProfiles,
+            remoteProfiles = remoteConv.lockedParticipantVoiceProfiles,
+            remoteIsNewer = remoteIsNewer,
+        )
 
         val metadataSource = if (remoteIsNewer) remoteConv else localConv
+        val mergedActiveClubSpeakerId = if (mergedClubParticipants.size >= 2) {
+            metadataSource.activeClubSpeakerId?.takeIf { speakerId ->
+                mergedClubParticipants.any { it.id == speakerId }
+            }
+        } else {
+            null
+        }
         val earliestCreatedAt = minOf(localConv.createdAtEpochMs, remoteConv.createdAtEpochMs)
         val latestMessageMs = mergedMessages.maxOfOrNull { it.createdAtEpochMs } ?: 0L
         val latestUpdatedMs = maxOf(localConv.updatedAtEpochMs, remoteConv.updatedAtEpochMs, latestMessageMs)
@@ -539,13 +556,49 @@ object SyncMergeEngine {
 
         return metadataSource.copy(
             id = localConv.id,
+            creator = if (mergedClubParticipants.isNotEmpty()) mergedClubParticipants.first() else metadataSource.creator,
             lockedVoiceProfile = mergedVoiceProfile,
             lockedTranslatorVoiceProfile = mergedTranslatorVoiceProfile,
+            clubParticipants = mergedClubParticipants,
+            lockedParticipantVoiceProfiles = mergedParticipantVoiceProfiles,
+            activeClubSpeakerId = mergedActiveClubSpeakerId,
             messages = mergedMessages,
             createdAtEpochMs = earliestCreatedAt,
             updatedAtEpochMs = latestUpdatedMs,
             updatedAtIso = latestUpdatedIso,
         ).restoreLocalAudioPathsFrom(localConv)
+    }
+
+    /**
+     * Merges per-participant locked Book Club [VoiceProfile]s while strictly preserving all
+     * immutable base fields (`prebuiltVoiceName`, `voiceSeed`, `accentDirective`, `ttsModel`, etc.)
+     * from [localProfiles] and syncing only mutable Gemini 3.8 prompted design ID/expiry.
+     */
+    private fun mergeLockedParticipantVoiceProfiles(
+        localProfiles: Map<String, VoiceProfile>,
+        remoteProfiles: Map<String, VoiceProfile>,
+        remoteIsNewer: Boolean,
+    ): Map<String, VoiceProfile> {
+        if (localProfiles.isEmpty() && remoteProfiles.isEmpty()) return emptyMap()
+        val allIds = LinkedHashSet<String>().apply {
+            addAll(localProfiles.keys)
+            addAll(remoteProfiles.keys)
+        }
+        val merged = LinkedHashMap<String, VoiceProfile>(allIds.size)
+        for (creatorId in allIds) {
+            val localProfile = localProfiles[creatorId]
+            val remoteProfile = remoteProfiles[creatorId]
+            merged[creatorId] = when {
+                localProfile != null && remoteProfile != null -> mergeLockedVoiceProfile(
+                    localProfile = localProfile,
+                    remoteProfile = remoteProfile,
+                    remoteIsNewer = remoteIsNewer,
+                )
+                localProfile != null -> localProfile
+                else -> remoteProfile!!
+            }
+        }
+        return merged
     }
 
     /**
@@ -595,6 +648,7 @@ object SyncMergeEngine {
                     localAudioPath = existing.localAudioPath ?: remoteMsg.localAudioPath,
                     voiceSignature = existing.voiceSignature ?: remoteMsg.voiceSignature,
                     speakerDisplayName = existing.speakerDisplayName.ifBlank { remoteMsg.speakerDisplayName },
+                    speakerCreatorId = existing.speakerCreatorId ?: remoteMsg.speakerCreatorId,
                 )
             }
         }

@@ -1,6 +1,19 @@
 package com.frgorp.memories.model
 
+import kotlinx.serialization.Serializable
 import java.util.Locale
+
+/**
+ * Curated quick-start salon preset for a Historical Figures Book Club roundtable.
+ */
+@Serializable
+data class BookClubPreset(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val workId: String,
+    val participantIds: List<String>,
+)
 
 /**
  * Pairs a [CreatorPersona] with one concrete book [WorkContext] edition for ISBN-based browsing.
@@ -644,6 +657,33 @@ object CuratedCatalog {
 
     val allCreators: List<CreatorPersona> = authors + directors
 
+    /**
+     * Iconic quick-start Historical Figures Book Club salons pairing a curated work with 2–3 figures.
+     */
+    val curatedBookClubPresets: List<BookClubPreset> = listOf(
+        BookClubPreset(
+            id = "stoicism-meets-st-petersburg",
+            title = "Stoicism Meets St. Petersburg",
+            subtitle = "Roman self-command meets Russian conscience on Meditations",
+            workId = "meditations-hays",
+            participantIds = listOf("marcus-aurelius", "seneca-the-younger", "fyodor-dostoevsky"),
+        ),
+        BookClubPreset(
+            id = "creation-and-irony",
+            title = "Creation & Irony",
+            subtitle = "Gothic ambition meets Regency moral wit on Frankenstein",
+            workId = "frankenstein",
+            participantIds = listOf("mary-shelley", "jane-austen"),
+        ),
+        BookClubPreset(
+            id = "cinema-of-ambiguity",
+            title = "Cinema of Ambiguity",
+            subtitle = "Three masters of perspective and silence on Rashomon",
+            workId = "rashomon",
+            participantIds = listOf("akira-kurosawa", "andrei-tarkovsky", "ingmar-bergman"),
+        ),
+    )
+
     fun byWorkType(workType: WorkType): List<CreatorPersona> = when (workType) {
         WorkType.BOOK -> authors
         WorkType.MOVIE -> directors
@@ -651,6 +691,14 @@ object CuratedCatalog {
 
     fun findById(creatorId: String): CreatorPersona? =
         allCreators.firstOrNull { it.id == creatorId }
+
+    fun curatedWorks(): List<WorkContext> =
+        allCreators.flatMap { it.defaultWorks }
+
+    fun findWorkById(workId: String): WorkContext? =
+        allCreators.asSequence()
+            .flatMap { it.defaultWorks.asSequence() }
+            .firstOrNull { it.id == workId }
 
     /**
      * Flattens all curated [WorkType.BOOK] editions across every curated author.
@@ -903,6 +951,109 @@ object CuratedCatalog {
             accentDirective = lockedDirective,
             ttsModel = settings.ttsModel.ifBlank { GeminiModels.DEFAULT_TTS_MODEL },
         )
+    }
+
+    /**
+     * Resolves immutable locked [VoiceProfile]s for every seated participant in a Book Club
+     * conversation, keyed by [CreatorPersona.id].
+     *
+     * Guarantees **zero duplicate `prebuiltVoiceName`s** across all seated participants:
+     * when two figures share a default voice (for example Lu Xun and Akira Kurosawa both
+     * defaulting to `Sadaltager`), later participants deterministically receive the next unused
+     * gender-appropriate verified voice from [GeminiVoiceCatalog] (avoiding voices reserved by
+     * other seated figures' defaults whenever possible), with distinct deterministic positive
+     * 31-bit seeds and dignified accent directives honoring [settings].
+     */
+    fun resolveClubVoiceProfiles(
+        participants: List<CreatorPersona>,
+        settings: AppSettings,
+        conversationId: String = "",
+    ): Map<String, VoiceProfile> {
+        val uniqueParticipants = participants.distinctBy { it.id }
+        if (uniqueParticipants.isEmpty()) return emptyMap()
+
+        val reservedDefaults = uniqueParticipants
+            .mapNotNull { participant ->
+                GeminiVoiceCatalog.byName(participant.defaultVoiceProfile.prebuiltVoiceName)
+                    ?.name
+                    ?.lowercase(Locale.US)
+            }
+            .toSet()
+
+        val usedVoiceNames = LinkedHashSet<String>(uniqueParticipants.size)
+        val usedSeeds = LinkedHashSet<Int>(uniqueParticipants.size)
+        val resolved = LinkedHashMap<String, VoiceProfile>(uniqueParticipants.size)
+
+        for (participant in uniqueParticipants) {
+            val preferredVoice = GeminiVoiceCatalog.byName(participant.defaultVoiceProfile.prebuiltVoiceName)
+                ?: GeminiVoiceCatalog.defaultForGender(participant.defaultVoiceProfile.voiceGender)
+            val preferredKey = preferredVoice.name.lowercase(Locale.US)
+
+            val assignedVoice = if (preferredKey !in usedVoiceNames) {
+                preferredVoice
+            } else {
+                pickNextUnusedClubVoice(
+                    gender = participant.defaultVoiceProfile.voiceGender,
+                    startingAfterVoiceName = preferredVoice.name,
+                    usedVoiceNames = usedVoiceNames,
+                    reservedDefaults = reservedDefaults,
+                )
+            }
+            usedVoiceNames += assignedVoice.name.lowercase(Locale.US)
+
+            val baseProfile = resolveVoiceProfileForConversation(
+                creator = participant,
+                conversationId = conversationId,
+                settings = settings,
+                overridePrebuiltVoiceName = assignedVoice.name,
+            )
+
+            var uniqueSeed = baseProfile.voiceSeed
+            while (uniqueSeed in usedSeeds) {
+                uniqueSeed = if (uniqueSeed == Int.MAX_VALUE) 1 else uniqueSeed + 1
+            }
+            usedSeeds += uniqueSeed
+
+            resolved[participant.id] = if (uniqueSeed == baseProfile.voiceSeed) {
+                baseProfile
+            } else {
+                baseProfile.copy(voiceSeed = uniqueSeed)
+            }
+        }
+
+        return resolved
+    }
+
+    private fun pickNextUnusedClubVoice(
+        gender: VoiceGender,
+        startingAfterVoiceName: String,
+        usedVoiceNames: Set<String>,
+        reservedDefaults: Set<String>,
+    ): PrebuiltVoice {
+        val genderPool = when (gender) {
+            VoiceGender.MALE -> GeminiVoiceCatalog.maleVoices
+            VoiceGender.FEMALE -> GeminiVoiceCatalog.femaleVoices
+        }
+
+        fun findInPool(pool: List<PrebuiltVoice>, avoidReserved: Boolean): PrebuiltVoice? {
+            if (pool.isEmpty()) return null
+            val startIdx = pool.indexOfFirst { it.name.equals(startingAfterVoiceName, ignoreCase = true) }
+            val offset = if (startIdx >= 0) startIdx + 1 else 0
+            for (step in pool.indices) {
+                val candidate = pool[(offset + step) % pool.size]
+                val key = candidate.name.lowercase(Locale.US)
+                if (key in usedVoiceNames) continue
+                if (avoidReserved && key in reservedDefaults) continue
+                return candidate
+            }
+            return null
+        }
+
+        return findInPool(genderPool, avoidReserved = true)
+            ?: findInPool(genderPool, avoidReserved = false)
+            ?: findInPool(GeminiVoiceCatalog.allVoices, avoidReserved = true)
+            ?: findInPool(GeminiVoiceCatalog.allVoices, avoidReserved = false)
+            ?: GeminiVoiceCatalog.defaultForGender(gender)
     }
 
     private val scholarlyTranslatorVoicePool: List<String> = listOf(

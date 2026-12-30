@@ -460,4 +460,156 @@ class ModelContractTest {
         assertEquals("9780812968255", note.normalizedIsbn)
         assertEquals("978-0-8129-6825-5", note.formattedIsbn)
     }
+
+    @Test
+    fun resolveClubVoiceProfilesGuaranteesZeroDuplicateVoicesEvenOnCuratedCollisions() {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        // Both Lu Xun and Akira Kurosawa default to Sadaltager!
+        assertEquals("Sadaltager", luXun.defaultVoiceProfile.prebuiltVoiceName)
+        assertEquals("Sadaltager", kurosawa.defaultVoiceProfile.prebuiltVoiceName)
+
+        val settings = AppSettings(
+            accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+            accentIntensity = AccentIntensity.MODERATE,
+            ttsModel = GeminiModels.STUDIO_TTS_MODEL,
+        )
+        val profiles1 = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = listOf(luXun, kurosawa, marcus),
+            settings = settings,
+            conversationId = "club-collision-1",
+        )
+        val profiles2 = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = listOf(luXun, kurosawa, marcus),
+            settings = settings,
+            conversationId = "club-collision-1",
+        )
+
+        // Deterministic & complete
+        assertEquals(profiles1, profiles2)
+        assertEquals(listOf("lu-xun", "akira-kurosawa", "marcus-aurelius"), profiles1.keys.toList())
+
+        // Zero duplicate prebuiltVoiceName & zero duplicate voiceSeed
+        val voiceNames = profiles1.values.map { it.prebuiltVoiceName.lowercase() }
+        assertEquals(3, voiceNames.toSet().size)
+        val seeds = profiles1.values.map { it.voiceSeed }
+        assertEquals(3, seeds.toSet().size)
+        assertTrue(seeds.all { it > 0 })
+
+        // First colliding figure keeps Sadaltager, Marcus keeps Charon (not stolen!),
+        // and Kurosawa deterministically gets a distinct verified male voice!
+        assertEquals("Sadaltager", profiles1["lu-xun"]!!.prebuiltVoiceName)
+        assertEquals("Charon", profiles1["marcus-aurelius"]!!.prebuiltVoiceName)
+        val kurosawaVoice = profiles1["akira-kurosawa"]!!
+        assertNotEquals("Sadaltager", kurosawaVoice.prebuiltVoiceName)
+        assertNotEquals("Charon", kurosawaVoice.prebuiltVoiceName)
+        assertEquals(VoiceGender.MALE, kurosawaVoice.voiceGender)
+        assertTrue(GeminiVoiceCatalog.isValidPrebuiltVoice(kurosawaVoice.prebuiltVoiceName))
+        assertEquals(GeminiModels.STUDIO_TTS_MODEL, kurosawaVoice.ttsModel)
+        assertTrue(kurosawaVoice.accentDirective.contains("Japanese", ignoreCase = true))
+
+        // Colliding custom female authors also get distinct female voices & honor NEUTRAL policy
+        val (f1, _) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Author One",
+            workTitle = "Book One",
+            voiceGender = VoiceGender.FEMALE,
+            preferredVoiceName = "Gacrux",
+        )
+        val (f2, _) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Author Two",
+            workTitle = "Book Two",
+            voiceGender = VoiceGender.FEMALE,
+            preferredVoiceName = "Gacrux",
+        )
+        val (f3, _) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Author Three",
+            workTitle = "Book Three",
+            voiceGender = VoiceGender.FEMALE,
+            preferredVoiceName = "Gacrux",
+        )
+        val femaleProfiles = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = listOf(f1, f2, f3),
+            settings = AppSettings(accentPolicy = AccentPolicy.NEUTRAL),
+            conversationId = "club-female-neutral",
+        )
+        assertEquals(3, femaleProfiles.values.map { it.prebuiltVoiceName }.toSet().size)
+        assertTrue(femaleProfiles.values.all { it.voiceGender == VoiceGender.FEMALE })
+        assertTrue(femaleProfiles.values.all { it.accentPolicy == AccentPolicy.NEUTRAL })
+        assertTrue(femaleProfiles.values.all { it.accentDirective.contains("neutral", ignoreCase = true) })
+    }
+
+    @Test
+    fun curatedBookClubPresetsResolveValidWorksParticipantsAndUniqueVoices() {
+        assertEquals(3, CuratedCatalog.curatedBookClubPresets.size)
+        val settings = AppSettings()
+
+        for (preset in CuratedCatalog.curatedBookClubPresets) {
+            val work = CuratedCatalog.findWorkById(preset.workId)
+            assertNotNull("Preset ${preset.id} workId '${preset.workId}' must resolve", work)
+            assertTrue("Preset ${preset.id} must seat 2..3 figures", preset.participantIds.size in 2..3)
+            val participants = preset.participantIds.map { id ->
+                CuratedCatalog.findById(id)
+                    ?: error("Preset ${preset.id} references unknown participant '$id'")
+            }
+            val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, settings, preset.id)
+            assertEquals(participants.size, voices.size)
+            assertEquals(participants.size, voices.values.map { it.prebuiltVoiceName }.toSet().size)
+            assertEquals(participants.size, voices.values.map { it.voiceSeed }.toSet().size)
+        }
+    }
+
+    @Test
+    fun conversationBookClubHelpersAndDefaultsWorkCleanly() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
+        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val voices = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = listOf(marcus, seneca, dostoevsky),
+            settings = AppSettings(),
+            conversationId = "club-helpers-1",
+        )
+
+        val clubConv = Conversation(
+            id = "club-helpers-1",
+            title = "Stoicism Meets St. Petersburg",
+            creator = marcus,
+            work = meditations,
+            lockedVoiceProfile = voices[marcus.id]!!,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T01:00:00Z",
+            clubParticipants = listOf(marcus, seneca, dostoevsky),
+            lockedParticipantVoiceProfiles = voices,
+            activeClubSpeakerId = null,
+        )
+
+        assertTrue(clubConv.isBookClub)
+        assertFalse(clubConv.supportsTranslatorPerspective)
+        assertEquals(seneca, clubConv.participantById("seneca-the-younger"))
+        assertNull(clubConv.participantById("jane-austen"))
+        assertEquals(voices[seneca.id], clubConv.voiceProfileForParticipant("seneca-the-younger"))
+        assertEquals(voices[dostoevsky.id], clubConv.voiceProfileForParticipant("fyodor-dostoevsky"))
+        assertEquals(voices[marcus.id], clubConv.voiceProfileForParticipant(null))
+        assertEquals(voices[marcus.id], clubConv.voiceProfileForParticipant("unknown-id"))
+
+        // Backwards-compatible 1-on-1 conversation defaults
+        val soloConv = Conversation(
+            id = "solo-1",
+            title = "Marcus Aurelius — Meditations",
+            creator = marcus,
+            work = meditations,
+            lockedVoiceProfile = voices[marcus.id]!!,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T01:00:00Z",
+        )
+        assertFalse(soloConv.isBookClub)
+        assertNull(soloConv.participantById("marcus-aurelius"))
+        assertEquals(voices[marcus.id], soloConv.voiceProfileForParticipant(null))
+    }
 }

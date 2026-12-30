@@ -28,17 +28,20 @@ data class ChatMessage(
     val voiceSignature: String? = null,
     val speakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
     val speakerDisplayName: String = "",
+    val speakerCreatorId: String? = null,
 )
 
 /**
  * Persistent conversation with a single [CreatorPersona] (and optional edition translator
- * for translated books) about a specific [WorkContext] (book or film).
+ * for translated books) or a Historical Figures Book Club roundtable ([clubParticipants])
+ * about a specific [WorkContext] (book or film).
  *
  * Voice Consistency Invariant:
- * [lockedVoiceProfile] (and [lockedTranslatorVoiceProfile] when the work is a translation)
- * is assigned once at conversation creation and persisted so every Gemini TTS call in this
- * conversation uses the exact same voice name, seed, language code, sticky TTS model, and
- * accent directive for that speaker.
+ * [lockedVoiceProfile] (and [lockedTranslatorVoiceProfile] when the work is a translation,
+ * or [lockedParticipantVoiceProfiles] for a Book Club roundtable) is assigned once at
+ * conversation creation and persisted so every Gemini TTS call in this conversation uses
+ * the exact same voice name, seed, language code, sticky TTS model, and accent directive
+ * for that speaker.
  */
 @Serializable
 data class Conversation(
@@ -55,9 +58,21 @@ data class Conversation(
     val lockedTranslatorVoiceProfile: VoiceProfile? = null,
     val activeSpeakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
     val responseLanguageOverride: ResponseLanguageMode? = null,
+    val clubParticipants: List<CreatorPersona> = emptyList(),
+    val lockedParticipantVoiceProfiles: Map<String, VoiceProfile> = emptyMap(),
+    val activeClubSpeakerId: String? = null,
 ) {
+    val isBookClub: Boolean
+        get() = clubParticipants.size >= 2
+
     val supportsTranslatorPerspective: Boolean
-        get() = work.isTranslation && lockedTranslatorVoiceProfile != null
+        get() = !isBookClub && work.isTranslation && lockedTranslatorVoiceProfile != null
+
+    fun participantById(id: String): CreatorPersona? =
+        clubParticipants.firstOrNull { it.id == id }
+
+    fun voiceProfileForParticipant(creatorId: String?): VoiceProfile =
+        creatorId?.let { lockedParticipantVoiceProfiles[it] } ?: lockedVoiceProfile
 
     fun voiceProfileFor(perspective: SpeakerPerspective = activeSpeakerPerspective): VoiceProfile =
         if (perspective == SpeakerPerspective.TRANSLATOR && lockedTranslatorVoiceProfile != null) {

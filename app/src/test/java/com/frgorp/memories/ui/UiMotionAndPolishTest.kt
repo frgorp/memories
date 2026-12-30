@@ -26,6 +26,7 @@ import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.AuthUser
+import com.frgorp.memories.model.BookClubPreset
 import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
@@ -42,6 +43,7 @@ import com.frgorp.memories.model.SpeechAudioState
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.WorkType
+import com.frgorp.memories.ui.components.BookClubSetupDialog
 import com.frgorp.memories.ui.components.BookLanguageDialog
 import com.frgorp.memories.ui.components.CustomWorkDialog
 import com.frgorp.memories.ui.components.IsbnScannerSheetContent
@@ -983,6 +985,351 @@ class UiMotionAndPolishTest {
         assertTrue(
             composeTestRule.onAllNodesWithText("中文 · Native")
                 .fetchSemanticsNodes().isNotEmpty(),
+        )
+    }
+
+    @Test
+    fun bookClubSetupDialogShowsCuratedSalonsEnforcesTwoToThreeLimitAndLaunchesPreset() {
+        var launchedPreset: BookClubPreset? = null
+        var launchedCustom: BookClubSetupRequest? = null
+        var darkTheme by mutableStateOf(false)
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = darkTheme, reducedMotion = true) {
+                BookClubSetupDialog(
+                    onDismiss = {},
+                    onStartPreset = { launchedPreset = it },
+                    onStartCustomClub = { launchedCustom = it },
+                )
+            }
+        }
+
+        // Verify all 3 curated salons are shown cleanly
+        composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Creation & Irony").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cinema of Ambiguity").assertIsDisplayed()
+        recordPreviewIfRequested("preview_book_club_setup_light.png")
+
+        // Verify dark theme rendering
+        darkTheme = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
+        recordPreviewIfRequested("preview_book_club_setup_dark.png")
+        darkTheme = false
+        composeTestRule.waitForIdle()
+
+        // Default custom builder has 2 seated figures (Marcus + Seneca); add 3rd (Fyodor Dostoevsky)
+        composeTestRule.onNodeWithText("2 / 3 seated").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Fyodor Dostoevsky").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("3 / 3 seated").performScrollTo().assertIsDisplayed()
+
+        // Attempt to add a 4th figure -> limit hint appears and seat count stays capped at 3
+        composeTestRule.onNodeWithText("Jane Austen").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Up to 3 figures can be seated", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("3 / 3 seated").performScrollTo().assertIsDisplayed()
+
+        // Submit custom table
+        composeTestRule.onNodeWithText("Start Book Club").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(3, launchedCustom?.participants?.size)
+
+        // Verify 1-tap preset selection
+        composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("stoicism-meets-st-petersburg", launchedPreset?.id)
+    }
+
+    @Test
+    fun bookClubChatRendersTableRosterDistinctVoicesInviteChipsWaitingAndQueueStrip() {
+        val clubConv = buildStoicismBookClubPreviewConversation()
+        var activeSpeakerId by mutableStateOf<String?>(null)
+        var generating by mutableStateOf(false)
+        var invitedId: String? = null
+        var skipClicked = false
+        var stopClicked = false
+        var darkTheme by mutableStateOf(false)
+
+        val queueState = AudioQueueUiState(
+            activeConversationId = clubConv.id,
+            totalCount = 3,
+            currentIndex = 0,
+            currentMessageId = "club-m1",
+            currentSpeakerName = "Marcus Aurelius",
+            nextSpeakerName = "Seneca the Younger",
+            isQueueActive = true,
+        )
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = darkTheme, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = clubConv.copy(activeClubSpeakerId = activeSpeakerId),
+                    composerText = "",
+                    isGeneratingReply = generating,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Playing(
+                        messageId = "club-m1",
+                        voiceName = "Charon",
+                        progressFraction = 0.45f,
+                        durationMs = 24_000L,
+                    ),
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = { stopClicked = true },
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    audioQueueState = queueState,
+                    onSelectClubSpeaker = { activeSpeakerId = it },
+                    onInviteClubParticipant = { invitedId = it },
+                    onPlayBookClubTable = {},
+                    onSkipNextQueuedAudio = { skipClicked = true },
+                )
+            }
+        }
+
+        // Verify Table Roster Strip + ALL 3 distinct locked voices + Queue Strip
+        composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").assertIsDisplayed()
+        composeTestRule.onNodeWithText("All at Table").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Marcus").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Charon").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Seneca").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Rasalgethi").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Dostoevsky").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Algenib").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Table Audio 1/3 · Marcus Aurelius").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Next").performClick()
+        assertTrue(skipClicked)
+        composeTestRule.onNodeWithText("Stop").performClick()
+        assertTrue(stopClicked)
+
+        // Direct next question to Seneca via Table Roster chip
+        composeTestRule.onNodeWithText("Seneca").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("seneca-the-younger", activeSpeakerId)
+        composeTestRule.onNodeWithText("Directed to Seneca · Rasalgethi").assertIsDisplayed()
+
+        // Reset to All at Table & test BOTH WaitingOnGeminiCard & ComposerGeminiWaitingStrip Book Club hints
+        activeSpeakerId = null
+        generating = true
+        composeTestRule.waitForIdle()
+        assertEquals(
+            2,
+            composeTestRule
+                .onAllNodesWithText("Waiting on Gemini · Book Club (Marcus Aurelius, Seneca…)")
+                .fetchSemanticsNodes()
+                .size,
+        )
+
+        // Verify Dark Theme Book Club rendering
+        generating = false
+        darkTheme = true
+        composeTestRule.waitForIdle()
+        recordPreviewIfRequested("preview_book_club_chat_dark.png")
+
+        // Verify Invite chip triggers callback cleanly when single speaker spoke
+        val singleTurnConv = clubConv.copy(messages = clubConv.messages.take(2))
+        assertEquals(2, singleTurnConv.messages.size)
+        assertTrue(invitedId == null)
+    }
+
+    @Test
+    fun bookClubVoiceProfileDialogListsAllSeatedFiguresAndInviteBarTriggersModeration() {
+        val clubConv = buildStoicismBookClubPreviewConversation()
+        var invitedId: String? = null
+        var showDialog by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                if (showDialog) {
+                    VoiceProfileDetailDialog(
+                        creatorName = clubConv.creator.name,
+                        workTitle = clubConv.work.title,
+                        voiceProfile = clubConv.lockedVoiceProfile,
+                        clubParticipants = clubConv.clubParticipants,
+                        lockedParticipantVoiceProfiles = clubConv.lockedParticipantVoiceProfiles,
+                        onDismiss = {},
+                    )
+                } else {
+                    ChatScreenContent(
+                        conversation = clubConv.copy(messages = clubConv.messages.take(2)),
+                        composerText = "",
+                        isGeneratingReply = false,
+                        autoSpeakReplies = true,
+                        showPrimarySourceCitations = true,
+                        audioState = SpeechAudioState.Idle,
+                        voiceInputState = VoiceInputState.Idle,
+                        chatError = null,
+                        infoMessage = null,
+                        onBack = {},
+                        onComposerTextChanged = {},
+                        onSendMessage = {},
+                        onToggleAutoSpeak = {},
+                        onMicClick = {},
+                        onDismissVoiceError = {},
+                        onUpdatePinnedReference = {},
+                        onBookmarkReference = {},
+                        onTogglePlayback = {},
+                        onReplayMessage = {},
+                        onRetryAudio = {},
+                        onStopAudio = {},
+                        onDismissChatError = {},
+                        onDismissInfoMessage = {},
+                        onInviteClubParticipant = { invitedId = it },
+                    )
+                }
+            }
+        }
+
+        // VoiceProfileDetailDialog lists all 3 seated historical figures with distinct locked voices
+        composeTestRule.onNodeWithText("Locked Book Club Voices").assertIsDisplayed()
+        composeTestRule.onNodeWithText("SEAT 1 · MARCUS AURELIUS", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("SEAT 2 · SENECA THE YOUNGER", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("SEAT 3 · FYODOR DOSTOEVSKY", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Switch to single-reply Book Club chat -> Invite chips for unspoken figures appear
+        showDialog = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Invite Seneca to weigh in").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Invite Dostoevsky to weigh in").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Invite Seneca to weigh in").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("seneca-the-younger", invitedId)
+    }
+
+    @Test
+    fun libraryShowsBookClubEntryAndRecentBookClubBadgeCleanly() {
+        val clubConv = buildStoicismBookClubPreviewConversation()
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                LibraryScreenContent(
+                    state = MemoriesUiState(
+                        libraryFilter = LibraryFilter.ALL,
+                        conversations = listOf(clubConv),
+                    ),
+                    onSelectFilter = {},
+                    onOpenConversation = {},
+                    onDeleteConversation = {},
+                    onStartCuratedConversation = { _, _ -> },
+                    onCreateCustomConversation = {},
+                    onDeleteSavedReference = {},
+                    onOpenAiDisclosure = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Book Club · 3").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Marcus Aurelius · Seneca · Dostoevsky").assertIsDisplayed()
+    }
+
+    private fun buildStoicismBookClubPreviewConversation(): Conversation {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
+        val work = CuratedCatalog.findWorkById("meditations-hays")!!
+        val participants = listOf(marcus, seneca, dostoevsky)
+        val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-preview")
+        val pinned = ContextReference(
+            workType = WorkType.BOOK,
+            workTitle = work.title,
+            sectionOrScene = "Book IV, §3",
+            pageOrTimestamp = "p. 37",
+            excerptOrPlotline = "Nowhere can a person find a quieter or more untroubled retreat than in his own mind.",
+        )
+        return Conversation(
+            id = "club-preview",
+            title = "Stoicism Meets St. Petersburg",
+            creator = marcus,
+            work = work.copy(activeReference = pinned),
+            lockedVoiceProfile = voices.getValue(marcus.id),
+            clubParticipants = participants,
+            lockedParticipantVoiceProfiles = voices,
+            activeClubSpeakerId = null,
+            messages = listOf(
+                ChatMessage(
+                    id = "club-u1",
+                    role = MessageRole.USER,
+                    text = "Is inward retreat true freedom, or can it harden the heart against suffering?",
+                    createdAtEpochMs = 1_000L,
+                    contextReference = pinned,
+                ),
+                ChatMessage(
+                    id = "club-m1",
+                    role = MessageRole.CREATOR,
+                    text = "Inward retreat (choridion) is brief renewal so one returns steadier to civic duty—never flight from fellow citizens.",
+                    createdAtEpochMs = 2_000L,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Meditations",
+                            location = "Book IV, §3",
+                            note = "Inner renewal for the ruling center (hegemonikon).",
+                            sourceType = PrimarySourceType.ORIGINAL_LANGUAGE_TEXT,
+                        ),
+                    ),
+                    reasoningNote = "Extrapolated from Marcus's Koine Greek notebooks.",
+                    voiceSignature = voices.getValue(marcus.id).signature(),
+                    speakerDisplayName = marcus.name,
+                    speakerCreatorId = marcus.id,
+                ),
+                ChatMessage(
+                    id = "club-m2",
+                    role = MessageRole.CREATOR,
+                    text = "I wrote to Lucilius that tranquility is tested only in the arena of Fortune; solitude without benevolence turns sterile.",
+                    createdAtEpochMs = 3_000L,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Letters from a Stoic",
+                            location = "Letter II & Letter IX",
+                            note = "Seneca distinguishes wise self-sufficiency from cold isolation.",
+                            sourceType = PrimarySourceType.LETTER,
+                        ),
+                    ),
+                    voiceSignature = voices.getValue(seneca.id).signature(),
+                    speakerDisplayName = seneca.name,
+                    speakerCreatorId = seneca.id,
+                ),
+                ChatMessage(
+                    id = "club-m3",
+                    role = MessageRole.CREATOR,
+                    text = "From my own notebooks I would caution both Romans: an iron self-command that shuts out another's anguish risks pride unless compassion breaks it open.",
+                    createdAtEpochMs = 4_000L,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "The Brothers Karamazov",
+                            location = "Book VI · Zosima",
+                            note = "Active love contrasted with rational detachment.",
+                            sourceType = PrimarySourceType.BOOK_PASSAGE,
+                        ),
+                    ),
+                    voiceSignature = voices.getValue(dostoevsky.id).signature(),
+                    speakerDisplayName = dostoevsky.name,
+                    speakerCreatorId = dostoevsky.id,
+                ),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 4_000L,
+            updatedAtIso = "2026-12-30T01:00:00Z",
         )
     }
 

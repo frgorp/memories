@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
@@ -69,6 +71,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
@@ -110,10 +113,12 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
+import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.ResolvedResponseLanguage
@@ -124,14 +129,18 @@ import com.frgorp.memories.model.SpeechAudioState
 import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkType
+import com.frgorp.memories.ui.AudioQueueUiState
 import com.frgorp.memories.ui.components.AiExtrapolationBanner
 import com.frgorp.memories.ui.components.AnimatedVoiceWaveform
+import com.frgorp.memories.ui.components.BookClubBadge
 import com.frgorp.memories.ui.components.BookLanguageDialog
 import com.frgorp.memories.ui.components.IsbnBadge
 import com.frgorp.memories.ui.components.ResponseLanguagePill
 import com.frgorp.memories.ui.components.VoiceProfileDetailDialog
 import com.frgorp.memories.ui.components.WorkTypeBadge
 import com.frgorp.memories.ui.components.archivalMarginRule
+import com.frgorp.memories.ui.components.bookClubSeatColors
+import com.frgorp.memories.ui.components.shortHistoricalFigureName
 import com.frgorp.memories.ui.theme.LocalReducedMotion
 import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
@@ -175,6 +184,12 @@ fun ChatScreenContent(
     onSelectSpeakerPerspective: (SpeakerPerspective) -> Unit = {},
     onAskPerspectiveAboutPassage: (SpeakerPerspective) -> Unit = {},
     onSelectBookLanguageOverride: (ResponseLanguageMode?) -> Unit = {},
+    audioQueueState: AudioQueueUiState = AudioQueueUiState(),
+    pendingClubTargetIds: List<String> = emptyList(),
+    onSelectClubSpeaker: (String?) -> Unit = {},
+    onInviteClubParticipant: (String) -> Unit = {},
+    onPlayBookClubTable: () -> Unit = {},
+    onSkipNextQueuedAudio: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var showVoiceDialog by remember { mutableStateOf(false) }
@@ -201,12 +216,35 @@ fun ChatScreenContent(
     val reducedMotion = LocalReducedMotion.current
     val haptic = LocalHapticFeedback.current
     val isBook = conversation.work.workType == WorkType.BOOK
+    val isBookClub = conversation.isBookClub
     val isTranslatorActive = conversation.supportsTranslatorPerspective &&
         conversation.activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR
+    val activeClubSpeakerIndex = if (isBookClub && conversation.activeClubSpeakerId != null) {
+        conversation.clubParticipants.indexOfFirst { it.id == conversation.activeClubSpeakerId }
+    } else {
+        -1
+    }
+    val activeClubSpeaker = if (activeClubSpeakerIndex >= 0) {
+        conversation.clubParticipants[activeClubSpeakerIndex]
+    } else {
+        null
+    }
     val targetAccentColor = when {
+        isBookClub && activeClubSpeakerIndex >= 0 -> bookClubSeatColors(activeClubSpeakerIndex).accent
+        isBookClub -> extended.voiceBrass
         isTranslatorActive -> extended.translatorAccent
         isBook -> extended.bookAccent
         else -> extended.movieAccent
+    }
+    val isQueueActiveForThisChat = audioQueueState.isQueueActive &&
+        audioQueueState.activeConversationId == conversation.id
+    val hasClubReplies = isBookClub && conversation.messages.any { it.role == MessageRole.CREATOR }
+    val clubWaitingSummary = remember(
+        conversation.clubParticipants,
+        conversation.activeClubSpeakerId,
+        pendingClubTargetIds,
+    ) {
+        formatClubWaitingSpeakers(conversation, pendingClubTargetIds)
     }
     val accentColor by animateColorAsState(
         targetValue = targetAccentColor,
@@ -277,9 +315,20 @@ fun ChatScreenContent(
                             .padding(horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        val topTitleText = if (isBookClub) {
+                            conversation.title.ifBlank { "Book Club" }
+                        } else {
+                            conversation.creator.name
+                        }
                         Text(
-                            text = conversation.creator.name,
-                            style = MaterialTheme.typography.titleLarge,
+                            text = topTitleText,
+                            style = when {
+                                isBookClub && topTitleText.length > 24 ->
+                                    MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 19.sp)
+                                isBookClub && topTitleText.length > 18 ->
+                                    MaterialTheme.typography.titleMedium
+                                else -> MaterialTheme.typography.titleLarge
+                            },
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -288,7 +337,14 @@ fun ChatScreenContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            WorkTypeBadge(workType = conversation.work.workType)
+                            if (isBookClub) {
+                                BookClubBadge(
+                                    participantCount = conversation.clubParticipants.size,
+                                    compact = true,
+                                )
+                            } else {
+                                WorkTypeBadge(workType = conversation.work.workType)
+                            }
                             Text(
                                 text = conversation.work.title,
                                 style = MaterialTheme.typography.bodySmall.copy(
@@ -336,9 +392,32 @@ fun ChatScreenContent(
                     }
                 }
 
-                // Tier 2: Side-by-Side Author / Translator Perspective Switcher (for translated books)
+                // Tier 2: Book Club Table Roster Strip OR Side-by-Side Author / Translator Switcher
                 // OR single Locked Voice Identity Strip (for Movies & original-language Books)
-                if (conversation.supportsTranslatorPerspective) {
+                if (isBookClub) {
+                    BookClubTableRosterStrip(
+                        conversation = conversation,
+                        resolvedLanguage = resolvedLanguage,
+                        hasClubReplies = hasClubReplies,
+                        isQueueActive = isQueueActiveForThisChat,
+                        onSelectClubSpeaker = { speakerId ->
+                            if (speakerId != conversation.activeClubSpeakerId) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelectClubSpeaker(speakerId)
+                        },
+                        onPlayTable = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (isQueueActiveForThisChat) {
+                                onStopAudio()
+                            } else {
+                                onPlayBookClubTable()
+                            }
+                        },
+                        onInspectVoices = { showVoiceDialog = true },
+                        onOpenLanguageDialog = { showLanguageDialog = true },
+                    )
+                } else if (conversation.supportsTranslatorPerspective) {
                     SideBySideSpeakerSwitcher(
                         conversation = conversation,
                         resolvedLanguage = resolvedLanguage,
@@ -563,10 +642,29 @@ fun ChatScreenContent(
                 }
             }
 
+            if (isBookClub && hasClubReplies && !isGeneratingReply) {
+                val inviteCandidates = computeClubInviteCandidates(conversation)
+                if (inviteCandidates.isNotEmpty()) {
+                    item(key = "club_invite_bar") {
+                        ClubInviteModerationBar(
+                            conversation = conversation,
+                            candidates = inviteCandidates,
+                            onInvite = { participantId ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onInviteClubParticipant(participantId)
+                            },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
+            }
+
             if (isGeneratingReply) {
                 item(key = "generating") {
                     WaitingOnGeminiCard(
                         speakerLabel = when {
+                            isBookClub ->
+                                "Waiting on Gemini · Book Club ($clubWaitingSummary)"
                             isTranslatorActive ->
                                 "${conversation.work.translatorName.ifBlank { "Translator" }} is examining the translation…"
                             isBook ->
@@ -633,17 +731,34 @@ fun ChatScreenContent(
             },
         )
 
+        // Sequential Multi-Voice Audio Queue Strip (when playing a Book Club roundtable sequence)
+        ComposerAudioQueueStrip(
+            queueState = audioQueueState,
+            visible = isQueueActiveForThisChat,
+            audioState = audioState,
+            onSkipNext = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSkipNextQueuedAudio()
+            },
+            onStop = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onStopAudio()
+            },
+        )
+
         // Always-visible "Waiting on Gemini" latency hint strip above composer (visible even when scrolled up)
         val isAnyTtsSynthesizing = audioState is SpeechAudioState.Synthesizing || isDesigningVoice
         ComposerGeminiWaitingStrip(
             isGeneratingReply = isGeneratingReply,
             isDesigningVoice = isDesigningVoice,
-            isTtsSynthesizing = isAnyTtsSynthesizing,
+            isTtsSynthesizing = isAnyTtsSynthesizing && !isQueueActiveForThisChat,
             speakerShortHint = when {
+                isBookClub -> "Book Club ($clubWaitingSummary)"
                 isTranslatorActive -> "Examining edition notes"
                 isBook -> "Consulting primary sources"
                 else -> "Revisiting the film"
             },
+            isBookClub = isBookClub,
             accentColor = accentColor,
         )
 
@@ -737,6 +852,10 @@ fun ChatScreenContent(
                     )
 
                     val placeholderText = when {
+                        isBookClub && activeClubSpeaker != null ->
+                            "Ask ${shortHistoricalFigureName(activeClubSpeaker.name)} at the table…"
+                        isBookClub ->
+                            "Ask all ${conversation.clubParticipants.size} figures at the table…"
                         isTranslatorActive ->
                             "Ask ${conversation.work.translatorName} (this ISBN)…"
                         isBook && conversation.supportsTranslatorPerspective ->
@@ -779,6 +898,9 @@ fun ChatScreenContent(
 
                     val sendEnabled = composerText.isNotBlank() && !isGeneratingReply
                     val sendContentColor = when {
+                        isBookClub && activeClubSpeakerIndex < 0 -> MaterialTheme.colorScheme.onTertiary
+                        isBookClub && activeClubSpeakerIndex % 3 == 0 -> MaterialTheme.colorScheme.onPrimary
+                        isBookClub -> MaterialTheme.colorScheme.onSecondary
                         isTranslatorActive -> MaterialTheme.colorScheme.onSecondary
                         isBook -> MaterialTheme.colorScheme.onPrimary
                         else -> MaterialTheme.colorScheme.onSecondary
@@ -838,6 +960,8 @@ fun ChatScreenContent(
             lockedTranslatorVoiceProfile = conversation.lockedTranslatorVoiceProfile,
             translatorName = conversation.work.translatorName,
             formattedIsbn = conversation.work.formattedIsbn,
+            clubParticipants = conversation.clubParticipants,
+            lockedParticipantVoiceProfiles = conversation.lockedParticipantVoiceProfiles,
             onDismiss = { showVoiceDialog = false },
         )
     }
@@ -1566,21 +1690,55 @@ private fun CreatorMessageCard(
     val reducedMotion = LocalReducedMotion.current
     val haptic = LocalHapticFeedback.current
     val isBook = conversation.work.workType == WorkType.BOOK
-    val isTranslatorTurn = message.speakerPerspective == SpeakerPerspective.TRANSLATOR &&
+    val isBookClub = conversation.isBookClub
+    val isTranslatorTurn = !isBookClub &&
+        message.speakerPerspective == SpeakerPerspective.TRANSLATOR &&
         conversation.supportsTranslatorPerspective
+    val clubParticipant = if (isBookClub) {
+        message.speakerCreatorId?.let { conversation.participantById(it) }
+            ?: conversation.clubParticipants.firstOrNull {
+                it.name.equals(message.speakerDisplayName, ignoreCase = true)
+            }
+            ?: conversation.creator
+    } else {
+        null
+    }
+    val clubSeatIndex = if (isBookClub && clubParticipant != null) {
+        conversation.clubParticipants.indexOfFirst { it.id == clubParticipant.id }.coerceAtLeast(0)
+    } else {
+        0
+    }
+    val clubSeatColors = if (isBookClub) bookClubSeatColors(clubSeatIndex) else null
     val accent = when {
+        clubSeatColors != null -> clubSeatColors.accent
         isTranslatorTurn -> extended.translatorAccent
         isBook -> extended.bookAccent
         else -> extended.movieAccent
     }
-    val speakerVoiceProfile = conversation.voiceProfileFor(message.speakerPerspective)
-    val speakerHeader = if (isTranslatorTurn) {
-        val name = message.speakerDisplayName.ifBlank { conversation.work.translatorName.ifBlank { "Translator" } }
-        "$name · Translator"
-    } else {
-        "${conversation.creator.name} · ${conversation.creator.roleLabel}"
+    val cardBorderColor = when {
+        clubSeatColors != null -> clubSeatColors.border
+        isTranslatorTurn -> extended.translatorBorder
+        else -> extended.creatorBubbleBorder
+    }
+    val speakerVoiceProfile = when {
+        isBookClub -> conversation.voiceProfileForParticipant(
+            message.speakerCreatorId ?: clubParticipant?.id,
+        )
+        else -> conversation.voiceProfileFor(message.speakerPerspective)
+    }
+    val speakerHeader = when {
+        isBookClub && clubParticipant != null -> {
+            val displayName = message.speakerDisplayName.ifBlank { clubParticipant.name }
+            "$displayName · ${clubParticipant.roleLabel}"
+        }
+        isTranslatorTurn -> {
+            val name = message.speakerDisplayName.ifBlank { conversation.work.translatorName.ifBlank { "Translator" } }
+            "$name · Translator"
+        }
+        else -> "${conversation.creator.name} · ${conversation.creator.roleLabel}"
     }
     val scopeBadge = when {
+        isBookClub && clubParticipant != null -> clubParticipant.lifespan.ifBlank { conversation.work.title }
         isTranslatorTurn -> conversation.work.formattedIsbn
             .takeIf { it.isNotBlank() }
             ?.let { "ISBN $it" }
@@ -1605,7 +1763,7 @@ private fun CreatorMessageCard(
             bottomEnd = 16.dp,
         ),
         color = extended.creatorBubbleContainer,
-        border = BorderStroke(0.75.dp, if (isTranslatorTurn) extended.translatorBorder else extended.creatorBubbleBorder),
+        border = BorderStroke(0.75.dp, cardBorderColor),
     ) {
         Column(
             modifier = Modifier
@@ -2284,8 +2442,13 @@ private fun ChatEmptyState(
 ) {
     val extended = MemoriesTheme.extendedColors
     val isBook = conversation.work.workType == WorkType.BOOK
-    val accent = if (isBook) extended.bookAccent else extended.movieAccent
-    val starters = remember(conversation.creator.id, conversation.work.id, isBook) {
+    val isBookClub = conversation.isBookClub
+    val accent = when {
+        isBookClub -> extended.voiceBrass
+        isBook -> extended.bookAccent
+        else -> extended.movieAccent
+    }
+    val starters = remember(conversation.creator.id, conversation.work.id, isBook, isBookClub) {
         buildStarterPrompts(conversation)
     }
 
@@ -2310,23 +2473,62 @@ private fun ChatEmptyState(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    WorkTypeBadge(workType = conversation.work.workType, showCreatorRole = true)
-                    Text(
-                        text = conversation.creator.lifespan,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (isBookClub) {
+                        BookClubBadge(participantCount = conversation.clubParticipants.size)
+                        WorkTypeBadge(workType = conversation.work.workType)
+                    } else {
+                        WorkTypeBadge(workType = conversation.work.workType, showCreatorRole = true)
+                        Text(
+                            text = conversation.creator.lifespan,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Text(
-                    text = "${conversation.creator.name} on ${conversation.work.title}",
+                    text = if (isBookClub) {
+                        conversation.title.ifBlank { "Book Club on ${conversation.work.title}" }
+                    } else {
+                        "${conversation.creator.name} on ${conversation.work.title}"
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                Text(
-                    text = conversation.creator.shortBio,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (isBookClub) {
+                    Text(
+                        text = "Seated around ${conversation.work.title}—each thinker responds strictly from their own primary works and era in a distinct locked Gemini voice.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        conversation.clubParticipants.forEachIndexed { seatIdx, participant ->
+                            val seatColors = bookClubSeatColors(seatIdx)
+                            val voice = conversation.voiceProfileForParticipant(participant.id)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "${participant.name} (${participant.lifespan})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = seatColors.accent,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = voice.prebuiltVoiceName,
+                                    style = MemoriesTextStyles.monoMetadata,
+                                    color = extended.voiceBrass,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = conversation.creator.shortBio,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (conversation.work.mediumSpecificNotes.isNotBlank()) {
                     Text(
                         text = conversation.work.mediumSpecificNotes,
@@ -2358,7 +2560,11 @@ private fun ChatEmptyState(
         AiExtrapolationBanner(compact = true)
 
         Text(
-            text = if (isBook) "SUGGESTED PASSAGE QUESTIONS" else "SUGGESTED SCENE & CRAFT QUESTIONS",
+            text = when {
+                isBookClub -> "SUGGESTED SALON QUESTIONS"
+                isBook -> "SUGGESTED PASSAGE QUESTIONS"
+                else -> "SUGGESTED SCENE & CRAFT QUESTIONS"
+            },
             style = MemoriesTextStyles.archivalOverline,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp),
@@ -2479,17 +2685,488 @@ private fun WaitingOnGeminiCard(
 }
 
 @Composable
+private fun BookClubTableRosterStrip(
+    conversation: Conversation,
+    resolvedLanguage: ResolvedResponseLanguage,
+    hasClubReplies: Boolean,
+    isQueueActive: Boolean,
+    onSelectClubSpeaker: (String?) -> Unit,
+    onPlayTable: () -> Unit,
+    onInspectVoices: () -> Unit,
+    onOpenLanguageDialog: () -> Unit,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val activeId = conversation.activeClubSpeakerId
+    val allSelected = activeId == null
+    val activeParticipant = activeId?.let { conversation.participantById(it) }
+    val activeVoice = activeParticipant?.let { conversation.voiceProfileForParticipant(it.id) }
+
+    val allBg by animateColorAsState(
+        targetValue = if (allSelected) extended.voiceBrassContainer else MaterialTheme.colorScheme.surface,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "ClubAllBg",
+    )
+    val allBorder by animateColorAsState(
+        targetValue = if (allSelected) extended.voiceBrass else MaterialTheme.colorScheme.outlineVariant,
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "ClubAllBorder",
+    )
+    val allStroke by animateDpAsState(
+        targetValue = if (allSelected) 1.25.dp else 0.75.dp,
+        animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+        label = "ClubAllStroke",
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            // Row 1: Compact 2-line Table Roster chips so All at Table + all 3 seated figures & locked voices fit cleanly at 411dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectClubSpeaker(null) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = allBg,
+                    border = BorderStroke(allStroke, allBorder),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Groups,
+                                contentDescription = null,
+                                tint = if (allSelected) extended.voiceBrass else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "All at Table",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (allSelected) extended.onVoiceBrassContainer else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Text(
+                            text = "${conversation.clubParticipants.size} seated",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                conversation.clubParticipants.forEachIndexed { seatIndex, participant ->
+                    val seatColors = bookClubSeatColors(seatIndex)
+                    val voice = conversation.voiceProfileForParticipant(participant.id)
+                    val isSelected = activeId == participant.id
+                    val chipBg by animateColorAsState(
+                        targetValue = if (isSelected) seatColors.container else MaterialTheme.colorScheme.surface,
+                        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                        label = "SeatChipBg_${participant.id}",
+                    )
+                    val chipBorder by animateColorAsState(
+                        targetValue = if (isSelected) seatColors.accent else seatColors.border.copy(alpha = 0.78f),
+                        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                        label = "SeatChipBorder_${participant.id}",
+                    )
+                    val chipStroke by animateDpAsState(
+                        targetValue = if (isSelected) 1.25.dp else 0.75.dp,
+                        animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+                        label = "SeatChipStroke_${participant.id}",
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectClubSpeaker(participant.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = chipBg,
+                        border = BorderStroke(chipStroke, chipBorder),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = compactRosterFigureName(participant.name),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (isSelected) seatColors.onContainer else seatColors.accent,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = extended.voiceBrass,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                                Text(
+                                    text = voice.prebuiltVoiceName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extended.voiceBrass,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Row 2: Active routing summary + Play Table + Language Pill + Inspect Voices
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val routingSummary = if (activeParticipant != null && activeVoice != null) {
+                    "Directed to ${shortHistoricalFigureName(activeParticipant.name)} · ${activeVoice.prebuiltVoiceName}"
+                } else {
+                    "All ${conversation.clubParticipants.size} seated figures reply"
+                }
+                AnimatedContent(
+                    targetState = routingSummary,
+                    transitionSpec = {
+                        fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                            fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                    },
+                    label = "ClubRoutingSummary",
+                    modifier = Modifier.weight(1f),
+                ) { text ->
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (hasClubReplies) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onPlayTable),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isQueueActive) extended.voiceBrass else extended.voiceBrassContainer,
+                        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isQueueActive) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                tint = if (isQueueActive) MaterialTheme.colorScheme.onTertiary else extended.voiceBrass,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (isQueueActive) "Stop Table" else "Play Table",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isQueueActive) MaterialTheme.colorScheme.onTertiary else extended.onVoiceBrassContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                ResponseLanguagePill(
+                    resolvedLanguage = resolvedLanguage,
+                    workType = conversation.work.workType,
+                    onClick = onOpenLanguageDialog,
+                )
+
+                IconButton(
+                    onClick = onInspectVoices,
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Inspect all locked voices",
+                        tint = extended.voiceBrass,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClubInviteModerationBar(
+    conversation: Conversation,
+    candidates: List<CreatorPersona>,
+    onInvite: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = "MODERATE TABLE",
+            style = MemoriesTextStyles.archivalOverline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            candidates.forEach { participant ->
+                val seatIndex = conversation.clubParticipants
+                    .indexOfFirst { it.id == participant.id }
+                    .coerceAtLeast(0)
+                val seatColors = bookClubSeatColors(seatIndex)
+                val shortName = shortHistoricalFigureName(participant.name)
+                val interactionSource = remember(participant.id) { MutableInteractionSource() }
+                Surface(
+                    modifier = Modifier
+                        .archivalPressScale(interactionSource)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = androidx.compose.foundation.LocalIndication.current,
+                            onClick = { onInvite(participant.id) },
+                        ),
+                    shape = RoundedCornerShape(999.dp),
+                    color = seatColors.container.copy(alpha = 0.72f),
+                    border = BorderStroke(0.75.dp, seatColors.border),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Groups,
+                            contentDescription = null,
+                            tint = seatColors.accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Invite $shortName to weigh in",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = seatColors.onContainer,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerAudioQueueStrip(
+    queueState: AudioQueueUiState,
+    visible: Boolean,
+    audioState: SpeechAudioState,
+    onSkipNext: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    var lastQueue by remember { mutableStateOf(queueState) }
+    if (visible) {
+        lastQueue = queueState
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+        exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+    ) {
+        val isSynthesizing = audioState is SpeechAudioState.Synthesizing
+        val isPlaying = audioState is SpeechAudioState.Playing
+        val isPaused = audioState is SpeechAudioState.Paused
+        Surface(
+            color = extended.voiceBrassContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AnimatedVoiceWaveform(
+                    isPlaying = isPlaying,
+                    isPaused = isPaused,
+                    isSynthesizing = isSynthesizing,
+                    color = extended.voiceBrass,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    val phasePrefix = if (isSynthesizing) "Preparing" else "Table Audio"
+                    Text(
+                        text = "$phasePrefix ${lastQueue.currentIndex + 1}/${lastQueue.totalCount} · ${shortHistoricalFigureName(lastQueue.currentSpeakerName)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = extended.onVoiceBrassContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (lastQueue.nextSpeakerName != null) {
+                        Text(
+                            text = "Up next: ${shortHistoricalFigureName(lastQueue.nextSpeakerName!!)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extended.onVoiceBrassContainer.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (lastQueue.hasNext) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onSkipNext),
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Next",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extended.onVoiceBrassContainer,
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.SkipNext,
+                                contentDescription = "Next speaker",
+                                tint = extended.voiceBrass,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onStop),
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Stop,
+                            contentDescription = "Stop table queue",
+                            tint = extended.voiceBrass,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Stop",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extended.onVoiceBrassContainer,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun compactRosterFigureName(fullName: String): String = when (fullName.trim()) {
+    "Marcus Aurelius" -> "Marcus"
+    "Jane Austen" -> "Austen"
+    "Mary Shelley" -> "Shelley"
+    else -> shortHistoricalFigureName(fullName)
+}
+
+private fun computeClubInviteCandidates(conversation: Conversation): List<CreatorPersona> {
+    if (!conversation.isBookClub) return emptyList()
+    val messages = conversation.messages
+    val lastUserIndex = messages.indexOfLast { it.role == MessageRole.USER }
+    val latestRound = if (lastUserIndex >= 0) {
+        messages.drop(lastUserIndex + 1).filter { it.role == MessageRole.CREATOR }
+    } else {
+        messages.filter { it.role == MessageRole.CREATOR }
+    }
+    if (latestRound.isEmpty()) return emptyList()
+    val spokenIds = latestRound.mapNotNull { it.speakerCreatorId }.toSet()
+    val unspoken = conversation.clubParticipants.filter { it.id !in spokenIds }
+    if (unspoken.isNotEmpty()) return unspoken
+    val lastSpeakerId = latestRound.lastOrNull()?.speakerCreatorId
+    return conversation.clubParticipants.filter { it.id != lastSpeakerId }
+}
+
+private fun formatClubWaitingSpeakers(
+    conversation: Conversation,
+    pendingTargetIds: List<String>,
+): String {
+    if (!conversation.isBookClub) return conversation.creator.name
+    val targets = when {
+        pendingTargetIds.isNotEmpty() -> pendingTargetIds.mapNotNull { conversation.participantById(it) }
+        conversation.activeClubSpeakerId != null -> listOfNotNull(
+            conversation.participantById(conversation.activeClubSpeakerId),
+        )
+        else -> conversation.clubParticipants
+    }.ifEmpty { conversation.clubParticipants }
+
+    return when (targets.size) {
+        0 -> conversation.creator.name
+        1 -> targets.first().name
+        2 -> "${targets[0].name}, ${shortHistoricalFigureName(targets[1].name)}"
+        else -> "${targets[0].name}, ${shortHistoricalFigureName(targets[1].name)}…"
+    }
+}
+
+@Composable
 private fun ComposerGeminiWaitingStrip(
     isGeneratingReply: Boolean,
     isDesigningVoice: Boolean,
     isTtsSynthesizing: Boolean,
     speakerShortHint: String,
     accentColor: Color,
+    isBookClub: Boolean = false,
 ) {
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
     val visible = isGeneratingReply || isTtsSynthesizing
     val label = when {
+        isGeneratingReply && isBookClub -> "Waiting on Gemini · $speakerShortHint"
         isGeneratingReply -> "Waiting on Gemini… · $speakerShortHint"
         isDesigningVoice -> "Designing locked voice via Gemini…"
         else -> "Waiting on Gemini TTS…"
@@ -2731,7 +3408,24 @@ private fun formatDuration(durationMs: Long, progressFraction: Float): String {
     return "%d:%02d / %d:%02d".format(elapsedSec / 60, elapsedSec % 60, totalSec / 60, totalSec % 60)
 }
 
-private fun buildStarterPrompts(conversation: Conversation): List<String> = when (conversation.creator.id) {
+private fun buildStarterPrompts(conversation: Conversation): List<String> {
+    if (conversation.isBookClub) {
+        val names = conversation.clubParticipants.joinToString(" and ") { shortHistoricalFigureName(it.name) }
+        return if (conversation.work.workType == WorkType.BOOK) {
+            listOf(
+                "How do each of you read the central tension of ${conversation.work.title} through your own writings?",
+                "Where would you agree—and sharply disagree—on the passage I am reading right now?",
+                "$names: which moment in ${conversation.work.title} stays deliberately unresolved for the reader?",
+            )
+        } else {
+            listOf(
+                "How do each of you read the framing, silence, and human testimony in ${conversation.work.title}?",
+                "Where do your artistic philosophies converge or diverge on the key scene of ${conversation.work.title}?",
+                "What does ${conversation.work.title} leave deliberately open for the viewer rather than explaining?",
+            )
+        }
+    }
+    return when (conversation.creator.id) {
     "lu-xun" -> listOf(
         "In 'The Real Story of Ah-Q', what are you exposing through Ah-Q's 'spiritual victory' (精神胜利法)?",
         "In your Preface to Call to Arms (呐喊), why did you leave the 'iron house' metaphor unresolved?",
@@ -2765,4 +3459,5 @@ private fun buildStarterPrompts(conversation: Conversation): List<String> = when
             "Where did you intentionally leave ambiguity for the viewer rather than a literal explanation?",
         )
     }
+}
 }

@@ -72,11 +72,12 @@ class ReadmeScreenshotTest {
     @Test
     fun capture01LibraryBooksAndMovies() {
         val marcusConv = buildMarcusAureliusConversation()
+        val clubConv = buildStoicismBookClubConversation()
         val kurosawaConv = buildAkiraKurosawaConversation()
         val uiState = MemoriesUiState(
             destination = MemoriesDestination.Library,
             libraryFilter = LibraryFilter.ALL,
-            conversations = listOf(marcusConv, kurosawaConv),
+            conversations = listOf(clubConv, marcusConv, kurosawaConv),
             settings = defaultPreviewSettings(),
         )
 
@@ -109,6 +110,8 @@ class ReadmeScreenshotTest {
 
         composeTestRule.onNodeWithText("Memories").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Scan book ISBN").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Book Club · 3").assertIsDisplayed()
         composeTestRule.onNodeWithText("AI Primary-Source Extrapolation").assertIsDisplayed()
         assertTrue(
             composeTestRule.onAllNodesWithText("Marcus Aurelius", substring = true)
@@ -312,6 +315,72 @@ class ReadmeScreenshotTest {
         recordIfRequested("../docs/screenshots/04_settings_voice_firebase.png")
     }
 
+    @Test
+    fun capture05BookClubRoundtable() {
+        val conversation = buildStoicismBookClubConversation()
+        val speakingState = SpeechAudioState.Playing(
+            messageId = "club-m1",
+            voiceName = conversation.voiceProfileForParticipant("marcus-aurelius").prebuiltVoiceName,
+            progressFraction = 0.44f,
+            durationMs = 24_000L,
+        )
+        val queueState = AudioQueueUiState(
+            activeConversationId = conversation.id,
+            totalCount = 3,
+            currentIndex = 0,
+            currentMessageId = "club-m1",
+            currentSpeakerName = "Marcus Aurelius",
+            nextSpeakerName = "Seneca the Younger",
+            isQueueActive = true,
+        )
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = conversation,
+                    composerText = "",
+                    isGeneratingReply = false,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = speakingState,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    settings = defaultPreviewSettings(),
+                    audioQueueState = queueState,
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").assertIsDisplayed()
+        composeTestRule.onNodeWithText("All at Table").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Marcus").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Charon").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Seneca").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Rasalgethi").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Dostoevsky").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Algenib").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Marcus Aurelius · Author").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Seneca the Younger · Author").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Table Audio 1/3 · Marcus Aurelius").assertIsDisplayed()
+
+        recordIfRequested("../docs/screenshots/05_book_club_roundtable.png")
+    }
+
     @OptIn(ExperimentalRoborazziApi::class)
     private fun recordIfRequested(filePath: String) {
         if (!shouldRecordScreenshots) return
@@ -466,6 +535,97 @@ class ReadmeScreenshotTest {
             createdAtEpochMs = 1_767_041_000_000L,
             updatedAtEpochMs = 1_767_041_015_000L,
             updatedAtIso = "2026-12-29T22:16:55Z",
+        )
+    }
+
+    private fun buildStoicismBookClubConversation(): Conversation {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
+        val work = CuratedCatalog.findWorkById("meditations-hays")!!
+        val participants = listOf(marcus, seneca, dostoevsky)
+        val previewSettings = defaultPreviewSettings()
+        val lockedVoices = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = participants,
+            settings = previewSettings,
+            conversationId = "preview-club-stoicism",
+        )
+        val pinnedPassage = ContextReference(
+            workType = WorkType.BOOK,
+            workTitle = "Meditations",
+            sectionOrScene = "Book IV, §3",
+            pageOrTimestamp = "p. 37",
+            excerptOrPlotline = "Nowhere can a person find a quieter or more untroubled retreat than in his own mind.",
+        )
+        return Conversation(
+            id = "preview-club-stoicism",
+            title = "Stoicism Meets St. Petersburg",
+            creator = marcus,
+            work = work.copy(activeReference = pinnedPassage),
+            lockedVoiceProfile = lockedVoices.getValue(marcus.id),
+            clubParticipants = participants,
+            lockedParticipantVoiceProfiles = lockedVoices,
+            activeClubSpeakerId = null,
+            messages = listOf(
+                ChatMessage(
+                    id = "club-m1",
+                    role = MessageRole.CREATOR,
+                    text = "I meant brief renewal of the ruling center (hegemonikon), not flight from duty—you return to civic care steadier than before.",
+                    createdAtEpochMs = 1_767_042_010_000L,
+                    contextReference = pinnedPassage,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Meditations",
+                            location = "Book IV, §3 · Koine Greek",
+                            note = "Inner retreat as civic renewal rather than withdrawal.",
+                            sourceType = PrimarySourceType.ORIGINAL_LANGUAGE_TEXT,
+                        ),
+                    ),
+                    reasoningNote = "Extrapolated from Marcus's notebooks; leaves open how each reader balances solitude and duty.",
+                    voiceSignature = lockedVoices.getValue(marcus.id).signature(),
+                    speakerDisplayName = marcus.name,
+                    speakerCreatorId = marcus.id,
+                ),
+                ChatMessage(
+                    id = "club-m2",
+                    role = MessageRole.CREATOR,
+                    text = "Marcus speaks truly, yet in my letters to Lucilius I warned that solitude only heals when we bring a calmer, kinder spirit back to others.",
+                    createdAtEpochMs = 1_767_042_020_000L,
+                    contextReference = pinnedPassage,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Letters from a Stoic",
+                            location = "Letter VII & Letter IX",
+                            note = "Seneca balances inward retreat with fellowship.",
+                            sourceType = PrimarySourceType.LETTER,
+                        ),
+                    ),
+                    voiceSignature = lockedVoices.getValue(seneca.id).signature(),
+                    speakerDisplayName = seneca.name,
+                    speakerCreatorId = seneca.id,
+                ),
+                ChatMessage(
+                    id = "club-m3",
+                    role = MessageRole.CREATOR,
+                    text = "Reading both Romans from my own St. Petersburg notebooks, I wonder whether pure self-command can ever warm a wounded soul without active compassion.",
+                    createdAtEpochMs = 1_767_042_030_000L,
+                    contextReference = pinnedPassage,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "The Brothers Karamazov",
+                            location = "Book VI · Elder Zosima",
+                            note = "Active compassion contrasted with stoic detachment.",
+                            sourceType = PrimarySourceType.BOOK_PASSAGE,
+                        ),
+                    ),
+                    voiceSignature = lockedVoices.getValue(dostoevsky.id).signature(),
+                    speakerDisplayName = dostoevsky.name,
+                    speakerCreatorId = dostoevsky.id,
+                ),
+            ),
+            createdAtEpochMs = 1_767_042_000_000L,
+            updatedAtEpochMs = 1_767_042_030_000L,
+            updatedAtIso = "2026-12-30T01:05:30Z",
         )
     }
 }

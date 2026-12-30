@@ -519,4 +519,121 @@ class SyncMergeEngineTest {
         assertEquals(lockedVoice.prebuiltVoiceName, merged.lockedVoiceProfile.prebuiltVoiceName)
         assertEquals(lockedVoice.voiceSeed, merged.lockedVoiceProfile.voiceSeed)
     }
+
+    @Test
+    fun mergeConversationsPreservesBookClubImmutableParticipantVoicesAndMergesSpeakerTurns() {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val bergman = CuratedCatalog.findById("ingmar-bergman")!!
+        val rashomon = CuratedCatalog.findWorkById("rashomon")!!
+        val participants = listOf(luXun, kurosawa, bergman)
+        val localVoices = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = participants,
+            settings = AppSettings(),
+            conversationId = "club-merge-1",
+        )
+
+        val localClub = Conversation(
+            id = "club-merge-1",
+            title = "East Meets North on Rashomon",
+            creator = luXun,
+            work = rashomon,
+            lockedVoiceProfile = localVoices[luXun.id]!!,
+            messages = listOf(
+                ChatMessage(
+                    id = "m1",
+                    role = MessageRole.USER,
+                    text = "Why do witnesses lie about themselves?",
+                    createdAtEpochMs = 1_000L,
+                ),
+                ChatMessage(
+                    id = "m2",
+                    role = MessageRole.CREATOR,
+                    text = "Self-deception turns defeat into spiritual victory.",
+                    createdAtEpochMs = 2_000L,
+                    localAudioPath = "/cache/club-merge-1/m2.wav",
+                    voiceSignature = localVoices[luXun.id]!!.signature(),
+                    speakerDisplayName = luXun.name,
+                    speakerCreatorId = luXun.id,
+                ),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 2_000L,
+            updatedAtIso = "2026-12-30T02:00:00Z",
+            clubParticipants = participants,
+            lockedParticipantVoiceProfiles = localVoices,
+            activeClubSpeakerId = null,
+        )
+
+        // Remote is newer, attempts to mutate locked base voice fields (MUST be ignored!),
+        // updates Kurosawa's mutable designedVoiceId, switches activeClubSpeakerId to Bergman,
+        // and adds Kurosawa's reply m3.
+        val tamperedVoices = localVoices.mapValues { (id, profile) ->
+            if (id == kurosawa.id) {
+                profile.copy(
+                    prebuiltVoiceName = "Fenrir", // Attempted base voice tamper!
+                    voiceSeed = 888_888, // Attempted seed tamper!
+                    designedVoiceId = "voice_kurosawa_remote_38",
+                    designedVoiceExpiresAtIso = "2027-07-01T00:00:00Z",
+                )
+            } else {
+                profile.copy(prebuiltVoiceName = "Zephyr", voiceSeed = 777_777)
+            }
+        }
+        val remoteClub = localClub.sanitizedForCloud().copy(
+            lockedVoiceProfile = tamperedVoices[luXun.id]!!,
+            lockedParticipantVoiceProfiles = tamperedVoices,
+            activeClubSpeakerId = bergman.id,
+            messages = listOf(
+                localClub.messages[0],
+                localClub.messages[1].copy(localAudioPath = null, speakerCreatorId = null),
+                ChatMessage(
+                    id = "m3",
+                    role = MessageRole.CREATOR,
+                    text = "Human beings cannot look directly at their own vanity.",
+                    createdAtEpochMs = 3_000L,
+                    localAudioPath = "/other-device/m3.wav",
+                    speakerDisplayName = kurosawa.name,
+                    speakerCreatorId = kurosawa.id,
+                ),
+            ),
+            updatedAtEpochMs = 3_000L,
+            updatedAtIso = "2026-12-30T02:05:00Z",
+        )
+
+        val result = SyncMergeEngine.mergeConversations(
+            local = listOf(localClub),
+            remote = listOf(remoteClub),
+        )
+
+        assertTrue(result.localChanged)
+        val merged = result.mergedLocal.single()
+        assertTrue(merged.isBookClub)
+        assertEquals(listOf(luXun.id, kurosawa.id, bergman.id), merged.clubParticipants.map { it.id })
+        assertEquals(bergman.id, merged.activeClubSpeakerId)
+
+        // Every participant's immutable base voice fields stayed strictly locked to local!
+        for (participant in participants) {
+            val expectedBase = localVoices[participant.id]!!
+            val actual = merged.voiceProfileForParticipant(participant.id)
+            assertEquals(expectedBase.prebuiltVoiceName, actual.prebuiltVoiceName)
+            assertEquals(expectedBase.voiceSeed, actual.voiceSeed)
+            assertEquals(expectedBase.accentDirective, actual.accentDirective)
+            assertEquals(expectedBase.ttsModel, actual.ttsModel)
+        }
+        // Mutable designedVoiceId synced cleanly from newer remote copy
+        assertEquals("voice_kurosawa_remote_38", merged.voiceProfileForParticipant(kurosawa.id).designedVoiceId)
+
+        // Multi-speaker messages merged chronologically with speakerCreatorId & local audio restored
+        assertEquals(listOf("m1", "m2", "m3"), merged.messages.map { it.id })
+        assertEquals(luXun.id, merged.messages[1].speakerCreatorId)
+        assertEquals("/cache/club-merge-1/m2.wav", merged.messages[1].localAudioPath)
+        assertEquals(kurosawa.id, merged.messages[2].speakerCreatorId)
+        assertNull(merged.messages[2].localAudioPath)
+
+        // Cloud payload strictly strips all localAudioPath entries and passes zero-PII codec check
+        val cloudCopy = result.sanitizedForCloud.single()
+        assertTrue(cloudCopy.messages.all { it.localAudioPath == null })
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(FirestoreCodec.toFirestoreMap(cloudCopy)))
+    }
 }

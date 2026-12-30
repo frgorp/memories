@@ -246,6 +246,8 @@ fun MemoriesApp(
                             onClearIsbnLookupState = viewModel::clearIsbnLookupState,
                             onSaveOrUpdateNote = viewModel::saveOrUpdateNote,
                             onDismissInfoMessage = viewModel::dismissInfoMessage,
+                            onStartBookClubPreset = viewModel::startBookClubPreset,
+                            onStartBookClub = viewModel::startBookClubConversation,
                         )
                     }
 
@@ -304,6 +306,12 @@ fun MemoriesApp(
                                         mode = mode,
                                     )
                                 },
+                                audioQueueState = uiState.audioQueueState,
+                                pendingClubTargetIds = uiState.pendingClubTargetIds,
+                                onSelectClubSpeaker = viewModel::selectActiveClubSpeaker,
+                                onInviteClubParticipant = viewModel::inviteClubParticipant,
+                                onPlayBookClubTable = viewModel::playBookClubTable,
+                                onSkipNextQueuedAudio = viewModel::skipToNextQueuedAudio,
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize())

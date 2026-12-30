@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,6 +90,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -95,7 +98,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.AuthUser
+import com.frgorp.memories.model.BookClubPreset
+import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.GeminiVoiceCatalog
 import com.frgorp.memories.model.IsbnUtils
 import com.frgorp.memories.model.LanguageCatalog
@@ -107,6 +113,7 @@ import com.frgorp.memories.model.VoiceGender
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
+import com.frgorp.memories.ui.BookClubSetupRequest
 import com.frgorp.memories.ui.CustomWorkRequest
 import com.frgorp.memories.ui.IsbnLookupUiState
 import com.frgorp.memories.ui.NoteDraftRequest
@@ -395,8 +402,101 @@ fun TranslatorBadge(
 }
 
 /**
+ * Semantic seat palette for Historical Figures Book Club participants (Terracotta / Scholarly Sage / Cinema Slate).
+ */
+data class BookClubSeatColors(
+    val accent: Color,
+    val container: Color,
+    val onContainer: Color,
+    val border: Color,
+)
+
+@Composable
+fun bookClubSeatColors(seatIndex: Int): BookClubSeatColors {
+    val extended = MemoriesTheme.extendedColors
+    return when (seatIndex.coerceAtLeast(0) % 3) {
+        0 -> BookClubSeatColors(
+            accent = extended.bookAccent,
+            container = extended.bookContainer,
+            onContainer = extended.onBookContainer,
+            border = extended.bookBorder,
+        )
+        1 -> BookClubSeatColors(
+            accent = extended.translatorAccent,
+            container = extended.translatorContainer,
+            onContainer = extended.onTranslatorContainer,
+            border = extended.translatorBorder,
+        )
+        else -> BookClubSeatColors(
+            accent = extended.movieAccent,
+            container = extended.movieContainer,
+            onContainer = extended.onMovieContainer,
+            border = extended.movieBorder,
+        )
+    }
+}
+
+/**
+ * Concise, dignified salon display name for compact Book Club roster chips and invite pills.
+ */
+internal fun shortHistoricalFigureName(fullName: String): String = when (fullName.trim()) {
+    "Seneca the Younger" -> "Seneca"
+    "Fyodor Dostoevsky" -> "Dostoevsky"
+    "Murasaki Shikibu" -> "Murasaki"
+    "Akira Kurosawa" -> "Kurosawa"
+    "Andrei Tarkovsky" -> "Tarkovsky"
+    "Alfred Hitchcock" -> "Hitchcock"
+    "Christopher Nolan" -> "Nolan"
+    "Ingmar Bergman" -> "Bergman"
+    else -> fullName.trim()
+}
+
+/**
+ * Burnished-brass archival badge identifying a Historical Figures Book Club roundtable.
+ */
+@Composable
+fun BookClubBadge(
+    participantCount: Int,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val label = if (compact) {
+        "Book Club"
+    } else {
+        "Book Club · $participantCount"
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = extended.voiceBrassContainer,
+        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Groups,
+                contentDescription = null,
+                tint = extended.voiceBrass,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = extended.onVoiceBrassContainer,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+/**
  * Modal dialog inspecting the immutable per-conversation [VoiceProfile] lock
- * (and, for translated books, the distinct locked [lockedTranslatorVoiceProfile]).
+ * (for single creators, translated Author+Translator books, or all seated Book Club figures).
  */
 @Composable
 fun VoiceProfileDetailDialog(
@@ -408,24 +508,27 @@ fun VoiceProfileDetailDialog(
     lockedTranslatorVoiceProfile: VoiceProfile? = null,
     translatorName: String = "",
     formattedIsbn: String = "",
+    clubParticipants: List<CreatorPersona> = emptyList(),
+    lockedParticipantVoiceProfiles: Map<String, VoiceProfile> = emptyMap(),
 ) {
     val extended = MemoriesTheme.extendedColors
     val creatorAccent = if (workType == WorkType.BOOK) extended.bookAccent else extended.movieAccent
+    val isBookClub = clubParticipants.size >= 2
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                imageVector = Icons.Outlined.RecordVoiceOver,
+                imageVector = if (isBookClub) Icons.Outlined.Groups else Icons.Outlined.RecordVoiceOver,
                 contentDescription = null,
                 tint = extended.voiceBrass,
             )
         },
         title = {
             Text(
-                text = if (lockedTranslatorVoiceProfile != null) {
-                    "Locked Conversation Voices"
-                } else {
-                    "Locked Conversation Voice"
+                text = when {
+                    isBookClub -> "Locked Book Club Voices"
+                    lockedTranslatorVoiceProfile != null -> "Locked Conversation Voices"
+                    else -> "Locked Conversation Voice"
                 },
                 style = MaterialTheme.typography.titleLarge,
             )
@@ -436,30 +539,47 @@ fun VoiceProfileDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = if (lockedTranslatorVoiceProfile != null) {
-                        "Both speakers have distinct, immutable voices locked for $workTitle so $creatorName and $translatorName remain acoustically consistent on every turn."
-                    } else {
-                        "To preserve acoustic and accent consistency for $creatorName ($workTitle), this voice profile was locked when the conversation began and is sent identically on every spoken turn."
+                    text = when {
+                        isBookClub ->
+                            "All ${clubParticipants.size} seated historical figures have distinct, non-overlapping Gemini voices locked for $workTitle so each speaker remains acoustically recognizable on every turn."
+                        lockedTranslatorVoiceProfile != null ->
+                            "Both speakers have distinct, immutable voices locked for $workTitle so $creatorName and $translatorName remain acoustically consistent on every turn."
+                        else ->
+                            "To preserve acoustic and accent consistency for $creatorName ($workTitle), this voice profile was locked when the conversation began and is sent identically on every spoken turn."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                VoiceLockSection(
-                    heading = if (lockedTranslatorVoiceProfile != null) {
-                        "AUTHOR VOICE · $creatorName (ORIGINAL TEXT)"
-                    } else {
-                        "${workType.creatorRoleLabel.uppercase()} VOICE · $creatorName"
-                    },
-                    accentColor = creatorAccent,
-                    voiceProfile = voiceProfile,
-                )
-                if (lockedTranslatorVoiceProfile != null) {
-                    val isbnLabel = formattedIsbn.takeIf { it.isNotBlank() }?.let { " · ISBN $it" }.orEmpty()
+                if (isBookClub) {
+                    clubParticipants.forEachIndexed { index, participant ->
+                        val seatColors = bookClubSeatColors(index)
+                        val participantVoice = lockedParticipantVoiceProfiles[participant.id]
+                            ?: participant.defaultVoiceProfile
+                        val lifespanPart = participant.lifespan.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                        VoiceLockSection(
+                            heading = "SEAT ${index + 1} · ${participant.name}$lifespanPart",
+                            accentColor = seatColors.accent,
+                            voiceProfile = participantVoice,
+                        )
+                    }
+                } else {
                     VoiceLockSection(
-                        heading = "TRANSLATOR VOICE · ${translatorName.ifBlank { "Edition Translator" }}$isbnLabel",
-                        accentColor = extended.translatorAccent,
-                        voiceProfile = lockedTranslatorVoiceProfile,
+                        heading = if (lockedTranslatorVoiceProfile != null) {
+                            "AUTHOR VOICE · $creatorName (ORIGINAL TEXT)"
+                        } else {
+                            "${workType.creatorRoleLabel.uppercase()} VOICE · $creatorName"
+                        },
+                        accentColor = creatorAccent,
+                        voiceProfile = voiceProfile,
                     )
+                    if (lockedTranslatorVoiceProfile != null) {
+                        val isbnLabel = formattedIsbn.takeIf { it.isNotBlank() }?.let { " · ISBN $it" }.orEmpty()
+                        VoiceLockSection(
+                            heading = "TRANSLATOR VOICE · ${translatorName.ifBlank { "Edition Translator" }}$isbnLabel",
+                            accentColor = extended.translatorAccent,
+                            voiceProfile = lockedTranslatorVoiceProfile,
+                        )
+                    }
                 }
             }
         },
@@ -2286,4 +2406,629 @@ internal fun formatResponseLanguagePillLabel(
         }
         else -> "$badge · Global"
     }
+}
+
+/**
+ * Editorial salon dialog for convening a Historical Figures Book Club table:
+ * - **Curated Salons** 1-tap quick-start strip ([CuratedCatalog.curatedBookClubPresets])
+ * - **Custom Table Builder**: choose any curated Book (by ISBN) or Film (or enter a custom title/ISBN),
+ *   seat 2–3 Historical Figures with distinct seat color accents, and optionally pin a starting passage/scene.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BookClubSetupDialog(
+    onDismiss: () -> Unit,
+    onStartPreset: (BookClubPreset) -> Unit,
+    onStartCustomClub: (BookClubSetupRequest) -> Unit,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
+
+    val curatedBooks = remember { CuratedCatalog.curatedWorks().filter { it.workType == WorkType.BOOK } }
+    val curatedMovies = remember { CuratedCatalog.curatedWorks().filter { it.workType == WorkType.MOVIE } }
+    val allFigures = remember { CuratedCatalog.allCreators }
+
+    var selectedWorkType by remember { mutableStateOf(WorkType.BOOK) }
+    var useCustomWorkEntry by remember { mutableStateOf(false) }
+    var selectedCuratedWorkId by remember {
+        mutableStateOf(curatedBooks.firstOrNull()?.id ?: CuratedCatalog.curatedWorks().first().id)
+    }
+    var customWorkTitle by remember { mutableStateOf("") }
+    var customWorkCreator by remember { mutableStateOf("") }
+    var customWorkIsbn by remember { mutableStateOf("") }
+
+    var selectedParticipantIds by remember {
+        mutableStateOf(listOf("marcus-aurelius", "seneca-the-younger"))
+    }
+    var showLimitHint by remember { mutableStateOf(false) }
+
+    var showOptionalPassage by remember { mutableStateOf(false) }
+    var sectionOrScene by remember { mutableStateOf("") }
+    var pageOrTimestamp by remember { mutableStateOf("") }
+    var excerptOrPlotline by remember { mutableStateOf("") }
+
+    val availableWorks = if (selectedWorkType == WorkType.BOOK) curatedBooks else curatedMovies
+    val selectedCuratedWork = remember(selectedCuratedWorkId, availableWorks) {
+        availableWorks.firstOrNull { it.id == selectedCuratedWorkId } ?: availableWorks.first()
+    }
+    val selectedParticipants = remember(selectedParticipantIds) {
+        selectedParticipantIds.mapNotNull { id -> allFigures.firstOrNull { it.id == id } }
+    }
+    val hasValidWork = if (useCustomWorkEntry) {
+        customWorkTitle.trim().isNotEmpty()
+    } else {
+        true
+    }
+    val canStartCustom = selectedParticipants.size in 2..3 && hasValidWork
+
+    val passageChevronRotation by animateFloatAsState(
+        targetValue = if (showOptionalPassage) 180f else 0f,
+        animationSpec = MemoriesMotion.floatSpec(reducedMotion),
+        label = "BookClubPassageChevron",
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.Groups,
+                contentDescription = null,
+                tint = extended.voiceBrass,
+            )
+        },
+        title = {
+            Text(
+                text = "Historical Figures Book Club",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                Text(
+                    text = "Convene 2–3 historical figures around a book or film. Each speaks strictly from their own primary sources in a distinct locked Gemini voice.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                // Section 1: Curated Salons (1-Tap Quick-Start)
+                Text(
+                    text = "CURATED SALONS · 1-TAP START",
+                    style = MemoriesTextStyles.archivalOverline,
+                    color = extended.voiceBrass,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    CuratedCatalog.curatedBookClubPresets.forEach { preset ->
+                        val presetWork = remember(preset.workId) { CuratedCatalog.findWorkById(preset.workId) }
+                        val presetFigures = remember(preset.participantIds) {
+                            preset.participantIds.mapNotNull { CuratedCatalog.findById(it) }
+                        }
+                        val accent = if (presetWork?.workType == WorkType.MOVIE) {
+                            extended.movieAccent
+                        } else {
+                            extended.voiceBrass
+                        }
+                        val interactionSource = remember(preset.id) { MutableInteractionSource() }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .archivalPressScale(interactionSource)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onStartPreset(preset)
+                                    },
+                                ),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .archivalMarginRule(color = accent, insetVertical = 8.dp)
+                                    .padding(start = 13.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = preset.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                        contentDescription = "Start ${preset.title}",
+                                        tint = accent,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Text(
+                                    text = preset.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (presetWork != null) {
+                                        Text(
+                                            text = presetWork.title,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                                            color = accent,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Text(
+                                        text = "· ${presetFigures.joinToString(", ") { shortHistoricalFigureName(it.name) }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Section 2: Custom Table Builder
+                Text(
+                    text = "BUILD YOUR OWN TABLE",
+                    style = MemoriesTextStyles.archivalOverline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                // Step 1: Work Medium & Selection
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val booksActive = selectedWorkType == WorkType.BOOK
+                    FilterChip(
+                        selected = booksActive,
+                        onClick = {
+                            if (!booksActive) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedWorkType = WorkType.BOOK
+                                curatedBooks.firstOrNull()?.let { selectedCuratedWorkId = it.id }
+                            }
+                        },
+                        label = { Text("Book (ISBN)") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoStories,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            iconColor = extended.bookAccent,
+                            selectedContainerColor = extended.bookContainer,
+                            selectedLabelColor = extended.onBookContainer,
+                            selectedLeadingIconColor = extended.onBookContainer,
+                        ),
+                    )
+                    val filmsActive = selectedWorkType == WorkType.MOVIE
+                    FilterChip(
+                        selected = filmsActive,
+                        onClick = {
+                            if (!filmsActive) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedWorkType = WorkType.MOVIE
+                                curatedMovies.firstOrNull()?.let { selectedCuratedWorkId = it.id }
+                            }
+                        },
+                        label = { Text("Film") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Movie,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            iconColor = extended.movieAccent,
+                            selectedContainerColor = extended.movieContainer,
+                            selectedLabelColor = extended.onMovieContainer,
+                            selectedLeadingIconColor = extended.onMovieContainer,
+                        ),
+                    )
+                    FilterChip(
+                        selected = useCustomWorkEntry,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            useCustomWorkEntry = !useCustomWorkEntry
+                        },
+                        label = { Text("Custom Title") },
+                    )
+                }
+
+                if (useCustomWorkEntry) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = customWorkTitle,
+                            onValueChange = { customWorkTitle = it },
+                            label = { Text(if (selectedWorkType == WorkType.BOOK) "Book Title *" else "Film Title *") },
+                            placeholder = {
+                                Text(if (selectedWorkType == WorkType.BOOK) "e.g. The Republic" else "e.g. Citizen Kane")
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = customWorkCreator,
+                            onValueChange = { customWorkCreator = it },
+                            label = { Text(if (selectedWorkType == WorkType.BOOK) "Author (optional)" else "Director (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (selectedWorkType == WorkType.BOOK) {
+                            OutlinedTextField(
+                                value = customWorkIsbn,
+                                onValueChange = { customWorkIsbn = it },
+                                label = { Text("ISBN-10 / ISBN-13 (optional)") },
+                                placeholder = { Text("978-0-14-045511-3") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        availableWorks.forEach { work ->
+                            val isSelected = work.id == selectedCuratedWork.id
+                            val workAccent = if (work.workType == WorkType.BOOK) {
+                                extended.bookAccent
+                            } else {
+                                extended.movieAccent
+                            }
+                            val workContainer = if (work.workType == WorkType.BOOK) {
+                                extended.bookContainer
+                            } else {
+                                extended.movieContainer
+                            }
+                            val bg by animateColorAsState(
+                                targetValue = if (isSelected) workContainer else MaterialTheme.colorScheme.surface,
+                                animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                                label = "ClubWorkBg",
+                            )
+                            val borderColor by animateColorAsState(
+                                targetValue = if (isSelected) workAccent else MaterialTheme.colorScheme.outlineVariant,
+                                animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                                label = "ClubWorkBorder",
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .width(194.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedCuratedWorkId = work.id
+                                    },
+                                shape = RoundedCornerShape(11.dp),
+                                color = bg,
+                                border = BorderStroke(if (isSelected) 1.25.dp else 0.75.dp, borderColor),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = work.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(work.creatorName)
+                                            if (work.isTranslation) {
+                                                append(" · Tr. ${work.translatorName}")
+                                            } else if (work.yearOrEra.isNotBlank()) {
+                                                append(" · ${work.yearOrEra}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (work.formattedIsbn.isNotBlank()) {
+                                        Text(
+                                            text = "ISBN ${work.formattedIsbn}",
+                                            style = MemoriesTextStyles.monoMetadata.copy(fontSize = 10.sp),
+                                            color = workAccent,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step 2: Seat 2–3 Historical Figures
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "SEAT 2–3 HISTORICAL FIGURES",
+                        style = MemoriesTextStyles.archivalOverline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val ready = selectedParticipantIds.size in 2..3
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (ready) extended.statusSuccessContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = "${selectedParticipantIds.size} / 3 seated",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (ready) extended.onStatusSuccessContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showLimitHint,
+                    enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                    exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = extended.voiceBrassContainer,
+                        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Up to 3 figures can be seated at one table—tap a seated figure to swap.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extended.onVoiceBrassContainer,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    allFigures.forEach { figure ->
+                        val seatIndex = selectedParticipantIds.indexOf(figure.id)
+                        val isSelected = seatIndex >= 0
+                        val seatPalette = if (isSelected) bookClubSeatColors(seatIndex) else null
+                        val bg by animateColorAsState(
+                            targetValue = seatPalette?.container ?: MaterialTheme.colorScheme.surface,
+                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                            label = "FigureSeatBg_${figure.id}",
+                        )
+                        val border by animateColorAsState(
+                            targetValue = seatPalette?.accent ?: MaterialTheme.colorScheme.outlineVariant,
+                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                            label = "FigureSeatBorder_${figure.id}",
+                        )
+                        val stroke by animateDpAsState(
+                            targetValue = if (isSelected) 1.25.dp else 0.75.dp,
+                            animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+                            label = "FigureSeatStroke_${figure.id}",
+                        )
+                        val interactionSource = remember(figure.id) { MutableInteractionSource() }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .archivalPressScale(interactionSource)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = LocalIndication.current,
+                                    onClick = {
+                                        if (isSelected) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedParticipantIds = selectedParticipantIds - figure.id
+                                            showLimitHint = false
+                                        } else if (selectedParticipantIds.size < 3) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedParticipantIds = selectedParticipantIds + figure.id
+                                            showLimitHint = false
+                                        } else {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            showLimitHint = true
+                                        }
+                                    },
+                                ),
+                            shape = RoundedCornerShape(10.dp),
+                            color = bg,
+                            border = BorderStroke(stroke, border),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = figure.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = seatPalette?.onContainer ?: MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${figure.roleLabel} · ${figure.lifespan}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isSelected && seatPalette != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                        border = BorderStroke(0.75.dp, seatPalette.border),
+                                    ) {
+                                        Text(
+                                            text = "Seat ${seatIndex + 1}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = seatPalette.accent,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step 3: Optional Starting Passage / Scene
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showOptionalPassage = !showOptionalPassage
+                        },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (selectedWorkType == WorkType.BOOK) {
+                                "Starting Passage (Optional)"
+                            } else {
+                                "Starting Scene (Optional)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.ExpandMore,
+                            contentDescription = if (showOptionalPassage) "Collapse" else "Expand",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = passageChevronRotation },
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showOptionalPassage,
+                    enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                    exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = sectionOrScene,
+                            onValueChange = { sectionOrScene = it },
+                            label = { Text(if (selectedWorkType == WorkType.BOOK) "Chapter / Section" else "Scene / Act") },
+                            placeholder = { Text(selectedWorkType.sectionPlaceholder) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = pageOrTimestamp,
+                            onValueChange = { pageOrTimestamp = it },
+                            label = { Text(if (selectedWorkType == WorkType.BOOK) "Page" else "Timestamp") },
+                            placeholder = { Text(selectedWorkType.positionPlaceholder) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = excerptOrPlotline,
+                            onValueChange = { excerptOrPlotline = it },
+                            label = { Text(if (selectedWorkType == WorkType.BOOK) "Passage Quote" else "Scene / Plotline") },
+                            placeholder = { Text(selectedWorkType.excerptPlaceholder) },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val chosenWork = if (useCustomWorkEntry) {
+                        val (_, customWork) = CuratedCatalog.createCustomCreatorAndWork(
+                            workType = selectedWorkType,
+                            creatorName = customWorkCreator.trim(),
+                            workTitle = customWorkTitle.trim(),
+                            isbn = customWorkIsbn.trim(),
+                        )
+                        customWork
+                    } else {
+                        selectedCuratedWork
+                    }
+                    val initialRef = ContextReference(
+                        workType = chosenWork.workType,
+                        workTitle = chosenWork.title,
+                        sectionOrScene = sectionOrScene.trim(),
+                        pageOrTimestamp = pageOrTimestamp.trim(),
+                        excerptOrPlotline = excerptOrPlotline.trim(),
+                    ).takeUnless { it.isEmpty }
+                    onStartCustomClub(
+                        BookClubSetupRequest(
+                            work = chosenWork,
+                            participants = selectedParticipants,
+                            title = "Book Club — ${chosenWork.title}",
+                            initialReference = initialRef,
+                        ),
+                    )
+                },
+                enabled = canStartCustom,
+            ) {
+                Text("Start Book Club")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }

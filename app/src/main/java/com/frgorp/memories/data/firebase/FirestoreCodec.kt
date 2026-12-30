@@ -160,6 +160,15 @@ object FirestoreCodec {
 
     fun toFirestoreMap(conversation: Conversation): Map<String, Any?> {
         val sanitized = conversation.sanitizedForCloud()
+        val encodedParticipantVoices = LinkedHashMap<String, Any?>(
+            sanitized.lockedParticipantVoiceProfiles.size,
+        )
+        for ((creatorId, profile) in sanitized.lockedParticipantVoiceProfiles) {
+            val cleanId = creatorId.trim()
+            if (cleanId.isNotEmpty()) {
+                encodedParticipantVoices[cleanId] = toFirestoreMap(profile)
+            }
+        }
         return linkedMapOf(
             "id" to sanitized.id,
             "title" to sanitized.title,
@@ -169,6 +178,9 @@ object FirestoreCodec {
             "lockedTranslatorVoiceProfile" to sanitized.lockedTranslatorVoiceProfile?.let { toFirestoreMap(it) },
             "activeSpeakerPerspective" to sanitized.activeSpeakerPerspective.name,
             "responseLanguageOverride" to sanitized.responseLanguageOverride?.name,
+            "clubParticipants" to sanitized.clubParticipants.map { toFirestoreMap(it) },
+            "lockedParticipantVoiceProfiles" to encodedParticipantVoices,
+            "activeClubSpeakerId" to sanitized.activeClubSpeakerId,
             "messages" to sanitized.messages.map { toFirestoreMap(it) },
             "createdAtEpochMs" to sanitized.createdAtEpochMs,
             "updatedAtEpochMs" to sanitized.updatedAtEpochMs,
@@ -189,6 +201,23 @@ object FirestoreCodec {
         val lockedTranslatorVoice = data["lockedTranslatorVoiceProfile"]
             .asStringKeyMap()
             ?.let(::fromFirestoreVoiceProfileMap)
+
+        val clubParticipants = (data["clubParticipants"] as? List<*>)
+            ?.mapNotNull { item -> item.asStringKeyMap()?.let(::fromFirestoreCreatorMap) }
+            .orEmpty()
+
+        val rawParticipantVoices = data["lockedParticipantVoiceProfiles"].asStringKeyMap()
+        val lockedParticipantVoiceProfiles = LinkedHashMap<String, VoiceProfile>()
+        if (rawParticipantVoices != null) {
+            for ((creatorId, rawProfile) in rawParticipantVoices) {
+                val cleanId = creatorId.trim()
+                val decodedProfile = rawProfile.asStringKeyMap()?.let(::fromFirestoreVoiceProfileMap)
+                if (cleanId.isNotEmpty() && decodedProfile != null) {
+                    lockedParticipantVoiceProfiles[cleanId] = decodedProfile
+                }
+            }
+        }
+        val activeClubSpeakerId = (data["activeClubSpeakerId"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
         val messages = (data["messages"] as? List<*>)
             ?.mapNotNull { item -> item.asStringKeyMap()?.let(::fromFirestoreMessageMap) }
@@ -212,6 +241,9 @@ object FirestoreCodec {
             lockedTranslatorVoiceProfile = lockedTranslatorVoice,
             activeSpeakerPerspective = parseEnum(data["activeSpeakerPerspective"], SpeakerPerspective.CREATOR),
             responseLanguageOverride = parseNullableEnum<ResponseLanguageMode>(data["responseLanguageOverride"]),
+            clubParticipants = clubParticipants,
+            lockedParticipantVoiceProfiles = lockedParticipantVoiceProfiles,
+            activeClubSpeakerId = activeClubSpeakerId,
         )
     }
 
@@ -414,6 +446,7 @@ object FirestoreCodec {
         "voiceSignature" to message.voiceSignature,
         "speakerPerspective" to message.speakerPerspective.name,
         "speakerDisplayName" to message.speakerDisplayName,
+        "speakerCreatorId" to message.speakerCreatorId,
     )
 
     private fun fromFirestoreMessageMap(data: Map<String, Any?>): ChatMessage? {
@@ -437,6 +470,7 @@ object FirestoreCodec {
             voiceSignature = data["voiceSignature"] as? String,
             speakerPerspective = parseEnum(data["speakerPerspective"], SpeakerPerspective.CREATOR),
             speakerDisplayName = data.stringOrDefault("speakerDisplayName", ""),
+            speakerCreatorId = (data["speakerCreatorId"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 

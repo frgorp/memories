@@ -100,6 +100,57 @@ interface ConversationRepository {
         mode: ResponseLanguageMode?,
     ) = Unit
 
+    /**
+     * Creates a Historical Figures Book Club conversation seating 2–3 [participants] around
+     * [work], locking a distinct immutable [VoiceProfile] per participant.
+     */
+    suspend fun createBookClubConversation(
+        work: WorkContext,
+        participants: List<CreatorPersona>,
+        lockedParticipantVoiceProfiles: Map<String, VoiceProfile>,
+        title: String = "",
+        conversationId: String = UUID.randomUUID().toString(),
+    ): Conversation {
+        val distinctParticipants = participants.distinctBy { it.id }
+        require(distinctParticipants.size >= 2) {
+            "Book Club conversation requires at least 2 distinct participants."
+        }
+        val lead = distinctParticipants.first()
+        val leadVoice = lockedParticipantVoiceProfiles[lead.id] ?: lead.defaultVoiceProfile
+        val effectiveTitle = title.trim().ifEmpty { "Book Club — ${work.title}" }
+        return createConversation(
+            creator = lead,
+            work = work,
+            lockedVoiceProfile = leadVoice,
+            title = effectiveTitle,
+            conversationId = conversationId,
+        ).copy(
+            clubParticipants = distinctParticipants,
+            lockedParticipantVoiceProfiles = lockedParticipantVoiceProfiles,
+            activeClubSpeakerId = null,
+        )
+    }
+
+    /**
+     * Persists which seated Book Club participant is currently addressed (`null` = All at Table).
+     */
+    suspend fun updateActiveClubSpeaker(
+        conversationId: String,
+        speakerCreatorId: String?,
+    ) = Unit
+
+    /**
+     * Records or clears (when [designedVoiceId] is `null`) an optional Gemini 3.8 prompted voice
+     * design ID/expiry onto a specific Book Club participant's locked profile without mutating
+     * their immutable base prebuilt voice, seed, accent directive, or TTS model.
+     */
+    suspend fun updateLockedParticipantVoiceProfileDesign(
+        conversationId: String,
+        creatorId: String,
+        designedVoiceId: String?,
+        expiresAtIso: String?,
+    ) = Unit
+
     suspend fun deleteConversation(conversationId: String)
 
     /**

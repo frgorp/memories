@@ -19,6 +19,15 @@ data class CreatorReply(
     val modelUsed: String = "",
 )
 
+/**
+ * Single historical figure's turn within a Historical Figures Book Club roundtable response.
+ */
+data class ClubSpeakerTurn(
+    val participantId: String,
+    val speakerName: String,
+    val reply: CreatorReply,
+)
+
 /** Compatibility alias for book-author replies. */
 typealias AuthorReply = CreatorReply
 
@@ -103,6 +112,68 @@ interface CreatorChatService {
         strictPrimarySourceMode = strictPrimarySourceMode,
         speakerPerspective = speakerPerspective,
     )
+
+    /**
+     * Generates a single-round-trip Historical Figures Book Club roundtable reply for
+     * [targetParticipantIds] (or all seated [Conversation.clubParticipants] when empty),
+     * preserving each figure's strict primary-source grounding and historical horizon.
+     */
+    suspend fun generateBookClubReplies(
+        conversation: Conversation,
+        userMessage: String,
+        targetParticipantIds: List<String>,
+        contextReference: ContextReference? = null,
+        apiKey: String,
+        chatModel: String = GeminiModels.DEFAULT_CHAT_MODEL,
+        strictPrimarySourceMode: Boolean = true,
+        resolvedLanguage: ResolvedResponseLanguage? = null,
+    ): Result<List<ClubSpeakerTurn>> {
+        val targets = targetParticipantIds
+            .distinct()
+            .mapNotNull { id -> conversation.participantById(id) }
+            .ifEmpty { conversation.clubParticipants.ifEmpty { listOf(conversation.creator) } }
+        val turns = mutableListOf<ClubSpeakerTurn>()
+        for (participant in targets) {
+            val replyResult = generateCreatorReply(
+                conversation = conversation.copy(creator = participant),
+                userMessage = userMessage,
+                contextReference = contextReference,
+                apiKey = apiKey,
+                chatModel = chatModel,
+                strictPrimarySourceMode = strictPrimarySourceMode,
+                speakerPerspective = SpeakerPerspective.CREATOR,
+                resolvedLanguage = resolvedLanguage,
+            )
+            val reply = replyResult.getOrElse { return Result.failure(it) }
+            turns += ClubSpeakerTurn(
+                participantId = participant.id,
+                speakerName = participant.name,
+                reply = reply,
+            )
+        }
+        return Result.success(turns)
+    }
+
+    /**
+     * Builds the primary-source-grounded roundtable system prompt for a Historical Figures
+     * Book Club session seating [participants] around [work].
+     */
+    fun buildBookClubSystemPrompt(
+        work: WorkContext,
+        participants: List<CreatorPersona>,
+        targetParticipantIds: List<String>,
+        strictPrimarySourceMode: Boolean = true,
+        resolvedLanguage: ResolvedResponseLanguage? = null,
+    ): String {
+        val lead = participants.firstOrNull() ?: return ""
+        return buildSystemPrompt(
+            creator = lead,
+            work = work,
+            strictPrimarySourceMode = strictPrimarySourceMode,
+            speakerPerspective = SpeakerPerspective.CREATOR,
+            resolvedLanguage = resolvedLanguage,
+        )
+    }
 }
 
 /** Compatibility alias for book-oriented service references. */

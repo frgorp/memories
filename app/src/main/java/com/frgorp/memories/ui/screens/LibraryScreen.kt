@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.frgorp.memories.model.AppSettings
+import com.frgorp.memories.model.BookClubPreset
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.CuratedCatalog
@@ -82,11 +84,14 @@ import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
+import com.frgorp.memories.ui.BookClubSetupRequest
 import com.frgorp.memories.ui.CustomWorkRequest
 import com.frgorp.memories.ui.LibraryFilter
 import com.frgorp.memories.ui.MemoriesUiState
 import com.frgorp.memories.ui.NoteDraftRequest
 import com.frgorp.memories.ui.components.AiExtrapolationBanner
+import com.frgorp.memories.ui.components.BookClubBadge
+import com.frgorp.memories.ui.components.BookClubSetupDialog
 import com.frgorp.memories.ui.components.CustomWorkDialog
 import com.frgorp.memories.ui.components.IsbnBadge
 import com.frgorp.memories.ui.components.IsbnScannerSheet
@@ -97,6 +102,7 @@ import com.frgorp.memories.ui.components.PrimarySourceTagRow
 import com.frgorp.memories.ui.components.TranslatorBadge
 import com.frgorp.memories.ui.components.WorkTypeBadge
 import com.frgorp.memories.ui.components.archivalMarginRule
+import com.frgorp.memories.ui.components.shortHistoricalFigureName
 import com.frgorp.memories.ui.theme.LocalReducedMotion
 import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
@@ -125,9 +131,12 @@ fun LibraryScreenContent(
     onClearIsbnLookupState: () -> Unit = {},
     onSaveOrUpdateNote: (NoteDraftRequest) -> Unit = {},
     onDismissInfoMessage: () -> Unit = {},
+    onStartBookClubPreset: (BookClubPreset) -> Unit = {},
+    onStartBookClub: (BookClubSetupRequest) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var showNewWorkDialog by remember { mutableStateOf(false) }
+    var showBookClubDialog by remember { mutableStateOf(false) }
     var prefilledDialogIsbn by remember { mutableStateOf("") }
     var showIsbnSearchBar by remember { mutableStateOf(false) }
     var showScannerSheet by remember { mutableStateOf(false) }
@@ -164,7 +173,7 @@ fun LibraryScreenContent(
     val filteredConversations = remember(state.conversations, state.libraryFilter, rawQueryLower, normalizedIsbnQuery) {
         state.conversations.filter { conv ->
             state.libraryFilter.matches(conv.work.workType) &&
-                matchesSearch(conv.creator, conv.work, rawQueryLower, normalizedIsbnQuery)
+                matchesConversationSearch(conv, rawQueryLower, normalizedIsbnQuery)
         }
     }
 
@@ -525,6 +534,16 @@ fun LibraryScreenContent(
             }
         }
 
+        // Editorial Book Club Salon Entry Banner (zero new tabs, uncrowded at 411dp & 360dp)
+        item(key = "book_club_entry") {
+            BookClubSalonEntryCard(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showBookClubDialog = true
+                },
+            )
+        }
+
         // Subtle AI Primary-Source Extrapolation Banner
         item(key = "disclaimer") {
             AiExtrapolationBanner(
@@ -792,6 +811,103 @@ fun LibraryScreenContent(
             onDismiss = { showScannerSheet = false },
         )
     }
+
+    if (showBookClubDialog) {
+        BookClubSetupDialog(
+            onDismiss = { showBookClubDialog = false },
+            onStartPreset = { preset ->
+                showBookClubDialog = false
+                onStartBookClubPreset(preset)
+            },
+            onStartCustomClub = { request ->
+                showBookClubDialog = false
+                onStartBookClub(request)
+            },
+        )
+    }
+}
+
+@Composable
+private fun BookClubSalonEntryCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .archivalPressScale(interactionSource)
+            .clip(RoundedCornerShape(13.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick,
+            ),
+        shape = RoundedCornerShape(13.dp),
+        color = extended.voiceBrassContainer.copy(alpha = 0.52f),
+        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .archivalMarginRule(color = extended.voiceBrass, insetVertical = 8.dp)
+                .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Groups,
+                contentDescription = null,
+                tint = extended.voiceBrass,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = "Historical Figures Book Club",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = extended.onVoiceBrassContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Seat 2–3 thinkers · distinct locked voices",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "Book Club",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extended.onVoiceBrassContainer,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                        contentDescription = "Open Book Club",
+                        tint = extended.voiceBrass,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -905,7 +1021,12 @@ private fun RecentConversationCard(
 ) {
     val extended = MemoriesTheme.extendedColors
     val isBook = conversation.work.workType == WorkType.BOOK
-    val accent = if (isBook) extended.bookAccent else extended.movieAccent
+    val isBookClub = conversation.isBookClub
+    val accent = when {
+        isBookClub -> extended.voiceBrass
+        isBook -> extended.bookAccent
+        else -> extended.movieAccent
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val resolvedLanguage = remember(
         conversation.work,
@@ -922,9 +1043,17 @@ private fun RecentConversationCard(
     }
     val lastMessage = conversation.messages.lastOrNull()
     val preview = when {
-        lastMessage != null -> lastMessage.text
+        lastMessage != null -> {
+            if (isBookClub && lastMessage.speakerDisplayName.isNotBlank()) {
+                "${shortHistoricalFigureName(lastMessage.speakerDisplayName)}: ${lastMessage.text}"
+            } else {
+                lastMessage.text
+            }
+        }
         conversation.work.activeReference?.isEmpty == false ->
             "Pinned: ${conversation.work.activeReference.excerptOrPlotline}"
+        isBookClub ->
+            "Seated: ${conversation.clubParticipants.joinToString(", ") { it.name }}"
         else -> "Grounded in ${conversation.creator.primarySources.firstOrNull() ?: conversation.work.title}"
     }
     val pinnedLocation = conversation.work.activeReference
@@ -944,7 +1073,7 @@ private fun RecentConversationCard(
             ),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(0.75.dp, if (isBookClub) extended.voiceBrassBorder else MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(
             modifier = Modifier
@@ -958,8 +1087,13 @@ private fun RecentConversationCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                WorkTypeBadge(workType = conversation.work.workType)
-                LockedVoiceChip(voiceProfile = conversation.lockedVoiceProfile)
+                if (isBookClub) {
+                    BookClubBadge(participantCount = conversation.clubParticipants.size)
+                    WorkTypeBadge(workType = conversation.work.workType)
+                } else {
+                    WorkTypeBadge(workType = conversation.work.workType)
+                    LockedVoiceChip(voiceProfile = conversation.lockedVoiceProfile)
+                }
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(
                     onClick = onDelete,
@@ -973,41 +1107,88 @@ private fun RecentConversationCard(
                     )
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = conversation.creator.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "·",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = conversation.work.title,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontStyle = FontStyle.Italic,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+            if (isBookClub) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = conversation.title.ifBlank { "Book Club" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = conversation.clubParticipants.joinToString(" · ") { shortHistoricalFigureName(it.name) },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extended.voiceBrass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = conversation.creator.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = conversation.work.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontStyle = FontStyle.Italic,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
             }
-            if (conversation.work.isTranslation || conversation.work.formattedIsbn.isNotBlank() || resolvedLanguage.isBookOverride) {
+            if (!isBookClub && (conversation.work.isTranslation || conversation.work.formattedIsbn.isNotBlank() || resolvedLanguage.isBookOverride)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (conversation.work.isTranslation) {
                         TranslatorBadge(translatorName = conversation.work.translatorName)
+                    }
+                    if (conversation.work.formattedIsbn.isNotBlank()) {
+                        IsbnBadge(isbn = conversation.work.isbn)
+                    }
+                    if (resolvedLanguage.isBookOverride) {
+                        PerBookLanguageBadge(resolvedLanguage = resolvedLanguage)
+                    }
+                }
+            } else if (isBookClub && (conversation.work.title.isNotBlank() || conversation.work.formattedIsbn.isNotBlank() || resolvedLanguage.isBookOverride)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (!conversation.title.contains(conversation.work.title, ignoreCase = true)) {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = if (isBook) extended.bookContainer.copy(alpha = 0.65f) else extended.movieContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(0.75.dp, if (isBook) extended.bookBorder else extended.movieBorder),
+                        ) {
+                            Text(
+                                text = conversation.work.title,
+                                style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                                color = if (isBook) extended.onBookContainer else extended.onMovieContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                     if (conversation.work.formattedIsbn.isNotBlank()) {
                         IsbnBadge(isbn = conversation.work.isbn)
@@ -1521,6 +1702,22 @@ private fun IsbnEditionCard(
             }
         }
     }
+}
+
+private fun matchesConversationSearch(
+    conversation: Conversation,
+    rawQueryLower: String,
+    normalizedIsbnQuery: String,
+): Boolean {
+    if (matchesSearch(conversation.creator, conversation.work, rawQueryLower, normalizedIsbnQuery)) {
+        return true
+    }
+    if (conversation.title.lowercase().contains(rawQueryLower)) return true
+    if (conversation.isBookClub) {
+        if ("book club".contains(rawQueryLower) || "salon".contains(rawQueryLower)) return true
+        if (conversation.clubParticipants.any { it.name.lowercase().contains(rawQueryLower) }) return true
+    }
+    return false
 }
 
 private fun matchesSearch(

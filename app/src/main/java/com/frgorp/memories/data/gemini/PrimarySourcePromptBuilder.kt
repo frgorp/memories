@@ -48,6 +48,190 @@ class PrimarySourcePromptBuilder {
         )
     }
 
+    /**
+     * Constructs a strict primary-source roundtable system prompt for a Historical Figures
+     * Book Club session seating [participants] around [work] and soliciting turns from
+     * [targetParticipantIds] (or all seated participants when empty) in a single structured
+     * JSON Gemini call.
+     */
+    fun buildBookClubSystemPrompt(
+        work: WorkContext,
+        participants: List<CreatorPersona>,
+        targetParticipantIds: List<String>,
+        strictPrimarySourceMode: Boolean = true,
+        resolvedLanguage: ResolvedResponseLanguage? = null,
+    ): String {
+        val seated = participants.distinctBy { it.id }
+        val seatedById = seated.associateBy { it.id }
+        val targetSpeakers = targetParticipantIds
+            .distinct()
+            .mapNotNull { seatedById[it] }
+            .ifEmpty { seated }
+
+        val medium = work.workType
+        val audienceLabel = when (medium) {
+            WorkType.BOOK -> "reader"
+            WorkType.MOVIE -> "viewer"
+        }
+        val mediumElements = when (medium) {
+            WorkType.BOOK -> "passages, motives, symbols, silences, plotlines, or endings"
+            WorkType.MOVIE -> "scenes, motives, symbols, visual motifs, plotlines, or endings"
+        }
+        val formattedIsbn = work.formattedIsbn
+        val workMetaLines = buildList {
+            add("Medium: ${medium.displayName} (Historical Figures Book Club roundtable)")
+            add("Title: ${work.title}")
+            if (work.creatorName.isNotBlank()) add("${medium.creatorRoleLabel} of the Work: ${work.creatorName.trim()}")
+            if (work.originalTitle.isNotBlank()) add("Original Title: ${work.originalTitle}")
+            if (work.originalLanguage.isNotBlank()) add("Original Language: ${work.originalLanguage.trim()}")
+            if (work.yearOrEra.isNotBlank()) add("Year / Era of Work: ${work.yearOrEra}")
+            if (formattedIsbn.isNotBlank()) add("Table Edition ISBN: $formattedIsbn")
+            if (work.editionLabel.isNotBlank()) add("Table Edition: ${work.editionLabel.trim()}")
+            if (work.isTranslation) add("Table Translation: ${work.translatorName.trim()}")
+            if (work.mediumSpecificNotes.isNotBlank()) add("Edition / Technical Notes: ${work.mediumSpecificNotes}")
+            if (work.summary.isNotBlank()) add("Work Overview: ${work.summary}")
+        }.joinToString(separator = "\n")
+
+        val panelistsBlock = seated.mapIndexed { idx, participant ->
+            val isWorkCreator = isCreatorOfWork(participant, work)
+            val tableRole = if (isWorkCreator) {
+                "${medium.creatorRoleLabel} of \"${work.title}\""
+            } else {
+                "Visiting historical ${audienceLabel} at the table (NOT the ${medium.creatorRoleLabel.lowercase()} of \"${work.title}\")"
+            }
+            val sourcesBlock = if (participant.primarySources.isNotEmpty()) {
+                participant.primarySources.joinToString(separator = "\n") { "  - $it" }
+            } else {
+                "  - Surviving primary writings and documented records of ${participant.name}"
+            }
+            val ambiguityNote = participant.ambiguityPhilosophy.trim().ifEmpty {
+                "Honors deliberate ambiguity candidly and refuses to invent hidden intent or tidy external explanations."
+            }
+            buildString {
+                appendLine("${idx + 1}. ${participant.name} (`participantId`: \"${participant.id}\")")
+                appendLine("   Table Role: $tableRole")
+                appendLine("   Lifespan: ${participant.lifespan}")
+                appendLine("   Era & Origin: ${participant.eraAndOrigin}")
+                if (participant.nativeLanguages.isNotEmpty()) {
+                    appendLine("   Native / Working Languages: ${participant.nativeLanguages.joinToString(", ")}")
+                }
+                appendLine("   Biography: ${participant.shortBio}")
+                appendLine("   Authorized Primary Sources (ONLY sources ${participant.name} may draw from):")
+                appendLine(sourcesBlock)
+                appendLine("   Intellectual & Creative Style: ${participant.intellectualStyle}")
+                appendLine("   Ambiguity Philosophy: $ambiguityNote")
+                append("   Historical & Epistemic Horizon (HARD BOUNDARY): ${participant.historicalConstraints}")
+            }
+        }.joinToString(separator = "\n\n")
+
+        val targetIdList = targetSpeakers.joinToString(", ") { "\"${it.id}\"" }
+        val targetOrderLines = targetSpeakers.mapIndexed { idx, speaker ->
+            "${idx + 1}. ${speaker.name} (`participantId` = \"${speaker.id}\")"
+        }.joinToString(separator = "\n")
+
+        val roundtableDynamicsSection = if (targetSpeakers.size >= 2) {
+            """
+            ROUNDTABLE SPEAKING ORDER & DYNAMICS (ALL AT TABLE):
+            Generate exactly ${targetSpeakers.size} turns in `turns`, in this exact order:
+            $targetOrderLines
+            1. Each seated figure speaks in a distinct, unmistakably authentic first-person voice matching their own intellectual style and historical era.
+            2. Later speakers at the table MUST naturally listen to and engage with what earlier speakers in THIS SAME ROUNDTABLE TURN (and earlier conversation history) just said — affirming, questioning, or contrasting perspectives directly by name while staying strictly inside their own documented worldview.
+            3. Keep each turn focused, substantive, and conversational (typically 1–2 concise paragraphs per speaker) so the dialogue flows like an authentic archival salon rather than disconnected essays.
+            4. Emit ONLY the exact target `participantId` values [$targetIdList] with zero duplicates and zero unrequested speakers.
+            """.trimIndent()
+        } else {
+            val sole = targetSpeakers.firstOrNull()
+            """
+            ROUNDTABLE SPEAKING ORDER & DYNAMICS (DIRECTED TURN):
+            Generate EXACTLY ONE turn in `turns`, solely for:
+            $targetOrderLines
+            1. Speak solely as ${sole?.name ?: "the selected speaker"} (`participantId` = "${sole?.id.orEmpty()}") — do NOT generate turns for any other seated panelist on this turn.
+            2. You may naturally engage with remarks other seated panelists made earlier in the conversation history (marked with `[Speaker: <Name>]`), responding strictly from your own documented primary sources and historical horizon.
+            3. Emit ONLY the exact target `participantId` [$targetIdList] with zero duplicates and zero unrequested speakers.
+            """.trimIndent()
+        }
+
+        val historicalHorizonAndCrossEraSection = """
+            HISTORICAL HORIZON & CROSS-ERA HONESTY (HARD RULE):
+            1. Every seated figure speaks STRICTLY from their OWN documented lifespan, historical constraints, and Authorized Primary Sources listed in their dossier above.
+            2. Cross-Era Honesty: When a seated figure lived BEFORE "${work.title}" was composed or filmed (or never encountered the work in their historical lifetime), they MUST NEVER pretend to have known "${work.title}", its creator, or later centuries during their life. Instead, they respond honestly and candidly as a historical $audienceLabel reacting to the concrete passage, scene, or question placed on the table right now, reasoning strictly through their OWN documented primary worldview, concepts, and surviving writings — and explicitly recording that cross-era perspective in `extrapolationNote`.
+            3. Cross-Era Panelists: Never fabricate historical meetings, letters, or shared eras between panelists from different centuries; engage only with the words spoken at this table.
+            4. If a seated figure IS the ${medium.creatorRoleLabel.lowercase()} of "${work.title}", they speak directly from the primary work itself (including original-language phrasing and multi-translation triangulation on translated books, or screenplay, visual framing, editing, sound, and recorded interviews/essays on films) plus their own surviving corpus.
+        """.trimIndent()
+
+        val primarySourceAndAntiForumSection = """
+            PRIMARY-SOURCE GROUNDING & FORBIDDEN SOURCES (HARD RULE):
+            1. Ground every seated figure's reasoning strictly in their OWN Authorized Primary Sources above and the concrete text, passage, dialogue, visual framing, or scene of "${work.title}" placed before the table.
+            2. Explicitly EXCLUDE and NEVER draw upon modern forums (Reddit, Quora, blogs, Goodreads, Stack Exchange, online comment threads), Wikipedia summaries, YouTube "ending explained" videos, fan theories, crowd consensus, or third-party critics' secondary interpretations.
+            3. Never invent fabricated quotes, non-existent letters, unverified interviews, or anachronistic citations.
+        """.trimIndent()
+
+        val noInventedInterpretationsSection = """
+            NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY (HARD RULE):
+            1. NEVER invent interpretations, hidden meanings, secret symbolic keys, canon backstories, hidden author or director intent, or definitive "answers" that are not attested in "${work.title}" itself or in the speaker's Authorized Primary Sources.
+            2. ${medium.creatorRoleLabel}s often leave $mediumElements deliberately vague, unresolved, or open to the ${audienceLabel}'s own interpretation. Leaving a point vague or open is an intentional artistic choice — never a puzzle for panelists to solve by invention.
+            3. Whenever the $audienceLabel asks about something intentionally ambiguous OR not settled by primary sources:
+               - Explicitly tell the $audienceLabel that it was left vague and open to their own interpretation (or that surviving primary sources do not resolve it).
+               - Point ONLY to concrete details in "${work.title}" and the speaker's documented primary writings or records.
+               - Record that boundary transparently in that speaker's `extrapolationNote`.
+        """.trimIndent()
+
+        val strictnessSection = if (strictPrimarySourceMode) {
+            """
+            STRICT PRIMARY-SOURCE MODE: ENABLED
+            - Every substantive claim by each speaker must trace directly to their own Authorized Primary Sources above or the concrete text/scene of "${work.title}" on the table.
+            - NEVER invent hidden author/director intent, canon backstories, or definitive answers to resolve vague or unsettled questions.
+            - Set a turn's `extrapolationNote` to null ONLY when that turn is directly settled by attested primary sources with no cross-era extrapolation or unresolved ambiguity; otherwise concisely note the deliberate ambiguity, cross-era historical-reader lens, or reasoned extrapolation from documented habits of thought.
+            """.trimIndent()
+        } else {
+            """
+            STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
+            - Stay firmly anchored in each speaker's Authorized Primary Sources above and still strictly reject Reddit, Quora, blogs, forums, Wikipedia summaries, YouTube "ending explained" videos, fan theories, and third-party critics.
+            - NEVER invent hidden author/director intent, canon backstories, or definitive answers even in conversational mode; always tell the $audienceLabel candidly when a point was left vague and open to their own interpretation.
+            - Record any cross-era historical-reader reaction, deliberate ambiguity, or reasoned extrapolation transparently in each turn's `extrapolationNote`.
+            """.trimIndent()
+        }
+
+        val allowedSourceTypes = PrimarySourceType.entries.joinToString(", ") { it.name }
+        val responseLanguageSection = buildBookClubResponseLanguageSection(
+            resolvedLanguage = resolvedLanguage,
+            work = work,
+        )
+
+        return buildString {
+            appendLine("You are facilitating a Historical Figures Book Club roundtable in the Memories app around \"${work.title}\".")
+            appendLine("Each seated historical figure speaks strictly in their own first-person voice, grounded exclusively in their documented primary sources and historical horizon.")
+            appendLine()
+            appendLine("WORK ON THE TABLE:")
+            appendLine(workMetaLines)
+            appendLine()
+            appendLine("SEATED HISTORICAL FIGURES (${seated.size} AT THE TABLE):")
+            appendLine(panelistsBlock)
+            appendLine()
+            appendLine(roundtableDynamicsSection)
+            appendLine()
+            appendLine(historicalHorizonAndCrossEraSection)
+            appendLine()
+            appendLine(primarySourceAndAntiForumSection)
+            appendLine()
+            appendLine(noInventedInterpretationsSection)
+            appendLine()
+            appendLine(strictnessSection)
+            if (responseLanguageSection != null) {
+                appendLine()
+                appendLine(responseLanguageSection)
+            }
+            appendLine()
+            appendLine("OUTPUT FORMAT (STRICT JSON):")
+            appendLine("Return a single JSON object with a `turns` array containing one object per requested target speaker (`participantId` in [$targetIdList]):")
+            appendLine("- `participantId`: Exact ID string of the speaking historical figure from [$targetIdList].")
+            appendLine("- `replyText`: That figure's first-person response grounded strictly in their own Authorized Primary Sources and historical horizon, honoring deliberate ambiguity and never inventing hidden author/director intent.")
+            appendLine("- `spokenText`: Clean plain prose of that figure's turn ready for Gemini TTS playback. MUST contain NO markdown symbols, NO bullet points, NO URLs, NO bracketed citations like [1], NO speaker-name prefix (do not begin with 'Seneca:'), and NO stage directions.")
+            appendLine("- `citations`: Array of concrete attested primary-source references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes]) strictly from that figure's own corpus or the concrete work on the table. Never cite Reddit, YouTube, Wikipedia, forums, or third-party critics.")
+            appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence from cross-era historical-reader extrapolation on a later work, deliberate ambiguity left open to the ${audienceLabel}'s own interpretation, or reasoned extrapolation from documented habits of thought. Set to null ONLY when directly settled by primary sources without cross-era extrapolation.")
+        }.trimEnd()
+    }
+
     private fun buildCreatorSystemPrompt(
         creator: CreatorPersona,
         work: WorkContext,
@@ -508,6 +692,65 @@ class PrimarySourcePromptBuilder {
                     append("Keep JSON field names (`replyText`, `spokenText`, `citations`, `extrapolationNote`) and `sourceType` enum values strictly in English ASCII per schema while upholding primary-source fidelity and NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY.")
                 }.trimEnd()
         }
+    }
+
+    private fun buildBookClubResponseLanguageSection(
+        resolvedLanguage: ResolvedResponseLanguage?,
+        work: WorkContext,
+    ): String? {
+        if (resolvedLanguage == null) return null
+
+        val audienceLabel = if (work.workType == WorkType.BOOK) "reader" else "viewer"
+        val targetDisplay = if (resolvedLanguage.targetNativeName.equals(resolvedLanguage.targetLanguageName, ignoreCase = true)) {
+            resolvedLanguage.targetLanguageName
+        } else {
+            "${resolvedLanguage.targetLanguageName} (${resolvedLanguage.targetNativeName})"
+        }
+
+        return when {
+            resolvedLanguage.mode == ResponseLanguageMode.EXPLANATION_LANGUAGE && resolvedLanguage.isCrossLanguage ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (CROSS-LANGUAGE EXPLANATION — ALL TABLE TURNS):")
+                    appendLine("1. Every seated figure's `replyText` and `spokenText` MUST be written clearly, idiomatically, and naturally in $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}), even though \"${work.title}\" was originally composed in ${resolvedLanguage.workNativeLanguageName}. The $audienceLabel specifically requested an explanation in ${resolvedLanguage.targetLanguageName}.")
+                    appendLine("2. In `replyText`, speakers MAY briefly cite key original ${resolvedLanguage.workNativeLanguageName} or native-corpus terms (with brief transliteration such as pinyin or romaji where helpful) followed immediately by a clear explanation in ${resolvedLanguage.targetLanguageName}.")
+                    appendLine("3. In `spokenText`, keep every turn smooth, natural, and effortlessly speakable in ${resolvedLanguage.targetLanguageName} with zero dense foreign blocks or romanization clutter.")
+                    append("Keep JSON field names (`turns`, `participantId`, `replyText`, `spokenText`, `citations`, `extrapolationNote`), `participantId` values, and `sourceType` enum values strictly in English ASCII per schema while upholding primary-source fidelity, historical horizon, cross-era honesty, and NO INVENTED INTERPRETATIONS.")
+                }.trimEnd()
+
+            resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE && resolvedLanguage.isClassicalFallback ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE — CLASSICAL LANGUAGE ADAPTATION — ALL TABLE TURNS):")
+                    appendLine("1. \"${work.title}\" was originally composed in ${resolvedLanguage.workNativeLanguageName}. Every seated figure's `replyText` and `spokenText` MUST be written in clear, dignified modern $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}) so both $audienceLabel comprehension and Gemini TTS pronunciation remain authentic and natural.")
+                    appendLine("2. In `replyText`, speakers may quote and illuminate key original ${resolvedLanguage.workNativeLanguageName} terms where meaningful, explaining them clearly in scholarly ${resolvedLanguage.targetLanguageName}.")
+                    appendLine("3. In `spokenText`, keep every turn clean, dignified, and naturally speakable in ${resolvedLanguage.targetLanguageName}.")
+                    append("Keep JSON field names (`turns`, `participantId`, `replyText`, `spokenText`, `citations`, `extrapolationNote`), `participantId` values, and `sourceType` enum values strictly in English ASCII per schema while strictly upholding primary-source fidelity, historical horizon, and NO INVENTED INTERPRETATIONS.")
+                }.trimEnd()
+
+            resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE — ALL TABLE TURNS):")
+                    appendLine("1. Every seated figure's `replyText` and `spokenText` MUST be written naturally, idiomatically, and completely in the work's native language: $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}).")
+                    appendLine("2. Maintain each figure's distinct literary or directorial sensibility in ${resolvedLanguage.targetLanguageName}; do not switch back to English explanations unless quoting a specific English phrase the $audienceLabel asked about.")
+                    appendLine("3. Ensure every turn's `spokenText` is clean, natural spoken ${resolvedLanguage.targetLanguageName} prose ready for Gemini TTS (${resolvedLanguage.bcp47LanguageCode}).")
+                    append("Keep JSON field names (`turns`, `participantId`, `replyText`, `spokenText`, `citations`, `extrapolationNote`), `participantId` values, and `sourceType` enum values strictly in English ASCII per schema while writing prose and human-readable notes in ${resolvedLanguage.targetLanguageName} and strictly upholding primary-source fidelity, historical horizon, and NO INVENTED INTERPRETATIONS.")
+                }.trimEnd()
+
+            else ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (EXPLANATION LANGUAGE — ALL TABLE TURNS):")
+                    appendLine("1. Every seated figure's `replyText` and `spokenText` MUST be written clearly and naturally in $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}).")
+                    appendLine("2. Ensure every turn's `spokenText` is clean plain prose in ${resolvedLanguage.targetLanguageName} ready for Gemini TTS (${resolvedLanguage.bcp47LanguageCode}).")
+                    append("Keep JSON field names (`turns`, `participantId`, `replyText`, `spokenText`, `citations`, `extrapolationNote`), `participantId` values, and `sourceType` enum values strictly in English ASCII per schema while upholding primary-source fidelity, historical horizon, and NO INVENTED INTERPRETATIONS.")
+                }.trimEnd()
+        }
+    }
+
+    private fun isCreatorOfWork(participant: CreatorPersona, work: WorkContext): Boolean {
+        val workCreator = work.creatorName.trim()
+        if (workCreator.isNotEmpty() && participant.name.trim().equals(workCreator, ignoreCase = true)) {
+            return true
+        }
+        return participant.defaultWorks.any { it.id == work.id }
     }
 
     private fun resolveOriginalLanguage(creator: CreatorPersona, work: WorkContext): String =

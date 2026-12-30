@@ -846,4 +846,302 @@ class GeminiCreatorChatServiceTest {
         assertTrue(sysPrompt2.contains("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE)"))
         assertTrue(sysPrompt2.contains("zh-CN"))
     }
+
+    @Test
+    fun generateBookClubRepliesReturnsThreeSpeakerRoundtableInSingleStructuredGeminiCall() = runTest {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
+        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val participants = listOf(marcus, seneca, dostoevsky)
+        val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-test-1")
+
+        val priorHistory = listOf(
+            ChatMessage(
+                id = "u1",
+                role = MessageRole.USER,
+                text = "What does inner steadiness mean under pressure?",
+                createdAtEpochMs = 1_000L,
+            ),
+            ChatMessage(
+                id = "m1",
+                role = MessageRole.CREATOR,
+                text = "Strip the impression down to what lies inside your ruling center.",
+                createdAtEpochMs = 2_000L,
+                speakerDisplayName = marcus.name,
+                speakerCreatorId = marcus.id,
+            ),
+            ChatMessage(
+                id = "m2",
+                role = MessageRole.CREATOR,
+                text = "As Marcus notes, we suffer more in imagination than in reality.",
+                createdAtEpochMs = 3_000L,
+                speakerDisplayName = seneca.name,
+                speakerCreatorId = seneca.id,
+            ),
+        )
+        val conversation = Conversation(
+            id = "club-test-1",
+            title = "Stoicism Meets St. Petersburg",
+            creator = marcus,
+            work = meditations,
+            lockedVoiceProfile = voices[marcus.id]!!,
+            messages = priorHistory,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 3_000L,
+            updatedAtIso = "2026-12-30T02:00:00Z",
+            clubParticipants = participants,
+            lockedParticipantVoiceProfiles = voices,
+            activeClubSpeakerId = null,
+        )
+
+        val roundtableJson = """
+            {
+              "turns": [
+                {
+                  "participantId": "marcus-aurelius",
+                  "replyText": "Retreating within is not flight from duty; it restores clear judgment for the city.",
+                  "spokenText": "Retreating within is not flight from duty. It restores clear judgment for the city.",
+                  "citations": [
+                    {
+                      "sourceTitle": "Meditations",
+                      "sectionOrMoment": "Book IV, §3",
+                      "relevanceNote": "The brief inward retreat before returning to action.",
+                      "sourceType": "BOOK_PASSAGE"
+                    }
+                  ],
+                  "extrapolationNote": null
+                },
+                {
+                  "participantId": "seneca-the-younger",
+                  "replyText": "Marcus speaks from a later century than mine, yet hearing his notebook read here reminds me of what I wrote to Lucilius: tranquility belongs to the mind that has learned to keep its own company.",
+                  "spokenText": "Marcus speaks from a later century than mine, yet hearing his notebook read here reminds me of what I wrote to Lucilius. Tranquility belongs to the mind that has learned to keep its own company.",
+                  "citations": [
+                    {
+                      "sourceTitle": "Epistulae Morales ad Lucilium",
+                      "sectionOrMoment": "Letter II",
+                      "relevanceNote": "On steadiness of mind rather than restless wandering.",
+                      "sourceType": "LETTER"
+                    }
+                  ],
+                  "extrapolationNote": "Cross-era historical-reader reaction grounded in Seneca's Letters to Lucilius; Seneca died in 65 CE before Meditations was written."
+                },
+                {
+                  "participantId": "fyodor-dostoevsky",
+                  "replyText": "I listen closely to both Romans, yet in Petersburg I saw how easily lofty detachment turns cold if it forgets living compassion and guilt.",
+                  "spokenText": "I listen closely to both Romans, yet in Petersburg I saw how easily lofty detachment turns cold if it forgets living compassion and guilt.",
+                  "citations": [
+                    {
+                      "sourceTitle": "The Brothers Karamazov",
+                      "sectionOrMoment": "Book VI — The Russian Monk",
+                      "relevanceNote": "Active love versus abstract intellectual detachment.",
+                      "sourceType": "BOOK_PASSAGE"
+                    }
+                  ],
+                  "extrapolationNote": "Cross-era historical-reader perspective grounded in Dostoevsky's novels and notebooks."
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // Include a Gemini 3 thinking part to confirm it is stripped cleanly.
+        val envelope = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      { "thought": true, "text": "Internal deliberation: NEVER LEAK." },
+                      { "text": ${JsonPrimitive(roundtableJson)} }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(envelope))
+
+        val apiKey = "AIzaSyCLUB_SECRET_KEY_4242"
+        val resolvedLang = LanguageCatalog.resolveResponseLanguage(
+            work = meditations,
+            creator = marcus,
+            settings = AppSettings(
+                defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                preferredExplanationLanguageCode = "en-US",
+            ),
+        )
+        val result = createService().generateBookClubReplies(
+            conversation = conversation,
+            userMessage = "Does inward retreat risk becoming emotional coldness?",
+            targetParticipantIds = emptyList(), // All at Table
+            contextReference = ContextReference(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                sectionOrScene = "Book IV, §3",
+                pageOrTimestamp = "p. 36",
+            ),
+            apiKey = apiKey,
+            chatModel = GeminiModels.HIGH_REASONING_CHAT_MODEL,
+            strictPrimarySourceMode = true,
+            resolvedLanguage = resolvedLang,
+        )
+
+        assertTrue("Expected success, got $result", result.isSuccess)
+        val turns = result.getOrThrow()
+        assertEquals(3, turns.size)
+        assertEquals(listOf("marcus-aurelius", "seneca-the-younger", "fyodor-dostoevsky"), turns.map { it.participantId })
+        assertEquals(listOf("Marcus Aurelius", "Seneca the Younger", "Fyodor Dostoevsky"), turns.map { it.speakerName })
+        assertEquals(PrimarySourceType.BOOK_PASSAGE, turns[0].reply.citations.single().sourceType)
+        assertEquals(PrimarySourceType.LETTER, turns[1].reply.citations.single().sourceType)
+        assertNotNull(turns[1].reply.reasoningNote)
+        assertTrue(turns.all { it.reply.modelUsed == GeminiModels.HIGH_REASONING_CHAT_MODEL })
+        assertTrue(turns.none { it.reply.replyText.contains("NEVER LEAK") })
+
+        // Strictly 1 Gemini API round-trip for all 3 speakers!
+        assertEquals(1, server.requestCount)
+        val recorded = server.takeRequest()
+        val sentJson = json.parseToJsonElement(recorded.body.readUtf8()).jsonObject
+
+        // Verify system prompt & JSON schema enum constraints
+        val sysPrompt = sentJson["systemInstruction"]!!.jsonObject["parts"]!!
+            .jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(sysPrompt.contains("HISTORICAL HORIZON & CROSS-ERA HONESTY"))
+        assertTrue(sysPrompt.contains("RESPONSE LANGUAGE POLICY (CROSS-LANGUAGE EXPLANATION — ALL TABLE TURNS)"))
+
+        val genConfig = sentJson["generationConfig"]!!.jsonObject
+        assertEquals("application/json", genConfig["responseMimeType"]!!.jsonPrimitive.content)
+        val turnItemProps = genConfig["responseSchema"]!!.jsonObject["properties"]!!
+            .jsonObject["turns"]!!.jsonObject["items"]!!.jsonObject["properties"]!!.jsonObject
+        val allowedIds = turnItemProps["participantId"]!!.jsonObject["enum"]!!.jsonArray
+            .map { it.jsonPrimitive.content }
+        assertEquals(listOf("marcus-aurelius", "seneca-the-younger", "fyodor-dostoevsky"), allowedIds)
+
+        // Verify multi-turn history coalesced consecutive model turns with [Speaker: <Name>] attribution
+        val contents = sentJson["contents"]!!.jsonArray
+        assertEquals(3, contents.size) // user -> coalesced model -> current user
+        assertEquals("user", contents[0].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("model", contents[1].jsonObject["role"]!!.jsonPrimitive.content)
+        assertEquals("user", contents[2].jsonObject["role"]!!.jsonPrimitive.content)
+        val coalescedModelText = contents[1].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(coalescedModelText.contains("[Speaker: Marcus Aurelius]"))
+        assertTrue(coalescedModelText.contains("[Speaker: Seneca the Younger]"))
+
+        val currentUserText = contents[2].jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(currentUserText.contains("[Pinned Book Passage]"))
+        assertTrue(currentUserText.contains("Book IV, §3"))
+
+        // Zero API key leakage in logs
+        assertTrue(capturedLogs.none { it.contains(apiKey) })
+    }
+
+    @Test
+    fun generateBookClubRepliesHandlesDirectedSingleSpeakerNameFallbackAndFiltersUnrequestedSpeakers() = runTest {
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val bergman = CuratedCatalog.findById("ingmar-bergman")!!
+        val rashomon = CuratedCatalog.findWorkById("rashomon")!!
+        val participants = listOf(kurosawa, tarkovsky, bergman)
+        val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-film-1")
+
+        val conversation = Conversation(
+            id = "club-film-1",
+            title = "Cinema of Ambiguity",
+            creator = kurosawa,
+            work = rashomon,
+            lockedVoiceProfile = voices[kurosawa.id]!!,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T02:10:00Z",
+            clubParticipants = participants,
+            lockedParticipantVoiceProfiles = voices,
+            activeClubSpeakerId = tarkovsky.id,
+        )
+
+        // 1. Directed turn strictly to Tarkovsky: model returns display name "Andrei Tarkovsky",
+        //    plus an unrequested turn for Bergman AND a duplicate Tarkovsky turn — only 1 valid Tarkovsky turn survives!
+        val messyDirectedJson = """
+            {
+              "turns": [
+                {
+                  "participantId": "ingmar-bergman",
+                  "replyText": "Unrequested intrusion that must be filtered out.",
+                  "spokenText": "Unrequested intrusion.",
+                  "citations": []
+                },
+                {
+                  "participantId": "Andrei Tarkovsky",
+                  "replyText": "The sun through the bamboo grove does not solve a puzzle; it places the viewer inside moral uncertainty, leaving the meaning open to your own conscience.",
+                  "spokenText": "The sun through the bamboo grove does not solve a puzzle. It places the viewer inside moral uncertainty.",
+                  "citations": [
+                    {
+                      "sourceTitle": "Sculpting in Time",
+                      "sectionOrMoment": "Chapter V",
+                      "relevanceNote": "Rejects reducing cinematic imagery to crossword puzzles."
+                    }
+                  ],
+                  "extrapolationNote": "Grounded in Sculpting in Time; honors Rashomon's deliberate ambiguity."
+                },
+                {
+                  "participantId": "andrei-tarkovsky",
+                  "replyText": "Duplicate turn that must be ignored.",
+                  "spokenText": "Duplicate turn.",
+                  "citations": []
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":${JsonPrimitive(messyDirectedJson)}}]}}]}""",
+            ),
+        )
+
+        val directedResult = createService().generateBookClubReplies(
+            conversation = conversation,
+            userMessage = "Tarkovsky, how do you read the grove sequence in Rashomon?",
+            targetParticipantIds = listOf(tarkovsky.id),
+            apiKey = "AIzaSyCLUB_FILM_KEY",
+            resolvedLanguage = LanguageCatalog.resolveResponseLanguage(
+                work = rashomon,
+                creator = kurosawa,
+                settings = AppSettings(defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+            ),
+        )
+
+        assertTrue(directedResult.isSuccess)
+        val turns = directedResult.getOrThrow()
+        assertEquals(1, turns.size)
+        assertEquals(tarkovsky.id, turns.single().participantId)
+        assertEquals("Andrei Tarkovsky", turns.single().speakerName)
+        assertEquals(PrimarySourceType.DIRECTOR_ESSAY_OR_BOOK, turns.single().reply.citations.single().sourceType)
+
+        val reqJson = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val enumIds = reqJson["generationConfig"]!!.jsonObject["responseSchema"]!!
+            .jsonObject["properties"]!!.jsonObject["turns"]!!.jsonObject["items"]!!
+            .jsonObject["properties"]!!.jsonObject["participantId"]!!.jsonObject["enum"]!!
+            .jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("andrei-tarkovsky"), enumIds)
+        val sysPrompt = reqJson["systemInstruction"]!!.jsonObject["parts"]!!
+            .jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(sysPrompt.contains("ROUNDTABLE SPEAKING ORDER & DYNAMICS (DIRECTED TURN)"))
+        assertTrue(sysPrompt.contains("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE — ALL TABLE TURNS)"))
+        assertTrue(sysPrompt.contains("ja-JP"))
+
+        // 2. If model returns an empty turns array or only unauthorized speakers, cleanly fail with retryable ApiError(502)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":"{\"turns\":[{\"participantId\":\"jane-austen\",\"replyText\":\"Not seated\",\"spokenText\":\"Not seated\",\"citations\":[]}]}"}]}}]}""",
+            ),
+        )
+        val rejectedResult = createService().generateBookClubReplies(
+            conversation = conversation,
+            userMessage = "Bergman, what do you notice?",
+            targetParticipantIds = listOf(bergman.id),
+            apiKey = "AIzaSyCLUB_FILM_KEY",
+        )
+        val err = rejectedResult.exceptionOrNull() as? MemoriesException.ApiError
+        assertNotNull(err)
+        assertEquals(502, err!!.statusCode)
+    }
 }
