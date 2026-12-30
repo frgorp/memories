@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -190,6 +191,11 @@ fun ChatScreenContent(
     onInviteClubParticipant: (String) -> Unit = {},
     onPlayBookClubTable: () -> Unit = {},
     onSkipNextQueuedAudio: () -> Unit = {},
+    chatErrorRequiresSettings: Boolean = false,
+    hasEffectiveGeminiApiKey: Boolean = true,
+    onCancelGeneratingReply: () -> Unit = {},
+    onRetryLastTurn: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var showVoiceDialog by remember { mutableStateOf(false) }
@@ -263,9 +269,13 @@ fun ChatScreenContent(
     }
 
     var lastChatError by remember(conversation.id) { mutableStateOf(chatError) }
+    var lastChatErrorRequiresSettings by remember(conversation.id) { mutableStateOf(chatErrorRequiresSettings) }
     if (!chatError.isNullOrBlank()) {
         lastChatError = chatError
+        lastChatErrorRequiresSettings = chatErrorRequiresSettings
     }
+    val canRetryFailedTurn = !isGeneratingReply &&
+        conversation.messages.lastOrNull()?.role == MessageRole.USER
 
     // Smooth auto-scroll only when new messages arrive or reply generation starts (preserves initial framing)
     var previousMessageCount by remember(conversation.id) { mutableIntStateOf(conversation.messages.size) }
@@ -581,6 +591,11 @@ fun ChatScreenContent(
                 item(key = "empty_state") {
                     ChatEmptyState(
                         conversation = conversation,
+                        hasEffectiveGeminiApiKey = hasEffectiveGeminiApiKey,
+                        onOpenSettings = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenSettings()
+                        },
                         onSelectStarter = { prompt ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSendMessage(prompt)
@@ -673,13 +688,17 @@ fun ChatScreenContent(
                                 "${conversation.creator.name} is revisiting the film…"
                         },
                         accentColor = accentColor,
+                        onCancel = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCancelGeneratingReply()
+                        },
                         modifier = Modifier.animateItem(),
                     )
                 }
             }
         }
 
-        // Inline Chat Error Banner
+        // Inline Chat Error Banner (with 1-tap Open Settings / Retry actions)
         AnimatedVisibility(
             visible = !chatError.isNullOrBlank(),
             enter = MemoriesMotion.enterFadeExpand(reducedMotion),
@@ -689,33 +708,141 @@ fun ChatScreenContent(
                 color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ErrorOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = lastChatError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = onDismissChatError,
-                        modifier = Modifier.size(26.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Dismiss error",
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(16.dp),
                         )
+                        Text(
+                            text = lastChatError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = onDismissChatError,
+                            modifier = Modifier.size(26.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Dismiss error",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+
+                    val showOpenSettings = lastChatErrorRequiresSettings
+                    val showRetry = canRetryFailedTurn
+                    if (showOpenSettings || showRetry) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (showOpenSettings) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenSettings()
+                                        },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.error,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Key,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onError,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "Open Settings",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onError,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                            if (showRetry) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRetryLastTurn()
+                                        },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (showOpenSettings) {
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    },
+                                    border = if (showOpenSettings) {
+                                        BorderStroke(
+                                            0.75.dp,
+                                            MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.35f),
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = null,
+                                            tint = if (showOpenSettings) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onError
+                                            },
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "Retry",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                            color = if (showOpenSettings) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onError
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -760,6 +887,10 @@ fun ChatScreenContent(
             },
             isBookClub = isBookClub,
             accentColor = accentColor,
+            onCancelReply = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCancelGeneratingReply()
+            },
         )
 
         // Bottom Voice & Text Composer
@@ -2436,6 +2567,8 @@ private fun VoiceInputStatusStrip(
 @Composable
 private fun ChatEmptyState(
     conversation: Conversation,
+    hasEffectiveGeminiApiKey: Boolean,
+    onOpenSettings: () -> Unit,
     onSelectStarter: (String) -> Unit,
     onPinReference: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2458,6 +2591,60 @@ private fun ChatEmptyState(
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (!hasEffectiveGeminiApiKey) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = extended.voiceBrassContainer,
+                border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Key,
+                        contentDescription = null,
+                        tint = extended.voiceBrass,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Gemini API key required",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = extended.onVoiceBrassContainer,
+                        )
+                        Text(
+                            text = "Add your key in Settings to start conversing—your chat stays ready here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = extended.onVoiceBrassContainer.copy(alpha = 0.84f),
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onOpenSettings),
+                        shape = RoundedCornerShape(999.dp),
+                        color = extended.voiceBrass,
+                    ) {
+                        Text(
+                            text = "Open Settings",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onTertiary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -2601,6 +2788,7 @@ private fun ChatEmptyState(
 private fun WaitingOnGeminiCard(
     speakerLabel: String,
     accentColor: Color,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val reducedMotion = LocalReducedMotion.current
@@ -2648,20 +2836,56 @@ private fun WaitingOnGeminiCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     GeminiThinkingDots(color = accentColor)
                     Text(
                         text = "WAITING ON GEMINI…",
                         style = MemoriesTextStyles.archivalOverline,
                         color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (elapsedSeconds > 0) {
-                    Text(
-                        text = "${elapsedSeconds}s",
-                        style = MemoriesTextStyles.monoMetadata,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (elapsedSeconds > 0) {
+                        Text(
+                            text = "${elapsedSeconds}s",
+                            style = MemoriesTextStyles.monoMetadata,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onCancel),
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
             Text(
@@ -3161,6 +3385,7 @@ private fun ComposerGeminiWaitingStrip(
     speakerShortHint: String,
     accentColor: Color,
     isBookClub: Boolean = false,
+    onCancelReply: () -> Unit = {},
 ) {
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
@@ -3192,7 +3417,9 @@ private fun ComposerGeminiWaitingStrip(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -3215,7 +3442,27 @@ private fun ComposerGeminiWaitingStrip(
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (lastWasChat) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onCancelReply),
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
     }

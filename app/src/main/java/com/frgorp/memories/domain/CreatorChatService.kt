@@ -17,6 +17,7 @@ data class CreatorReply(
     val citations: List<SourceCitation> = emptyList(),
     val reasoningNote: String? = null,
     val modelUsed: String = "",
+    val spokenText: String? = null,
 )
 
 /**

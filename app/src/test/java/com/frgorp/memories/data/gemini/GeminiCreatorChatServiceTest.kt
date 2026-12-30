@@ -169,6 +169,10 @@ class GeminiCreatorChatServiceTest {
             "Retreat into the ruling center within; no external turmoil can touch what you do not assent to.",
             reply.replyText,
         )
+        assertEquals(
+            "Retreat into the ruling center within. No external turmoil can touch what you do not assent to.",
+            reply.spokenText,
+        )
         assertEquals(1, reply.citations.size)
         assertEquals("Meditations", reply.citations[0].workTitle)
         assertEquals("Book IV, §3", reply.citations[0].location)
@@ -1143,5 +1147,112 @@ class GeminiCreatorChatServiceTest {
         val err = rejectedResult.exceptionOrNull() as? MemoriesException.ApiError
         assertNotNull(err)
         assertEquals(502, err!!.statusCode)
+    }
+
+    @Test
+    fun preservesSanitizedSpokenTextAndFallsBackToSanitizedReplyTextOnOneOnOneAndBookClubTurns() = runTest {
+        // 1. 1-on-1 reply with distinct spokenText containing markdown, URL, bracketed citation, and pause tag.
+        val oneOnOneJson = """
+            {
+              "replyText": "**Book IV** [Meditations IV.3]: Retreat inward (see https://example.org/meditations).",
+              "spokenText": "**Retreat inward** [IV.3]. <short pause> Notice your own judgment https://example.org/ref",
+              "citations": []
+            }
+        """.trimIndent()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":${JsonPrimitive(oneOnOneJson)}}]}}]}""",
+            ),
+        )
+        val oneOnOneReply = createService().generateCreatorReply(
+            conversation = sampleBookConversation(),
+            userMessage = "How should I practice stillness?",
+            apiKey = "AIzaSySPOKEN_TEST_KEY",
+        ).getOrThrow()
+        assertEquals(
+            "**Book IV** [Meditations IV.3]: Retreat inward (see https://example.org/meditations).",
+            oneOnOneReply.replyText,
+        )
+        assertEquals(
+            "Retreat inward. <short pause> Notice your own judgment",
+            oneOnOneReply.spokenText,
+        )
+
+        // 2. 1-on-1 reply with blank spokenText falls back to sanitized replyText.
+        val blankSpokenJson = """
+            {
+              "replyText": "**Watch the sun** [Rashomon 00:11] in the bamboo grove.",
+              "spokenText": "   ",
+              "citations": []
+            }
+        """.trimIndent()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":${JsonPrimitive(blankSpokenJson)}}]}}]}""",
+            ),
+        )
+        val fallbackReply = createService().generateCreatorReply(
+            conversation = sampleMovieConversation(),
+            userMessage = "Why shoot into the sun?",
+            apiKey = "AIzaSySPOKEN_TEST_KEY",
+        ).getOrThrow()
+        assertEquals("Watch the sun in the bamboo grove.", fallbackReply.spokenText)
+
+        // 3. Book Club roundtable preserves sanitized spokenText and falls back to sanitized replyText when blank.
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val participants = listOf(marcus, seneca)
+        val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-spoken-1")
+        val clubConv = Conversation(
+            id = "club-spoken-1",
+            title = "Stoic Table",
+            creator = marcus,
+            work = meditations,
+            lockedVoiceProfile = voices[marcus.id]!!,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T03:00:00Z",
+            clubParticipants = participants,
+            lockedParticipantVoiceProfiles = voices,
+        )
+        val clubJson = """
+            {
+              "turns": [
+                {
+                  "participantId": "marcus-aurelius",
+                  "replyText": "*Private discipline* [Book IV.3] precedes public action.",
+                  "spokenText": "*Private discipline* [IV.3] <medium pause> precedes public action.",
+                  "citations": []
+                },
+                {
+                  "participantId": "seneca-the-younger",
+                  "replyText": "**Steady your mind** [Epistle II] before seeking quiet places.",
+                  "spokenText": "",
+                  "citations": []
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":${JsonPrimitive(clubJson)}}]}}]}""",
+            ),
+        )
+        val clubTurns = createService().generateBookClubReplies(
+            conversation = clubConv,
+            userMessage = "How does quiet study serve civic life?",
+            targetParticipantIds = emptyList(),
+            apiKey = "AIzaSySPOKEN_TEST_KEY",
+        ).getOrThrow()
+        assertEquals(2, clubTurns.size)
+        assertEquals(
+            "Private discipline <medium pause> precedes public action.",
+            clubTurns[0].reply.spokenText,
+        )
+        assertEquals(
+            "Steady your mind before seeking quiet places.",
+            clubTurns[1].reply.spokenText,
+        )
     }
 }

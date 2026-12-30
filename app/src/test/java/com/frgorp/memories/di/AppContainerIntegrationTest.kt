@@ -24,6 +24,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,6 +62,8 @@ class AppContainerIntegrationTest {
         assertTrue(container.creatorChatService is GeminiCreatorChatService)
         assertTrue(container.geminiTtsService is GeminiTtsServiceImpl)
         assertTrue(container.audioPlayer is AndroidAudioPlayer)
+        assertTrue(container.audioCache is AudioCacheStore)
+        assertSame(container.audioCacheStore, container.audioCache)
         assertTrue(container.voiceRecognizer is AndroidVoiceRecognizer)
         assertTrue(container.cloudSyncService is FirebaseCloudSyncService)
         assertNotNull(container.audioCacheStore)

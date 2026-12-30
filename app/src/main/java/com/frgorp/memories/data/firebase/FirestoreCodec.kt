@@ -447,6 +447,7 @@ object FirestoreCodec {
         "speakerPerspective" to message.speakerPerspective.name,
         "speakerDisplayName" to message.speakerDisplayName,
         "speakerCreatorId" to message.speakerCreatorId,
+        "spokenText" to message.spokenText?.trim()?.takeIf { it.isNotEmpty() },
     )
 
     private fun fromFirestoreMessageMap(data: Map<String, Any?>): ChatMessage? {
@@ -471,6 +472,7 @@ object FirestoreCodec {
             speakerPerspective = parseEnum(data["speakerPerspective"], SpeakerPerspective.CREATOR),
             speakerDisplayName = data.stringOrDefault("speakerDisplayName", ""),
             speakerCreatorId = (data["speakerCreatorId"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+            spokenText = (data["spokenText"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 

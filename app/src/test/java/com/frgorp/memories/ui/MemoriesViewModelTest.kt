@@ -1,6 +1,7 @@
 package com.frgorp.memories.ui
 
 import com.frgorp.memories.di.AppContainer
+import com.frgorp.memories.domain.AudioCache
 import com.frgorp.memories.domain.AudioPlayer
 import com.frgorp.memories.domain.CloudSyncService
 import com.frgorp.memories.domain.ClubSpeakerTurn
@@ -41,6 +42,7 @@ import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -56,7 +58,6 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -65,8 +66,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
 import java.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -254,57 +253,57 @@ class MemoriesViewModelTest {
     }
 
     @Test
-    fun mp3AudioIsCachedDirectlyWithoutWavWrappingWhilePcmGetsWavHeader() = runTest(testDispatcher) {
-        val tempDir = Files.createTempDirectory("memories_mp3_cache_test").toFile()
-        try {
-            val fakeContainer = FakeAppContainer()
-            val mp3Payload = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x11, 0x22) // ID3 header bytes
-            fakeContainer.fakeTts.nextMimeType = "audio/mpeg"
-            fakeContainer.fakeTts.nextAudioBytes = mp3Payload
-            fakeContainer.fakeTts.nextIsWavEncoded = false
+    fun unifiedAudioCachePersistsSynthesizedClipsAndPlaysDirectlyViaPlayFile() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val mp3Payload = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x11, 0x22)
+        fakeContainer.fakeTts.nextMimeType = "audio/mpeg"
+        fakeContainer.fakeTts.nextAudioBytes = mp3Payload
+        fakeContainer.fakeTts.nextIsWavEncoded = false
 
-            val viewModel = MemoriesViewModel(
-                container = fakeContainer,
-                audioCacheDir = tempDir,
-                ioDispatcher = testDispatcher,
-            )
-            val collectJob = launch { viewModel.uiState.collect {} }
+        val viewModel = MemoriesViewModel(container = fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
 
-            val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-            viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
-            advanceUntilIdle()
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
 
-            viewModel.sendMessage("First question (MP3 response)")
-            advanceUntilIdle()
+        viewModel.sendMessage("First question (MP3 response)")
+        advanceUntilIdle()
 
-            val firstCreatorMsg = viewModel.uiState.value.activeConversation!!.messages.last()
-            val mp3Path = firstCreatorMsg.localAudioPath
-            assertNotNull(mp3Path)
-            assertTrue("Expected .mp3 extension, got $mp3Path", mp3Path!!.endsWith(".mp3"))
-            val savedMp3Bytes = File(mp3Path).readBytes()
-            assertArrayEquals(mp3Payload, savedMp3Bytes)
+        val firstCreatorMsg = viewModel.uiState.value.activeConversation!!.messages.last()
+        val mp3Path = firstCreatorMsg.localAudioPath
+        assertNotNull(mp3Path)
+        assertTrue("Expected .mp3 extension, got $mp3Path", mp3Path!!.endsWith(".mp3"))
+        assertEquals(1, fakeContainer.fakeAudioCache.savedCalls.size)
+        assertEquals(listOf(mp3Path), fakeContainer.fakeAudio.playedFilePaths)
+        assertTrue(
+            "Expected playFile() instead of play(bytes) to avoid double temp-file write",
+            fakeContainer.fakeAudio.playedBytesMessageIds.isEmpty(),
+        )
 
-            // Verify raw PCM turn still wraps with a 44-byte RIFF/WAVE header into .wav
-            val pcmPayload = byteArrayOf(1, 2, 3, 4)
-            fakeContainer.fakeTts.nextMimeType = "audio/L16;codec=pcm;rate=24000"
-            fakeContainer.fakeTts.nextAudioBytes = pcmPayload
-            fakeContainer.fakeTts.nextIsWavEncoded = false
+        // Replaying the message resolves existing cached path (touching LRU) without re-synthesizing
+        viewModel.replayMessage(firstCreatorMsg)
+        advanceUntilIdle()
+        assertEquals(1, fakeContainer.fakeTts.synthesizeCalls.size)
+        assertEquals(listOf(mp3Path), fakeContainer.fakeAudioCache.resolvedPaths)
+        assertEquals(2, fakeContainer.fakeAudio.playedFilePaths.size)
 
-            viewModel.sendMessage("Second question (raw PCM response)")
-            advanceUntilIdle()
+        // Raw PCM turn delegates to AudioCache as .wav and plays directly via playFile()
+        fakeContainer.fakeTts.nextMimeType = "audio/L16;codec=pcm;rate=24000"
+        fakeContainer.fakeTts.nextAudioBytes = byteArrayOf(1, 2, 3, 4)
+        fakeContainer.fakeTts.nextIsWavEncoded = false
 
-            val secondCreatorMsg = viewModel.uiState.value.activeConversation!!.messages.last()
-            val wavPath = secondCreatorMsg.localAudioPath
-            assertNotNull(wavPath)
-            assertTrue("Expected .wav extension, got $wavPath", wavPath!!.endsWith(".wav"))
-            val savedWavBytes = File(wavPath).readBytes()
-            assertEquals("RIFF", String(savedWavBytes.copyOfRange(0, 4), Charsets.US_ASCII))
-            assertEquals(44 + pcmPayload.size, savedWavBytes.size)
+        viewModel.sendMessage("Second question (raw PCM response)")
+        advanceUntilIdle()
 
-            collectJob.cancel()
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        val secondCreatorMsg = viewModel.uiState.value.activeConversation!!.messages.last()
+        val wavPath = secondCreatorMsg.localAudioPath
+        assertNotNull(wavPath)
+        assertTrue("Expected .wav extension, got $wavPath", wavPath!!.endsWith(".wav"))
+        assertEquals(2, fakeContainer.fakeAudioCache.savedCalls.size)
+        assertEquals(wavPath, fakeContainer.fakeAudio.playedFilePaths.last())
+
+        collectJob.cancel()
     }
 
     @Test
@@ -348,7 +347,7 @@ class MemoriesViewModelTest {
     @Test
     fun translatedBookLocksDistinctAuthorAndTranslatorVoicesAndRoutesSideBySidePerspective() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val marcus = CuratedCatalog.findById("marcus-aurelius")!!
@@ -390,7 +389,7 @@ class MemoriesViewModelTest {
     @Test
     fun customTranslatedBookNormalizesIsbnAndLocksDistinctTranslatorVoice() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         viewModel.createCustomConversation(
@@ -427,7 +426,7 @@ class MemoriesViewModelTest {
                 accentIntensity = AccentIntensity.MODERATE,
             )
         }
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val marcus = CuratedCatalog.findById("marcus-aurelius")!!
@@ -456,7 +455,7 @@ class MemoriesViewModelTest {
     @Test
     fun scannedCuratedIsbnStartsMatchingCuratedEditionWithBanner() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         // Gregory Hays translation of Meditations
@@ -490,7 +489,7 @@ class MemoriesViewModelTest {
                 sourceLabel = "Open Library",
             ),
         )
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         viewModel.onIsbnScannedFromLibrary("9780393356250")
@@ -512,7 +511,7 @@ class MemoriesViewModelTest {
     fun isbnLookupOfflineOrNullFallsBackCleanlyToManualEntryHint() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
         fakeContainer.fakeIsbnLookup.nextResult = Result.success(null)
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         viewModel.lookupBookByIsbn("9780393356250")
@@ -529,7 +528,7 @@ class MemoriesViewModelTest {
     fun saveOrUpdateNotePersistsWithIsbnAndAutoSyncsWhenSignedInWithGoogle() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
         fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-google-notes"))
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         viewModel.saveOrUpdateNote(
@@ -581,7 +580,7 @@ class MemoriesViewModelTest {
     fun globalResponseLanguageSettingsPersistStampLwwAndResolveAcrossBooks() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
         fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-lang-global"))
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         viewModel.updatePreferredExplanationLanguage("zh-CN")
@@ -610,7 +609,7 @@ class MemoriesViewModelTest {
         val fakeContainer = FakeAppContainer()
         fakeContainer.fakeVoice.available = true
         fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-lang-book"))
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val luXun = CuratedCatalog.findById("lu-xun")!!
@@ -711,7 +710,7 @@ class MemoriesViewModelTest {
     @Test
     fun clearAllBookLanguageOverridesResetsSettingsAndActiveConversations() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val luXun = CuratedCatalog.findById("lu-xun")!!
@@ -736,7 +735,7 @@ class MemoriesViewModelTest {
     @Test
     fun customWorkCreationPersistsPerBookResponseLanguageOverrideImmediately() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         viewModel.createCustomConversation(
@@ -777,7 +776,7 @@ class MemoriesViewModelTest {
                 accentIntensity = AccentIntensity.MODERATE,
             )
         }
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val luXun = CuratedCatalog.findById("lu-xun")!!
@@ -811,7 +810,7 @@ class MemoriesViewModelTest {
     @Test
     fun startBookClubPresetAndCustomTableLockDistinctVoicesEvenOnCollidingDefaults() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         // 1. Curated preset: Stoicism Meets St. Petersburg (3 distinct voices)
@@ -854,7 +853,7 @@ class MemoriesViewModelTest {
     @Test
     fun bookClubAllAtTableGeneratesThreeSpeakerRepliesAndPlaysSequentialMultiVoiceQueue() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
@@ -929,7 +928,7 @@ class MemoriesViewModelTest {
     fun bookClubDirectedSpeakerAndInviteModerationTargetSingleFigure() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
         fakeContainer.fakeSettings.updateSettings { it.copy(autoSpeakReplies = false) }
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
@@ -966,7 +965,7 @@ class MemoriesViewModelTest {
     fun bookClubAudioQueueSkipNextAdvancesAndStopClearsRemainingQueue() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
         fakeContainer.fakeSettings.updateSettings { it.copy(autoSpeakReplies = false) }
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
@@ -1010,7 +1009,7 @@ class MemoriesViewModelTest {
                 accentIntensity = AccentIntensity.MODERATE,
             )
         }
-        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "creation-and-irony" }
@@ -1029,10 +1028,365 @@ class MemoriesViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun cancelGeneratingReplyCancelsInFlight1On1AndBookClubCallsCleanly() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val gate1On1 = CompletableDeferred<Unit>()
+        fakeContainer.fakeChat.singleReplyGate = gate1On1
+
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Explain the citadel of the mind.")
+        testScheduler.runCurrent()
+
+        assertTrue(viewModel.uiState.value.isGeneratingReply)
+        viewModel.cancelGeneratingReply()
+        testScheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.isGeneratingReply)
+        assertNull(viewModel.uiState.value.chatError)
+
+        // Completing the cancelled gate must never append a stale reply or auto-speak
+        gate1On1.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.activeConversation!!.messages.size)
+        assertTrue(fakeContainer.fakeTts.synthesizeCalls.isEmpty())
+
+        // Verify Book Club roundtable cancellation works equally cleanly
+        val gateClub = CompletableDeferred<Unit>()
+        fakeContainer.fakeChat.singleReplyGate = null
+        fakeContainer.fakeChat.clubReplyGate = gateClub
+
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        viewModel.sendMessage("How does solitude relate to duty?")
+        testScheduler.runCurrent()
+
+        assertTrue(viewModel.uiState.value.isGeneratingReply)
+        assertEquals(3, viewModel.uiState.value.pendingClubTargetIds.size)
+
+        viewModel.cancelGeneratingReply()
+        testScheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.isGeneratingReply)
+        assertTrue(viewModel.uiState.value.pendingClubTargetIds.isEmpty())
+        assertNull(viewModel.uiState.value.chatError)
+
+        gateClub.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.activeConversation!!.messages.size)
+        assertTrue(fakeContainer.fakeTts.synthesizeCalls.isEmpty())
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun generatingIsScopedPerConversationAndSuppressesAutoSpeakAfterNavigatingAway() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val convAGate = CompletableDeferred<Unit>()
+
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+        val convAId = viewModel.uiState.value.activeConversation!!.id
+
+        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        viewModel.startCuratedConversation(kurosawa, kurosawa.defaultWorks.first())
+        advanceUntilIdle()
+        val convBId = viewModel.uiState.value.activeConversation!!.id
+
+        // Start a slow generation in Conversation A
+        viewModel.openConversation(convAId)
+        advanceUntilIdle()
+        fakeContainer.fakeChat.singleReplyGateByConversation[convAId] = convAGate
+        viewModel.sendMessage("Question in Marcus chat")
+        testScheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.isGeneratingReply)
+
+        // Navigating to Conversation B does NOT show generating or block sending in B
+        viewModel.openConversation(convBId)
+        testScheduler.runCurrent()
+        assertFalse(viewModel.uiState.value.isGeneratingReply)
+
+        viewModel.sendMessage("Question in Kurosawa chat")
+        advanceUntilIdle()
+        val convB = fakeContainer.fakeConversations.conversations.value.first { it.id == convBId }
+        assertEquals(2, convB.messages.size)
+        assertEquals(1, fakeContainer.fakeTts.synthesizeCalls.size)
+
+        // Now Conversation A finishes while user is still viewing Conversation B:
+        // reply is persisted to A, but auto-speak is suppressed!
+        convAGate.complete(Unit)
+        advanceUntilIdle()
+        val convA = fakeContainer.fakeConversations.conversations.value.first { it.id == convAId }
+        assertEquals(2, convA.messages.size)
+        assertEquals(MessageRole.CREATOR, convA.messages.last().role)
+        assertEquals(
+            "Auto-speak must stay suppressed for background conversation A",
+            1,
+            fakeContainer.fakeTts.synthesizeCalls.size,
+        )
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun retryLastFailedTurnResendsWithoutDuplicatingUserBubbleFor1On1AndBookClub() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        // 1-on-1 failed turn -> Retry
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+
+        fakeContainer.fakeChat.nextSingleFailure = MemoriesException.NetworkError()
+        viewModel.sendMessage("Why return to impermanence?")
+        advanceUntilIdle()
+
+        val failedConv = viewModel.uiState.value.activeConversation!!
+        assertEquals(1, failedConv.messages.size)
+        assertEquals(MessageRole.USER, failedConv.messages.single().role)
+        assertNotNull(viewModel.uiState.value.chatError)
+        assertFalse(viewModel.uiState.value.chatErrorRequiresSettings)
+
+        fakeContainer.fakeChat.nextSingleFailure = null
+        viewModel.retryLastFailedTurn()
+        advanceUntilIdle()
+
+        val recoveredConv = viewModel.uiState.value.activeConversation!!
+        assertEquals(2, recoveredConv.messages.size)
+        assertEquals(1, recoveredConv.messages.count { it.role == MessageRole.USER })
+        assertEquals(MessageRole.CREATOR, recoveredConv.messages.last().role)
+        assertNull(viewModel.uiState.value.chatError)
+
+        // Book Club failed turn -> Retry preserves target participant IDs and does not duplicate USER bubble
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        fakeContainer.fakeChat.nextClubFailure = MemoriesException.RateLimited()
+        viewModel.inviteClubParticipant("seneca-the-younger")
+        advanceUntilIdle()
+
+        val failedClub = viewModel.uiState.value.activeConversation!!
+        assertEquals(1, failedClub.messages.size)
+        assertEquals(MessageRole.USER, failedClub.messages.single().role)
+        assertNotNull(viewModel.uiState.value.chatError)
+
+        fakeContainer.fakeChat.nextClubFailure = null
+        viewModel.retryLastFailedTurn()
+        advanceUntilIdle()
+
+        val recoveredClub = viewModel.uiState.value.activeConversation!!
+        assertEquals(1, recoveredClub.messages.count { it.role == MessageRole.USER })
+        assertEquals(2, recoveredClub.messages.size)
+        assertEquals(listOf("seneca-the-younger"), fakeContainer.fakeChat.lastClubTargetIds)
+        assertEquals("seneca-the-younger", recoveredClub.messages.last().speakerCreatorId)
+        assertNull(viewModel.uiState.value.chatError)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun missingAndInvalidApiKeyFlagSettingsActionAndPreserveConversationDraftOnReturn() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer(defaultGeminiApiKey = "")
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        assertFalse(viewModel.uiState.value.hasEffectiveGeminiApiKey)
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+        val convId = viewModel.uiState.value.activeConversation!!.id
+
+        // Draft persists when jumping to Settings and pressing Back
+        viewModel.updateComposerText("Draft about choridion")
+        testScheduler.runCurrent()
+        assertEquals("Draft about choridion", viewModel.uiState.value.composerText)
+
+        viewModel.navigateToSettings()
+        testScheduler.runCurrent()
+        assertEquals(MemoriesDestination.Settings, viewModel.uiState.value.destination)
+        assertEquals(convId, viewModel.uiState.value.returnToChatConversationId)
+
+        assertTrue(viewModel.handleBackNavigation())
+        testScheduler.runCurrent()
+        assertEquals(MemoriesDestination.Chat(convId), viewModel.uiState.value.destination)
+        assertEquals("Draft about choridion", viewModel.uiState.value.composerText)
+
+        // MissingApiKey sets chatErrorRequiresSettings = true
+        fakeContainer.fakeChat.nextSingleFailure = MemoriesException.MissingApiKey()
+        viewModel.sendMessage()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.chatErrorRequiresSettings)
+        assertNotNull(viewModel.uiState.value.chatError)
+
+        // InvalidApiKey also sets chatErrorRequiresSettings = true
+        fakeContainer.fakeChat.nextSingleFailure = MemoriesException.InvalidApiKey()
+        viewModel.retryLastFailedTurn()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.chatErrorRequiresSettings)
+
+        // Navigating to Settings, saving a key, and returning clears stale API error and enables retry
+        viewModel.navigateToSettings()
+        viewModel.saveGeminiApiKey("AIza-valid-user-key")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.hasEffectiveGeminiApiKey)
+
+        viewModel.returnFromSettingsToChat()
+        advanceUntilIdle()
+        assertEquals(MemoriesDestination.Chat(convId), viewModel.uiState.value.destination)
+        assertNull(viewModel.uiState.value.chatError)
+        assertFalse(viewModel.uiState.value.chatErrorRequiresSettings)
+
+        fakeContainer.fakeChat.nextSingleFailure = null
+        viewModel.retryLastFailedTurn()
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.activeConversation!!.messages.size)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun micTapCancelsInFlightTtsSynthesisAndBookClubQueueBeforeListening() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeVoice.available = true
+        val ttsGate = CompletableDeferred<Unit>()
+        fakeContainer.fakeTts.synthesizeGate = ttsGate
+
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Speak around the table.")
+        testScheduler.runCurrent()
+
+        // First turn TTS synthesis is now in-flight inside a 3-turn Book Club audio queue
+        assertTrue(viewModel.uiState.value.audioQueueState.isQueueActive)
+        assertTrue(viewModel.uiState.value.audioState is SpeechAudioState.Synthesizing)
+
+        // Tapping Mic immediately stops TTS synthesis & clears the Book Club queue
+        viewModel.toggleVoiceListening(hasRecordPermission = true)
+        testScheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.audioQueueState.isQueueActive)
+        assertEquals(SpeechAudioState.Idle, viewModel.uiState.value.audioState)
+        assertEquals(1, fakeContainer.fakeVoice.startedLocales.size)
+
+        // Even if the in-flight TTS response resolves later, it must NEVER speak into the live mic
+        ttsGate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(fakeContainer.fakeAudio.playedMessageIds.isEmpty())
+        assertFalse(viewModel.uiState.value.audioQueueState.isQueueActive)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun deleteConversationStopsPlaybackCancelsGenerationAndPurgesAudioCache() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+        val convId = viewModel.uiState.value.activeConversation!!.id
+
+        // Trigger reply + playback so audio is actively playing on this conversation
+        viewModel.sendMessage("First question")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.audioState is SpeechAudioState.Playing)
+
+        // Also launch an in-flight second turn on the same conversation
+        val slowGate = CompletableDeferred<Unit>()
+        fakeContainer.fakeChat.singleReplyGate = slowGate
+        viewModel.sendMessage("Second in-flight question")
+        testScheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.isGeneratingReply)
+
+        viewModel.deleteConversation(convId)
+        advanceUntilIdle()
+
+        assertEquals(SpeechAudioState.Idle, fakeContainer.fakeAudio.state.value)
+        assertEquals(MemoriesDestination.Library, viewModel.uiState.value.destination)
+        assertFalse(viewModel.uiState.value.isGeneratingReply)
+        assertEquals(listOf(convId), fakeContainer.fakeAudioCache.deletedConversationIds)
+        assertTrue(fakeContainer.fakeConversations.conversations.value.none { it.id == convId })
+
+        slowGate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(fakeContainer.fakeConversations.conversations.value.none { it.id == convId })
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun spokenTextIsPersistedAndSentDirectlyToGeminiTtsInsteadOfRawMarkdownText() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeChat.nextSingleReplyText = "**Bold** *prose* [1] with citation markup."
+        fakeContainer.fakeChat.nextSingleSpokenText = "Bold prose with natural spoken cadence."
+        fakeContainer.fakeChat.nextClubSpokenTextPrefix = "Natural salon voice for"
+
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Speak plainly.")
+        advanceUntilIdle()
+
+        val msg = viewModel.uiState.value.activeConversation!!.messages.last()
+        assertEquals("**Bold** *prose* [1] with citation markup.", msg.text)
+        assertEquals("Bold prose with natural spoken cadence.", msg.spokenText)
+        assertEquals(
+            "Bold prose with natural spoken cadence.",
+            fakeContainer.fakeTts.synthesizeTexts.last(),
+        )
+
+        // Verify Book Club turns also save and forward spokenText cleanly
+        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "creation-and-irony" }
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        viewModel.selectActiveClubSpeaker("mary-shelley")
+        advanceUntilIdle()
+        viewModel.sendMessage("Comment on ambition.")
+        advanceUntilIdle()
+
+        val clubMsg = viewModel.uiState.value.activeConversation!!.messages.last()
+        assertEquals("Natural salon voice for Mary Shelley.", clubMsg.spokenText)
+        assertEquals(
+            "Natural salon voice for Mary Shelley.",
+            fakeContainer.fakeTts.synthesizeTexts.last(),
+        )
+
+        collectJob.cancel()
+    }
 }
 
-private class FakeAppContainer : AppContainer {
-    override val defaultGeminiApiKey: String = "test-api-key"
+private class FakeAppContainer(
+    override val defaultGeminiApiKey: String = "test-api-key",
+) : AppContainer {
     override val defaultFirebaseConfig: FirebaseConfig = FirebaseConfig()
 
     val fakeSettings = FakeSettingsRepository(defaultGeminiApiKey, defaultFirebaseConfig)
@@ -1040,6 +1394,7 @@ private class FakeAppContainer : AppContainer {
     val fakeChat = FakeCreatorChatService()
     val fakeTts = FakeGeminiTtsService()
     val fakeAudio = FakeAudioPlayer()
+    val fakeAudioCache = FakeAudioCache()
     val fakeVoice = FakeVoiceRecognizer()
     val fakeCloud = FakeCloudSyncService()
     val fakeIsbnLookup = FakeIsbnLookupService()
@@ -1049,9 +1404,46 @@ private class FakeAppContainer : AppContainer {
     override val creatorChatService: CreatorChatService = fakeChat
     override val geminiTtsService: GeminiTtsService = fakeTts
     override val audioPlayer: AudioPlayer = fakeAudio
+    override val audioCache: AudioCache = fakeAudioCache
     override val voiceRecognizer: VoiceRecognizer = fakeVoice
     override val cloudSyncService: CloudSyncService = fakeCloud
     override val isbnLookupService: IsbnLookupService = fakeIsbnLookup
+}
+
+private class FakeAudioCache : AudioCache {
+    val savedCalls = mutableListOf<Triple<String, String, SynthesizedAudio>>()
+    val resolvedPaths = mutableListOf<String?>()
+    val deletedConversationIds = mutableListOf<String>()
+    private val storedPaths = mutableMapOf<String, String>()
+
+    override suspend fun save(
+        conversationId: String,
+        messageId: String,
+        audio: SynthesizedAudio,
+    ): String? {
+        savedCalls.add(Triple(conversationId, messageId, audio))
+        if (audio.audioBytes.isEmpty()) return null
+        val isMp3 = audio.mimeType.contains("mpeg", ignoreCase = true) ||
+            audio.mimeType.contains("mp3", ignoreCase = true)
+        val ext = if (isMp3) "mp3" else "wav"
+        val path = "/fake-cache/$conversationId/$messageId.$ext"
+        storedPaths[path] = conversationId
+        return path
+    }
+
+    override suspend fun resolveExistingPath(filePath: String?): String? {
+        resolvedPaths.add(filePath)
+        return filePath?.takeIf { storedPaths.containsKey(it) }
+    }
+
+    override suspend fun deleteConversationAudio(conversationId: String) {
+        deletedConversationIds.add(conversationId)
+        storedPaths.entries.removeAll { it.value == conversationId }
+    }
+
+    override suspend fun clearAll() {
+        storedPaths.clear()
+    }
 }
 
 private class FakeIsbnLookupService : IsbnLookupService {
@@ -1068,6 +1460,14 @@ private class FakeCreatorChatService : CreatorChatService {
     var lastPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR
     var lastResolvedLanguage: ResolvedResponseLanguage? = null
     var lastClubTargetIds: List<String> = emptyList()
+    var singleReplyGate: CompletableDeferred<Unit>? = null
+    val singleReplyGateByConversation = mutableMapOf<String, CompletableDeferred<Unit>>()
+    var clubReplyGate: CompletableDeferred<Unit>? = null
+    var nextSingleFailure: Throwable? = null
+    var nextClubFailure: Throwable? = null
+    var nextSingleReplyText: String? = null
+    var nextSingleSpokenText: String? = null
+    var nextClubSpokenTextPrefix: String? = null
 
     override suspend fun generateCreatorReply(
         conversation: Conversation,
@@ -1118,13 +1518,17 @@ private class FakeCreatorChatService : CreatorChatService {
     ): Result<CreatorReply> {
         lastPerspective = speakerPerspective
         lastResolvedLanguage = resolvedLanguage
+        singleReplyGateByConversation[conversation.id]?.await()
+        singleReplyGate?.await()
+        nextSingleFailure?.let { return Result.failure(it) }
+        val defaultReply = if (speakerPerspective == SpeakerPerspective.TRANSLATOR) {
+            "In my translation, I rendered this term plainly while leaving the Greek ambiguity visible."
+        } else {
+            "Human vanity reshapes every recollection in the grove."
+        }
         return Result.success(
             CreatorReply(
-                replyText = if (speakerPerspective == SpeakerPerspective.TRANSLATOR) {
-                    "In my translation, I rendered this term plainly while leaving the Greek ambiguity visible."
-                } else {
-                    "Human vanity reshapes every recollection in the grove."
-                },
+                replyText = nextSingleReplyText ?: defaultReply,
                 citations = listOf(
                     SourceCitation(
                         workTitle = "Something Like an Autobiography",
@@ -1135,6 +1539,7 @@ private class FakeCreatorChatService : CreatorChatService {
                 ),
                 reasoningNote = "Grounded strictly in primary sources.",
                 modelUsed = chatModel,
+                spokenText = nextSingleSpokenText,
             ),
         )
     }
@@ -1157,6 +1562,8 @@ private class FakeCreatorChatService : CreatorChatService {
     ): Result<List<ClubSpeakerTurn>> {
         lastClubTargetIds = targetParticipantIds
         lastResolvedLanguage = resolvedLanguage
+        clubReplyGate?.await()
+        nextClubFailure?.let { return Result.failure(it) }
         val targets = targetParticipantIds
             .mapNotNull { conversation.participantById(it) }
             .ifEmpty { conversation.clubParticipants }
@@ -1177,6 +1584,7 @@ private class FakeCreatorChatService : CreatorChatService {
                         ),
                         reasoningNote = "Extrapolated from ${participant.name}'s primary corpus.",
                         modelUsed = chatModel,
+                        spokenText = nextClubSpokenTextPrefix?.let { "$it ${participant.name}." },
                     ),
                 )
             },
@@ -1188,7 +1596,9 @@ private class FakeGeminiTtsService : GeminiTtsService {
     var designCalls = 0
     var lastDesignCreator: CreatorPersona? = null
     val synthesizeCalls = mutableListOf<VoiceProfile>()
+    val synthesizeTexts = mutableListOf<String>()
     val synthesizeLanguageCalls = mutableListOf<ResolvedResponseLanguage?>()
+    var synthesizeGate: CompletableDeferred<Unit>? = null
     var failWhenDesignedVoicePresent = false
     var simulateServiceLevelBaseVoiceFallback = false
     var nextAudioBytes: ByteArray = byteArrayOf(0, 1, 2, 3)
@@ -1213,7 +1623,9 @@ private class FakeGeminiTtsService : GeminiTtsService {
         resolvedLanguage: ResolvedResponseLanguage?,
     ): Result<SynthesizedAudio> {
         synthesizeCalls.add(voiceProfile)
+        synthesizeTexts.add(text)
         synthesizeLanguageCalls.add(resolvedLanguage)
+        synthesizeGate?.await()
         if (failWhenDesignedVoicePresent && !voiceProfile.designedVoiceId.isNullOrBlank()) {
             return Result.failure(MemoriesException.ApiError(404, "Designed voice not found"))
         }
@@ -1257,15 +1669,19 @@ private class FakeAudioPlayer : AudioPlayer {
     private val _state = MutableStateFlow<SpeechAudioState>(SpeechAudioState.Idle)
     override val state: StateFlow<SpeechAudioState> = _state.asStateFlow()
     val playedMessageIds = mutableListOf<String>()
+    val playedBytesMessageIds = mutableListOf<String>()
+    val playedFilePaths = mutableListOf<String>()
 
     override suspend fun play(messageId: String, audio: SynthesizedAudio): Result<Unit> {
         playedMessageIds.add(messageId)
+        playedBytesMessageIds.add(messageId)
         _state.value = SpeechAudioState.Playing(messageId, audio.voiceNameUsed, 0.25f, 12_000L)
         return Result.success(Unit)
     }
 
     override suspend fun playFile(messageId: String, filePath: String, voiceName: String): Result<Unit> {
         playedMessageIds.add(messageId)
+        playedFilePaths.add(filePath)
         _state.value = SpeechAudioState.Playing(messageId, voiceName, 0.25f, 12_000L)
         return Result.success(Unit)
     }

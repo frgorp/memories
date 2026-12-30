@@ -649,6 +649,7 @@ object SyncMergeEngine {
                     voiceSignature = existing.voiceSignature ?: remoteMsg.voiceSignature,
                     speakerDisplayName = existing.speakerDisplayName.ifBlank { remoteMsg.speakerDisplayName },
                     speakerCreatorId = existing.speakerCreatorId ?: remoteMsg.speakerCreatorId,
+                    spokenText = existing.spokenText ?: remoteMsg.spokenText,
                 )
             }
         }

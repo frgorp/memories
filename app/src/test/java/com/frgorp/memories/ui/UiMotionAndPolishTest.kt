@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -1241,6 +1242,187 @@ class UiMotionAndPolishTest {
         composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
         composeTestRule.onNodeWithText("Book Club · 3").assertIsDisplayed()
         composeTestRule.onNodeWithText("Marcus Aurelius · Seneca · Dostoevsky").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatWaitingCardAndComposerStripExposeCancelAction() {
+        val conv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR).copy(
+            messages = listOf(
+                ChatMessage(
+                    id = "u-cancel",
+                    role = MessageRole.USER,
+                    text = "What does choridion mean?",
+                    createdAtEpochMs = 1_000L,
+                ),
+            ),
+        )
+        var cancelClicks = 0
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = conv,
+                    composerText = "",
+                    isGeneratingReply = true,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Idle,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    onCancelGeneratingReply = { cancelClicks++ },
+                )
+            }
+        }
+
+        val cancelNodes = composeTestRule.onAllNodesWithText("Cancel")
+        assertEquals(2, cancelNodes.fetchSemanticsNodes().size)
+        cancelNodes[0].performClick()
+        cancelNodes[1].performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, cancelClicks)
+    }
+
+    @Test
+    fun chatErrorBannerShowsRetryAndOneTapOpenSettingsAndEmptyStateApiKeyBanner() {
+        val emptyConv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+            .copy(messages = emptyList())
+        val failedTurnConv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR).copy(
+            messages = listOf(
+                ChatMessage(
+                    id = "u-failed",
+                    role = MessageRole.USER,
+                    text = "Why return to impermanence?",
+                    createdAtEpochMs = 1_000L,
+                ),
+            ),
+        )
+        var conversation by mutableStateOf(emptyConv)
+        var hasApiKey by mutableStateOf(false)
+        var chatError by mutableStateOf<String?>(null)
+        var requiresSettings by mutableStateOf(false)
+        var retryClicks = 0
+        var openSettingsClicks = 0
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = conversation,
+                    composerText = "",
+                    isGeneratingReply = false,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Idle,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = chatError,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    chatErrorRequiresSettings = requiresSettings,
+                    hasEffectiveGeminiApiKey = hasApiKey,
+                    onRetryLastTurn = { retryClicks++ },
+                    onOpenSettings = { openSettingsClicks++ },
+                )
+            }
+        }
+
+        // Empty state with missing API key renders 1-tap Open Settings setup banner
+        composeTestRule.onNodeWithText("Gemini API key required").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Open Settings").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, openSettingsClicks)
+
+        // Adding API key hides the empty-state setup banner
+        hasApiKey = true
+        composeTestRule.waitForIdle()
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Gemini API key required")
+                .fetchSemanticsNodes().isEmpty(),
+        )
+
+        // Failed trailing USER turn with transient network error renders Retry button (not Open Settings)
+        conversation = failedTurnConv
+        chatError = "Network error communicating with Gemini."
+        requiresSettings = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Retry").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, retryClicks)
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Open Settings")
+                .fetchSemanticsNodes().isEmpty(),
+        )
+
+        // Missing/Invalid API key error renders Open Settings inline on the error banner
+        chatError = "Add your Gemini API key in Settings to begin a conversation."
+        requiresSettings = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Open Settings").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, openSettingsClicks)
+    }
+
+    @Test
+    fun settingsScreenRendersReturnToChatArrowWhenOpenedFromConversation() {
+        var returnedToChat = false
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                SettingsScreenContent(
+                    state = MemoriesUiState(
+                        destination = MemoriesDestination.Settings,
+                        returnToChatConversationId = "conv-1",
+                    ),
+                    onSaveApiKey = {},
+                    onSelectChatModel = {},
+                    onSelectTtsModel = {},
+                    onToggleStrictPrimarySource = {},
+                    onToggleShowCitations = {},
+                    onToggleAutoSpeak = {},
+                    onSelectAccentPolicy = {},
+                    onSelectAccentIntensity = {},
+                    onTogglePromptedVoiceDesign = {},
+                    onSignInWithGoogle = {},
+                    onSyncNow = {},
+                    onSignOut = {},
+                    onApplyFirebaseOverride = {},
+                    onDismissAuthError = {},
+                    onDismissInfoMessage = {},
+                    onReturnToChat = { returnedToChat = true },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Back to conversation")
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(returnedToChat)
     }
 
     private fun buildStoicismBookClubPreviewConversation(): Conversation {

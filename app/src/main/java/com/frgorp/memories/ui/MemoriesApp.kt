@@ -65,11 +65,10 @@ fun MemoriesApp(
     onRequestGoogleIdToken: (suspend (String) -> Result<String>)? = null,
 ) {
     val context = LocalContext.current
-    val factory = remember(container, onRequestGoogleIdToken, context.cacheDir) {
+    val factory = remember(container, onRequestGoogleIdToken) {
         MemoriesViewModelFactory(
             container = container,
             onRequestGoogleIdToken = onRequestGoogleIdToken,
-            audioCacheDir = context.cacheDir,
         )
     }
     val viewModel: MemoriesViewModel = viewModel(factory = factory)
@@ -312,6 +311,11 @@ fun MemoriesApp(
                                 onInviteClubParticipant = viewModel::inviteClubParticipant,
                                 onPlayBookClubTable = viewModel::playBookClubTable,
                                 onSkipNextQueuedAudio = viewModel::skipToNextQueuedAudio,
+                                chatErrorRequiresSettings = uiState.chatErrorRequiresSettings,
+                                hasEffectiveGeminiApiKey = uiState.hasEffectiveGeminiApiKey,
+                                onCancelGeneratingReply = viewModel::cancelGeneratingReply,
+                                onRetryLastTurn = viewModel::retryLastFailedTurn,
+                                onOpenSettings = viewModel::navigateToSettings,
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize())
@@ -339,6 +343,11 @@ fun MemoriesApp(
                             onSelectDefaultResponseLanguageMode = viewModel::updateDefaultResponseLanguageMode,
                             onSelectPreferredExplanationLanguage = viewModel::updatePreferredExplanationLanguage,
                             onClearBookLanguageOverrides = viewModel::clearAllBookLanguageOverrides,
+                            onReturnToChat = if (uiState.returnToChatConversationId != null) {
+                                viewModel::returnFromSettingsToChat
+                            } else {
+                                null
+                            },
                             modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
                         )
                     }

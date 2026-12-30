@@ -402,6 +402,9 @@ class GeminiCreatorChatService(
                     ),
                 )
             }
+            val finalSpokenText = SpeechTextSanitizer.sanitizeForSpeech(parsed.spokenText)
+                .ifEmpty { SpeechTextSanitizer.sanitizeForSpeech(finalReplyText) }
+                .takeIf { it.isNotEmpty() }
 
             val mappedCitations = parsed.citations
                 .filter { it.sourceTitle.isNotBlank() }
@@ -425,6 +428,7 @@ class GeminiCreatorChatService(
                     citations = mappedCitations,
                     reasoningNote = parsed.extrapolationNote?.trim()?.takeIf { it.isNotEmpty() },
                     modelUsed = effectiveModel,
+                    spokenText = finalSpokenText,
                 ),
             )
         } catch (e: MemoriesException) {
@@ -1018,9 +1022,8 @@ class GeminiCreatorChatService(
             )
             if (parsed.replyText.isNotBlank() || parsed.spokenText.isNotBlank()) {
                 val reply = parsed.replyText.trim().ifEmpty { parsed.spokenText.trim() }
-                val spoken = SpeechTextSanitizer.sanitizeForSpeech(
-                    parsed.spokenText.trim().ifEmpty { reply },
-                )
+                val spoken = SpeechTextSanitizer.sanitizeForSpeech(parsed.spokenText)
+                    .ifEmpty { SpeechTextSanitizer.sanitizeForSpeech(reply) }
                 return parsed.copy(
                     replyText = reply,
                     spokenText = spoken,
@@ -1038,9 +1041,8 @@ class GeminiCreatorChatService(
                 )
                 if (parsed.replyText.isNotBlank() || parsed.spokenText.isNotBlank()) {
                     val reply = parsed.replyText.trim().ifEmpty { parsed.spokenText.trim() }
-                    val spoken = SpeechTextSanitizer.sanitizeForSpeech(
-                        parsed.spokenText.trim().ifEmpty { reply },
-                    )
+                    val spoken = SpeechTextSanitizer.sanitizeForSpeech(parsed.spokenText)
+                        .ifEmpty { SpeechTextSanitizer.sanitizeForSpeech(reply) }
                     return parsed.copy(
                         replyText = reply,
                         spokenText = spoken,
@@ -1079,6 +1081,9 @@ class GeminiCreatorChatService(
 
                 val replyText = dto.replyText.trim().ifEmpty { dto.spokenText.trim() }
                 if (replyText.isEmpty()) continue
+                val spokenText = SpeechTextSanitizer.sanitizeForSpeech(dto.spokenText)
+                    .ifEmpty { SpeechTextSanitizer.sanitizeForSpeech(replyText) }
+                    .takeIf { it.isNotEmpty() }
 
                 val mappedCitations = dto.citations
                     .filter { it.sourceTitle.isNotBlank() }
@@ -1112,6 +1117,7 @@ class GeminiCreatorChatService(
                         citations = mappedCitations,
                         reasoningNote = dto.extrapolationNote?.trim()?.takeIf { it.isNotEmpty() },
                         modelUsed = modelUsed,
+                        spokenText = spokenText,
                     ),
                 )
             }
@@ -1123,6 +1129,9 @@ class GeminiCreatorChatService(
             val single = parseStructuredPayload(candidateJson, work.workType)
             val replyText = single.replyText.trim().ifEmpty { single.spokenText.trim() }
             if (replyText.isNotEmpty()) {
+                val spokenText = SpeechTextSanitizer.sanitizeForSpeech(single.spokenText)
+                    .ifEmpty { SpeechTextSanitizer.sanitizeForSpeech(replyText) }
+                    .takeIf { it.isNotEmpty() }
                 val mappedCitations = single.citations
                     .filter { it.sourceTitle.isNotBlank() }
                     .map { cite ->
@@ -1154,6 +1163,7 @@ class GeminiCreatorChatService(
                         citations = mappedCitations,
                         reasoningNote = single.extrapolationNote?.trim()?.takeIf { it.isNotEmpty() },
                         modelUsed = modelUsed,
+                        spokenText = spokenText,
                     ),
                 )
             }

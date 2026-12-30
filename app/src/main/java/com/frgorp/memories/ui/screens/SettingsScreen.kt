@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -114,6 +115,7 @@ fun SettingsScreenContent(
     onSelectDefaultResponseLanguageMode: (ResponseLanguageMode) -> Unit = {},
     onSelectPreferredExplanationLanguage: (String) -> Unit = {},
     onClearBookLanguageOverrides: () -> Unit = {},
+    onReturnToChat: (() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
 ) {
     val extended = MemoriesTheme.extendedColors
@@ -159,20 +161,39 @@ fun SettingsScreenContent(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.statusBarsPadding()) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (onReturnToChat != null) 4.dp else 16.dp,
+                            end = 16.dp,
+                            top = 10.dp,
+                            bottom = 10.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "PREFERENCES & PRIVACY",
-                        style = MemoriesTextStyles.archivalOverline,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "Settings",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
+                    if (onReturnToChat != null) {
+                        IconButton(onClick = onReturnToChat) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Back to conversation",
+                            )
+                        }
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "PREFERENCES & PRIVACY",
+                            style = MemoriesTextStyles.archivalOverline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Settings",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }

@@ -488,4 +488,63 @@ class FirestoreCodecTest {
         assertTrue(decodedLegacy.lockedParticipantVoiceProfiles.isEmpty())
         assertNull(decodedLegacy.activeClubSpeakerId)
     }
+
+    @Test
+    fun chatMessageSpokenTextRoundTripsCleanlyWithZeroPiiAndLegacyCompat() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-spoken-1", AppSettings())
+
+        val conversation = Conversation(
+            id = "conv-spoken-1",
+            title = "Marcus Aurelius — Meditations",
+            creator = marcus,
+            work = meditations,
+            lockedVoiceProfile = lockedVoice,
+            messages = listOf(
+                ChatMessage(
+                    id = "m-user",
+                    role = MessageRole.USER,
+                    text = "What is the inner citadel?",
+                    createdAtEpochMs = 1_700_000_000_000L,
+                ),
+                ChatMessage(
+                    id = "m-creator",
+                    role = MessageRole.CREATOR,
+                    text = "**Book IV, §3**: Retreat into the mind [Meditations IV.3].",
+                    createdAtEpochMs = 1_700_000_001_000L,
+                    localAudioPath = "/data/user/0/com.frgorp.memories/files/audio_cache/conv-spoken-1/m-creator.wav",
+                    voiceSignature = lockedVoice.signature(),
+                    speakerDisplayName = marcus.name,
+                    speakerCreatorId = marcus.id,
+                    spokenText = "Retreat into the mind. <short pause> Renew your judgment.",
+                ),
+            ),
+            createdAtEpochMs = 1_700_000_000_000L,
+            updatedAtEpochMs = 1_700_000_001_000L,
+            updatedAtIso = "2026-12-30T03:00:00Z",
+        )
+
+        val encoded = FirestoreCodec.toFirestoreMap(conversation)
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(encoded))
+        assertFalse(encoded.toString().contains("localAudioPath"))
+
+        val decoded = FirestoreCodec.fromFirestoreConversationMap(encoded)
+        assertNotNull(decoded)
+        assertEquals(conversation.sanitizedForCloud(), decoded)
+        assertNull(decoded!!.messages[0].spokenText)
+        assertEquals(
+            "Retreat into the mind. <short pause> Renew your judgment.",
+            decoded.messages[1].spokenText,
+        )
+        assertNull(decoded.messages[1].localAudioPath)
+
+        // Legacy message map without spokenText decodes cleanly to null.
+        val rawMessages = (encoded["messages"] as List<*>).map { item ->
+            LinkedHashMap(item as Map<*, *>).apply { remove("spokenText") }
+        }
+        val legacyEncoded = LinkedHashMap(encoded).apply { put("messages", rawMessages) }
+        val legacyDecoded = FirestoreCodec.fromFirestoreConversationMap(legacyEncoded)!!
+        assertNull(legacyDecoded.messages[1].spokenText)
+    }
 }

@@ -93,6 +93,21 @@ object PcmWavCodec {
     /**
      * Wraps signed 16-bit little-endian mono PCM samples in a valid 44-byte RIFF/WAVE header.
      */
+    fun wrapPcmAsWav(
+        pcmBytes: ByteArray,
+        sampleRateHz: Int = GeminiModels.DEFAULT_PCM_SAMPLE_RATE_HZ,
+        channels: Int = DEFAULT_CHANNELS,
+        bitsPerSample: Int = DEFAULT_BITS_PER_SAMPLE,
+    ): ByteArray = wrapPcm16MonoAsWav(
+        pcmBytes = pcmBytes,
+        sampleRateHz = sampleRateHz,
+        channels = channels,
+        bitsPerSample = bitsPerSample,
+    )
+
+    /**
+     * Wraps signed 16-bit little-endian mono PCM samples in a valid 44-byte RIFF/WAVE header.
+     */
     fun wrapPcm16MonoAsWav(
         pcmBytes: ByteArray,
         sampleRateHz: Int = GeminiModels.DEFAULT_PCM_SAMPLE_RATE_HZ,

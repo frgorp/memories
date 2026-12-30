@@ -11,6 +11,7 @@ import com.frgorp.memories.data.gemini.GeminiTtsServiceImpl
 import com.frgorp.memories.data.isbn.HttpIsbnLookupService
 import com.frgorp.memories.data.local.DataStoreSettingsRepository
 import com.frgorp.memories.data.local.LocalConversationRepository
+import com.frgorp.memories.domain.AudioCache
 import com.frgorp.memories.domain.AudioPlayer
 import com.frgorp.memories.domain.CloudSyncService
 import com.frgorp.memories.domain.ConversationRepository
@@ -37,6 +38,8 @@ interface AppContainer {
     val creatorChatService: CreatorChatService
     val geminiTtsService: GeminiTtsService
     val audioPlayer: AudioPlayer
+    val audioCache: AudioCache
+        get() = AudioCache.NoOp
     val voiceRecognizer: VoiceRecognizer
     val cloudSyncService: CloudSyncService
     val isbnLookupService: IsbnLookupService
@@ -59,6 +62,9 @@ class DefaultAppContainer(
     val audioCacheStore: AudioCacheStore by lazy {
         AudioCacheStore(appContext)
     }
+
+    override val audioCache: AudioCache
+        get() = audioCacheStore
 
     override val settingsRepository: SettingsRepository by lazy {
         DataStoreSettingsRepository(

@@ -1,6 +1,8 @@
 package com.frgorp.memories.data.audio
 
+import android.media.AudioManager
 import android.speech.SpeechRecognizer
+import com.frgorp.memories.domain.AudioCache
 import com.frgorp.memories.domain.MemoriesException
 import com.frgorp.memories.model.SpeechAudioState
 import com.frgorp.memories.model.SynthesizedAudio
@@ -121,9 +123,152 @@ class PcmWavCodecAndAudioLayerTest {
         // Delete conversation removes all messages in that conversation.
         store.saveWav("conv-2", "m1", wavBytes)
         store.saveWav("conv-2", "m2", wavBytes)
-        assertTrue(store.deleteConversationAudio("conv-2"))
+        store.deleteConversationAudio("conv-2")
         assertNull(store.read("conv-2", "m1"))
         assertNull(store.read("conv-2", "m2"))
+        assertFalse(File(root, "conv-2").exists())
+    }
+
+    @Test
+    fun audioCacheStoreSavesMp3RawWithoutWavHeaderAndWrapsRawPcmAsWav() = runTest {
+        val root = tempFolder.newFolder("audio_cache_formats")
+        val store: AudioCache = AudioCacheStore(cacheRootDir = root)
+
+        // 1. audio/mpeg written raw as .mp3 without WAV header.
+        val rawMp3 = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x11, 0x22)
+        val mp3Path = store.save(
+            conversationId = "conv-mp3",
+            messageId = "msg-mpeg",
+            audio = SynthesizedAudio(
+                audioBytes = rawMp3,
+                mimeType = "audio/mpeg",
+                sampleRateHz = 24_000,
+                voiceNameUsed = "Charon",
+                ttsModelUsed = "gemini-3.8-flash-lite-tts",
+                voiceSeedUsed = 11,
+                isWavEncoded = false,
+            ),
+        )
+        assertNotNull(mp3Path)
+        assertTrue(mp3Path!!.endsWith(".mp3"))
+        val mp3Bytes = File(mp3Path).readBytes()
+        assertFalse("MP3 cache must NOT wrap bytes in a RIFF/WAVE header", PcmWavCodec.isWavHeader(mp3Bytes))
+        assertArrayEquals(rawMp3, mp3Bytes)
+
+        // 2. audio/mp3 also written raw as .mp3 without WAV header.
+        val mp3AltPath = store.save(
+            conversationId = "conv-mp3",
+            messageId = "msg-mp3",
+            audio = SynthesizedAudio(
+                audioBytes = rawMp3,
+                mimeType = "audio/mp3",
+                sampleRateHz = 24_000,
+                voiceNameUsed = "Charon",
+                ttsModelUsed = "gemini-3.8-flash-lite-tts",
+                voiceSeedUsed = 12,
+                isWavEncoded = false,
+            ),
+        )
+        assertNotNull(mp3AltPath)
+        assertTrue(mp3AltPath!!.endsWith(".mp3"))
+        assertArrayEquals(rawMp3, File(mp3AltPath).readBytes())
+
+        // 3. Raw PCM wrapped into valid .wav via PcmWavCodec.wrapPcmAsWav.
+        val rawPcm = byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x05, 0x06)
+        val pcmPath = store.save(
+            conversationId = "conv-wav",
+            messageId = "msg-pcm",
+            audio = SynthesizedAudio(
+                audioBytes = rawPcm,
+                mimeType = "audio/L16;codec=pcm;rate=24000",
+                sampleRateHz = 24_000,
+                voiceNameUsed = "Gacrux",
+                ttsModelUsed = "gemini-3.8-flash-lite-tts",
+                voiceSeedUsed = 13,
+                isWavEncoded = false,
+            ),
+        )
+        assertNotNull(pcmPath)
+        assertTrue(pcmPath!!.endsWith(".wav"))
+        val wrappedBytes = File(pcmPath).readBytes()
+        assertTrue(PcmWavCodec.isWavHeader(wrappedBytes))
+        assertEquals(44 + rawPcm.size, wrappedBytes.size)
+        assertEquals(24_000, PcmWavCodec.parseWavSampleRateHz(wrappedBytes))
+
+        // 4. Existing WAV passed through without double-wrapping.
+        val preWrappedWav = PcmWavCodec.wrapPcmAsWav(rawPcm, 16_000)
+        val wavPath = store.save(
+            conversationId = "conv-wav",
+            messageId = "msg-wav",
+            audio = SynthesizedAudio(
+                audioBytes = preWrappedWav,
+                mimeType = "audio/wav",
+                sampleRateHz = 16_000,
+                voiceNameUsed = "Gacrux",
+                ttsModelUsed = "gemini-3.8-flash-lite-tts",
+                voiceSeedUsed = 14,
+                isWavEncoded = true,
+            ),
+        )
+        assertNotNull(wavPath)
+        assertTrue(wavPath!!.endsWith(".wav"))
+        assertArrayEquals(preWrappedWav, File(wavPath).readBytes())
+    }
+
+    @Test
+    fun audioCacheStoreEnforcesBoundedLruEvictionHonoringReadTouchAndDeletesConversation() = runTest {
+        val root = tempFolder.newFolder("audio_cache_lru")
+        var fakeClockMs = 1_700_000_000_000L
+        val store = AudioCacheStore(
+            cacheRootDir = root,
+            maxBytes = 250L,
+            clockMs = { fakeClockMs },
+        )
+
+        fun mp3Clip(sizeBytes: Int, fill: Byte): SynthesizedAudio = SynthesizedAudio(
+            audioBytes = ByteArray(sizeBytes) { fill },
+            mimeType = "audio/mpeg",
+            sampleRateHz = 24_000,
+            voiceNameUsed = "Charon",
+            ttsModelUsed = "gemini-3.8-flash-lite-tts",
+            voiceSeedUsed = 101,
+            isWavEncoded = false,
+        )
+
+        // Save 100 bytes in conv-a at t=0
+        val pathA = store.save("conv-a", "m1", mp3Clip(100, 1))!!
+        // Save 100 bytes in conv-b at t=+10s
+        fakeClockMs += 10_000L
+        val pathB = store.save("conv-b", "m2", mp3Clip(100, 2))!!
+
+        assertTrue(File(pathA).exists())
+        assertTrue(File(pathB).exists())
+
+        // Touch conv-a/m1 via resolveExistingPath at t=+20s so conv-b/m2 becomes the LRU victim.
+        fakeClockMs += 10_000L
+        assertEquals(pathA, store.resolveExistingPath(pathA))
+
+        // Save 100 bytes in conv-c at t=+30s -> total 300 > 250 cap -> evicts conv-b/m2 and empty conv-b dir!
+        fakeClockMs += 10_000L
+        val pathC = store.save("conv-c", "m3", mp3Clip(100, 3))!!
+
+        assertFalse("Oldest untouched clip conv-b/m2 should be evicted", File(pathB).exists())
+        assertFalse("Empty evicted conversation directory conv-b should be pruned", File(root, "conv-b").exists())
+        assertNull(store.resolveExistingPath(pathB))
+        assertTrue("Recently read clip conv-a/m1 must survive LRU eviction", File(pathA).exists())
+        assertTrue("Newly written clip conv-c/m3 must survive LRU eviction", File(pathC).exists())
+        assertEquals(pathA, store.resolveExistingPath(pathA))
+        assertEquals(pathC, store.resolveExistingPath(pathC))
+
+        // deleteConversationAudio purges only the target conversation.
+        store.deleteConversationAudio("conv-a")
+        assertFalse(File(pathA).exists())
+        assertFalse(File(root, "conv-a").exists())
+        assertTrue(File(pathC).exists())
+
+        // clearAll removes remaining cache cleanly.
+        store.clearAll()
+        assertFalse(File(pathC).exists())
     }
 
     // --- AndroidAudioPlayer tests ---
@@ -140,6 +285,8 @@ class PcmWavCodecAndAudioLayerTest {
         var pausedCount: Int = 0
         var resumedCount: Int = 0
         var stoppedAndReleased: Boolean = false
+        var lastVolume: Float = 1.0f
+        val volumeHistory = mutableListOf<Float>()
         var onCompletionCallback: (() -> Unit)? = null
         var onErrorCallback: ((Int, Int) -> Unit)? = null
 
@@ -172,9 +319,66 @@ class PcmWavCodecAndAudioLayerTest {
             resumedCount += 1
         }
 
+        override fun setVolume(volume: Float) {
+            lastVolume = volume
+            volumeHistory += volume
+        }
+
         override fun stopAndRelease() {
             isPlaying = false
             stoppedAndReleased = true
+        }
+    }
+
+    private class FakeAudioSessionController(
+        var grantFocus: Boolean = true,
+    ) : AudioSessionController {
+        var activeCallbacks: AudioSessionCallbacks? = null
+        var focusRequestCount: Int = 0
+        var focusAbandonCount: Int = 0
+        var noisyRegisterCount: Int = 0
+        var noisyUnregisterCount: Int = 0
+        var hasActiveFocus: Boolean = false
+        var isNoisyRegistered: Boolean = false
+
+        override fun requestAudioFocus(callbacks: AudioSessionCallbacks): Boolean {
+            focusRequestCount += 1
+            if (!grantFocus) return false
+            activeCallbacks = callbacks
+            hasActiveFocus = true
+            return true
+        }
+
+        override fun abandonAudioFocus() {
+            if (hasActiveFocus) {
+                hasActiveFocus = false
+                focusAbandonCount += 1
+            }
+        }
+
+        override fun registerBecomingNoisyReceiver(callbacks: AudioSessionCallbacks) {
+            activeCallbacks = callbacks
+            if (!isNoisyRegistered) {
+                isNoisyRegistered = true
+                noisyRegisterCount += 1
+            }
+        }
+
+        override fun unregisterBecomingNoisyReceiver() {
+            if (isNoisyRegistered) {
+                isNoisyRegistered = false
+                noisyUnregisterCount += 1
+            }
+        }
+
+        fun dispatchFocusChange(focusChange: Int) {
+            activeCallbacks?.onAudioFocusChange(focusChange)
+        }
+
+        fun dispatchBecomingNoisy() {
+            if (isNoisyRegistered) {
+                activeCallbacks?.onBecomingNoisy()
+            }
         }
     }
 
@@ -319,6 +523,171 @@ class PcmWavCodecAndAudioLayerTest {
 
         completionPlayer.release()
         errorPlayer.release()
+    }
+
+    @Test
+    fun audioPlayerHandlesAudioFocusLossTransientAndDuckingRestore() = runTest {
+        val engines = mutableListOf<FakeMediaPlayerEngine>()
+        val fakeSession = FakeAudioSessionController()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val player = AndroidAudioPlayer(
+            tempDir = tempFolder.newFolder("focus_tmp"),
+            engineFactory = { FakeMediaPlayerEngine().also { engines += it } },
+            stateDispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            progressPollIntervalMs = 0L,
+            sessionController = fakeSession,
+        )
+
+        val clipFile = File(tempFolder.root, "focus_clip.wav").apply {
+            writeBytes(PcmWavCodec.wrapPcmAsWav(byteArrayOf(1, 2, 3, 4), 24_000))
+        }
+
+        assertTrue(player.playFile("msg-focus", clipFile.absolutePath, "Charon").isSuccess)
+        assertTrue(player.state.value is SpeechAudioState.Playing)
+        assertEquals(1, fakeSession.focusRequestCount)
+        assertTrue(fakeSession.hasActiveFocus)
+        assertTrue(fakeSession.isNoisyRegistered)
+        assertEquals(AndroidAudioPlayer.NORMAL_VOLUME, engines.last().lastVolume, 0.001f)
+
+        // 1. AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> lowers volume to 0.25f while staying Playing.
+        fakeSession.dispatchFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertTrue(player.state.value is SpeechAudioState.Playing)
+        assertEquals(AndroidAudioPlayer.DUCKED_VOLUME, engines.last().lastVolume, 0.001f)
+        assertTrue(fakeSession.hasActiveFocus)
+        assertTrue(fakeSession.isNoisyRegistered)
+
+        // 2. AUDIOFOCUS_GAIN -> restores volume to 1.0f.
+        fakeSession.dispatchFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        assertTrue(player.state.value is SpeechAudioState.Playing)
+        assertEquals(AndroidAudioPlayer.NORMAL_VOLUME, engines.last().lastVolume, 0.001f)
+
+        // 3. AUDIOFOCUS_LOSS_TRANSIENT -> pauses playback & unregisters noisy receiver, keeping focus listener alive.
+        fakeSession.dispatchFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertTrue(player.state.value is SpeechAudioState.Paused)
+        assertEquals(1, engines.last().pausedCount)
+        assertFalse(fakeSession.isNoisyRegistered)
+        assertTrue("Transient focus loss should retain focus listener until GAIN or LOSS/stop", fakeSession.hasActiveFocus)
+
+        // 4. Resume re-acquires focus & re-registers noisy receiver cleanly.
+        player.resume()
+        assertTrue(player.state.value is SpeechAudioState.Playing)
+        assertTrue(fakeSession.hasActiveFocus)
+        assertTrue(fakeSession.isNoisyRegistered)
+        assertEquals(AndroidAudioPlayer.NORMAL_VOLUME, engines.last().lastVolume, 0.001f)
+
+        // 5. AUDIOFOCUS_LOSS -> pauses playback, unregisters noisy receiver, AND abandons focus.
+        fakeSession.dispatchFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertTrue(player.state.value is SpeechAudioState.Paused)
+        assertEquals(2, engines.last().pausedCount)
+        assertFalse(fakeSession.isNoisyRegistered)
+        assertFalse(fakeSession.hasActiveFocus)
+        assertEquals(1, fakeSession.focusAbandonCount)
+
+        // 6. Playing again then completing abandons focus and unregisters noisy receiver cleanly.
+        assertTrue(player.playFile("msg-focus-2", clipFile.absolutePath, "Gacrux").isSuccess)
+        assertTrue(fakeSession.hasActiveFocus)
+        assertTrue(fakeSession.isNoisyRegistered)
+        engines.last().onCompletionCallback?.invoke()
+        assertEquals(SpeechAudioState.Idle, player.state.value)
+        assertFalse(fakeSession.hasActiveFocus)
+        assertFalse(fakeSession.isNoisyRegistered)
+
+        // 7. Error callback also abandons focus and unregisters noisy receiver cleanly.
+        assertTrue(player.playFile("msg-focus-err", clipFile.absolutePath, "Gacrux").isSuccess)
+        assertTrue(fakeSession.hasActiveFocus)
+        assertTrue(fakeSession.isNoisyRegistered)
+        engines.last().onErrorCallback?.invoke(1, -1004)
+        assertTrue(player.state.value is SpeechAudioState.Error)
+        assertFalse(fakeSession.hasActiveFocus)
+        assertFalse(fakeSession.isNoisyRegistered)
+
+        player.release()
+    }
+
+    @Test
+    fun audioPlayerPausesImmediatelyOnBecomingNoisyAndUnregistersReceiverSafely() = runTest {
+        val engines = mutableListOf<FakeMediaPlayerEngine>()
+        val fakeSession = FakeAudioSessionController()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val player = AndroidAudioPlayer(
+            tempDir = tempFolder.newFolder("noisy_tmp"),
+            engineFactory = { FakeMediaPlayerEngine().also { engines += it } },
+            stateDispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            progressPollIntervalMs = 0L,
+            sessionController = fakeSession,
+        )
+
+        val clipFile = File(tempFolder.root, "noisy_clip.wav").apply {
+            writeBytes(PcmWavCodec.wrapPcmAsWav(byteArrayOf(7, 8, 9, 10), 24_000))
+        }
+
+        assertTrue(player.playFile("msg-noisy", clipFile.absolutePath, "Charon").isSuccess)
+        assertTrue(player.state.value is SpeechAudioState.Playing)
+        assertTrue(fakeSession.isNoisyRegistered)
+        assertEquals(1, fakeSession.noisyRegisterCount)
+
+        // Headphone/Bluetooth unplug broadcast arrives while playing -> immediate pause + unregister + abandon focus!
+        fakeSession.dispatchBecomingNoisy()
+        assertTrue(player.state.value is SpeechAudioState.Paused)
+        assertEquals(1, engines.last().pausedCount)
+        assertFalse(fakeSession.isNoisyRegistered)
+        assertEquals(1, fakeSession.noisyUnregisterCount)
+        assertFalse(fakeSession.hasActiveFocus)
+
+        // Subsequent stop + release are safe against double-unregister and double-abandon.
+        player.stop()
+        player.release()
+        assertEquals(1, fakeSession.noisyUnregisterCount)
+        assertEquals(1, fakeSession.focusAbandonCount)
+    }
+
+    @Test
+    fun audioPlayerSweepsStaleTempPlaybackFilesOnInitWithoutDeletingUnrelatedFiles() = runTest {
+        val tempDir = tempFolder.newFolder("sweep_tmp")
+        val staleWav = File(tempDir, "${AndroidAudioPlayer.TEMP_FILE_PREFIX}old_1.wav").apply {
+            writeBytes(byteArrayOf(1, 2, 3, 4))
+        }
+        val staleMp3 = File(tempDir, "${AndroidAudioPlayer.TEMP_FILE_PREFIX}old_2.mp3").apply {
+            writeBytes(byteArrayOf(5, 6, 7, 8))
+        }
+        val unrelated = File(tempDir, "keep_other_file.wav").apply {
+            writeBytes(byteArrayOf(9, 10, 11, 12))
+        }
+
+        val engines = mutableListOf<FakeMediaPlayerEngine>()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val player = AndroidAudioPlayer(
+            tempDir = tempDir,
+            engineFactory = { FakeMediaPlayerEngine().also { engines += it } },
+            stateDispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            progressPollIntervalMs = 0L,
+        )
+
+        assertFalse("Stale memories_play_*.wav should be swept on init", staleWav.exists())
+        assertFalse("Stale memories_play_*.mp3 should be swept on init", staleMp3.exists())
+        assertTrue("Unrelated files in tempDir must not be deleted", unrelated.exists())
+
+        // New play() uses the memories_play_ prefix and cleans up after stop().
+        val clip = SynthesizedAudio(
+            audioBytes = PcmWavCodec.wrapPcmAsWav(byteArrayOf(1, 2, 3, 4), 24_000),
+            mimeType = "audio/wav",
+            sampleRateHz = 24_000,
+            voiceNameUsed = "Charon",
+            ttsModelUsed = "gemini-3.8-flash-lite-tts",
+            voiceSeedUsed = 77,
+            isWavEncoded = true,
+        )
+        assertTrue(player.play("msg-new", clip).isSuccess)
+        val createdTemp = File(engines.single().preparedFilePath!!)
+        assertTrue(createdTemp.name.startsWith(AndroidAudioPlayer.TEMP_FILE_PREFIX))
+        assertTrue(createdTemp.exists())
+
+        player.stop()
+        assertFalse(createdTemp.exists())
+        player.release()
     }
 
     @Test

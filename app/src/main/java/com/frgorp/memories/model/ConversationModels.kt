@@ -29,6 +29,7 @@ data class ChatMessage(
     val speakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
     val speakerDisplayName: String = "",
     val speakerCreatorId: String? = null,
+    val spokenText: String? = null,
 )
 
 /**

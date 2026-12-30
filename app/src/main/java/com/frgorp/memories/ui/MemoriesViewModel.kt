@@ -28,15 +28,13 @@ import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SpeechAudioState
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.SyncableSettings
-import com.frgorp.memories.model.SynthesizedAudio
 import com.frgorp.memories.model.VoiceGender
 import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -44,12 +42,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.time.Instant
 import java.util.UUID
 
@@ -139,6 +133,9 @@ data class MemoriesUiState(
     val pendingCustomWorkPrefill: CustomWorkPrefill? = null,
     val isbnLookupState: IsbnLookupUiState = IsbnLookupUiState.Idle,
     val chatError: String? = null,
+    val chatErrorRequiresSettings: Boolean = false,
+    val hasEffectiveGeminiApiKey: Boolean = false,
+    val returnToChatConversationId: String? = null,
     val infoMessage: String? = null,
     val authError: String? = null,
     val isAuthBusy: Boolean = false,
@@ -173,13 +170,17 @@ private data class LocalTransientState(
     val destination: MemoriesDestination = MemoriesDestination.Library,
     val libraryFilter: LibraryFilter = LibraryFilter.ALL,
     val libraryIsbnQuery: String = "",
-    val composerText: String = "",
-    val isGeneratingReply: Boolean = false,
-    val pendingClubTargetIds: List<String> = emptyList(),
+    val composerDraftsByConversation: Map<String, String> = emptyMap(),
+    val generatingConversationId: String? = null,
+    val generatingConversationIds: Set<String> = emptySet(),
+    val pendingClubTargetsByConversation: Map<String, List<String>> = emptyMap(),
     val isDesigningVoice: Boolean = false,
     val pendingCustomWorkPrefill: CustomWorkPrefill? = null,
     val isbnLookupState: IsbnLookupUiState = IsbnLookupUiState.Idle,
     val chatError: String? = null,
+    val chatErrorConversationId: String? = null,
+    val chatErrorRequiresSettings: Boolean = false,
+    val settingsReturnConversationId: String? = null,
     val infoMessage: String? = null,
     val authError: String? = null,
     val isAuthBusy: Boolean = false,
@@ -191,13 +192,17 @@ private data class LocalTransientState(
 class MemoriesViewModel(
     private val container: AppContainer,
     private val onRequestGoogleIdToken: (suspend (String) -> Result<String>)? = null,
-    private val audioCacheDir: File? = null,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     private val transient = MutableStateFlow(LocalTransientState())
+    private var activeChatJob: Job? = null
+    private val activeChatJobs = mutableMapOf<String, Job>()
+    private val activeChatJobTokens = mutableMapOf<String, Long>()
+    private var nextChatJobToken: Long = 0L
+    private val lastFailedClubTargetsByConversation = mutableMapOf<String, List<String>>()
     private var activeTtsJob: Job? = null
     private var currentQueueItemJob: Job? = null
+    private var activeAudioConversationId: String? = null
     private var audioQueueGeneration: Long = 0L
     private var skipCurrentQueueItemRequested: Boolean = false
     private var activeIsbnLookupJob: Job? = null
@@ -229,6 +234,34 @@ class MemoriesViewModel(
         val activeConv = (core.local.destination as? MemoriesDestination.Chat)?.let { chatDest ->
             core.conversations.firstOrNull { it.id == chatDest.conversationId }
         }
+        val activeConvId = activeConv?.id
+        val isGeneratingForActive = activeConvId != null && (
+            activeConvId in core.local.generatingConversationIds ||
+                core.local.generatingConversationId == activeConvId
+            )
+        val pendingClubTargetsForActive = if (isGeneratingForActive) {
+            core.local.pendingClubTargetsByConversation[activeConvId].orEmpty()
+        } else {
+            emptyList()
+        }
+        val hasEffectiveApiKey = core.settings.geminiApiKey
+            .ifBlank { container.defaultGeminiApiKey }
+            .isNotBlank()
+        val isChatErrorForActive = activeConvId != null && (
+            core.local.chatErrorConversationId == null ||
+                core.local.chatErrorConversationId == activeConvId
+            )
+        val activeChatError = if (isChatErrorForActive) core.local.chatError else null
+        val activeChatErrorRequiresSettings =
+            isChatErrorForActive && !activeChatError.isNullOrBlank() && core.local.chatErrorRequiresSettings
+        val activeComposerText = if (activeConvId != null) {
+            core.local.composerDraftsByConversation[activeConvId].orEmpty()
+        } else {
+            ""
+        }
+        val validReturnToChatId = core.local.settingsReturnConversationId?.takeIf { retId ->
+            core.conversations.any { it.id == retId }
+        }
         val effectiveAudioState = core.local.localAudioOverride ?: services.audioState
         val effectiveVoiceState = core.local.localVoiceError ?: services.voiceState
 
@@ -248,13 +281,16 @@ class MemoriesViewModel(
             audioQueueState = core.local.audioQueueState,
             voiceInputState = effectiveVoiceState,
             isVoiceRecognizerAvailable = container.voiceRecognizer.isAvailable,
-            composerText = core.local.composerText,
-            isGeneratingReply = core.local.isGeneratingReply,
-            pendingClubTargetIds = core.local.pendingClubTargetIds,
+            composerText = activeComposerText,
+            isGeneratingReply = isGeneratingForActive,
+            pendingClubTargetIds = pendingClubTargetsForActive,
             isDesigningVoice = core.local.isDesigningVoice,
             pendingCustomWorkPrefill = core.local.pendingCustomWorkPrefill,
             isbnLookupState = core.local.isbnLookupState,
-            chatError = core.local.chatError,
+            chatError = activeChatError,
+            chatErrorRequiresSettings = activeChatErrorRequiresSettings,
+            hasEffectiveGeminiApiKey = hasEffectiveApiKey,
+            returnToChatConversationId = validReturnToChatId,
             infoMessage = core.local.infoMessage,
             authError = core.local.authError,
             isAuthBusy = core.local.isAuthBusy,
@@ -272,6 +308,9 @@ class MemoriesViewModel(
             audioState = container.audioPlayer.state.value,
             voiceInputState = container.voiceRecognizer.state.value,
             isVoiceRecognizerAvailable = container.voiceRecognizer.isAvailable,
+            hasEffectiveGeminiApiKey = container.settingsRepository.settings.value.geminiApiKey
+                .ifBlank { container.defaultGeminiApiKey }
+                .isNotBlank(),
         ),
     )
 
@@ -312,8 +351,16 @@ class MemoriesViewModel(
     private fun observeAudioPlayerReset() {
         viewModelScope.launch {
             container.audioPlayer.state.collect { playerState ->
-                if (playerState is SpeechAudioState.Playing || playerState is SpeechAudioState.Paused) {
-                    transient.update { it.copy(localAudioOverride = null) }
+                when (playerState) {
+                    is SpeechAudioState.Playing,
+                    is SpeechAudioState.Paused,
+                    -> transient.update { it.copy(localAudioOverride = null) }
+                    is SpeechAudioState.Idle -> {
+                        if (!transient.value.audioQueueState.isQueueActive && activeTtsJob?.isActive != true) {
+                            activeAudioConversationId = null
+                        }
+                    }
+                    else -> Unit
                 }
             }
         }
@@ -326,7 +373,7 @@ class MemoriesViewModel(
         transient.update {
             it.copy(
                 destination = MemoriesDestination.Library,
-                chatError = null,
+                settingsReturnConversationId = null,
                 localVoiceError = null,
             )
         }
@@ -334,12 +381,34 @@ class MemoriesViewModel(
 
     fun navigateToSettings() {
         stopActiveVoiceCapture()
-        transient.update {
-            it.copy(
+        transient.update { current ->
+            val returnChatId = (current.destination as? MemoriesDestination.Chat)?.conversationId
+                ?: current.settingsReturnConversationId
+            current.copy(
                 destination = MemoriesDestination.Settings,
+                settingsReturnConversationId = returnChatId,
                 authError = null,
                 localVoiceError = null,
             )
+        }
+    }
+
+    fun returnFromSettingsToChat() {
+        val returnChatId = transient.value.settingsReturnConversationId
+        if (
+            returnChatId != null &&
+            container.conversationRepository.conversations.value.any { it.id == returnChatId }
+        ) {
+            stopActiveVoiceCapture()
+            transient.update {
+                it.copy(
+                    destination = MemoriesDestination.Chat(returnChatId),
+                    settingsReturnConversationId = null,
+                    localVoiceError = null,
+                )
+            }
+        } else {
+            navigateToLibrary()
         }
     }
 
@@ -348,8 +417,7 @@ class MemoriesViewModel(
         transient.update {
             it.copy(
                 destination = MemoriesDestination.Chat(conversationId),
-                composerText = "",
-                chatError = null,
+                settingsReturnConversationId = null,
                 localVoiceError = null,
             )
         }
@@ -362,7 +430,15 @@ class MemoriesViewModel(
                 true
             }
             MemoriesDestination.Settings -> {
-                navigateToLibrary()
+                val returnChatId = transient.value.settingsReturnConversationId
+                if (
+                    returnChatId != null &&
+                    container.conversationRepository.conversations.value.any { it.id == returnChatId }
+                ) {
+                    returnFromSettingsToChat()
+                } else {
+                    navigateToLibrary()
+                }
                 true
             }
             MemoriesDestination.Library -> false
@@ -397,8 +473,7 @@ class MemoriesViewModel(
             transient.update {
                 it.copy(
                     destination = MemoriesDestination.Chat(existingConversation.id),
-                    composerText = "",
-                    chatError = null,
+                    settingsReturnConversationId = null,
                     localVoiceError = null,
                     infoMessage = "Opened ${existingConversation.work.title} (ISBN ${IsbnUtils.formatIsbnDisplay(normalized)}).",
                 )
@@ -506,7 +581,13 @@ class MemoriesViewModel(
     }
 
     fun dismissChatError() {
-        transient.update { it.copy(chatError = null) }
+        transient.update {
+            it.copy(
+                chatError = null,
+                chatErrorConversationId = null,
+                chatErrorRequiresSettings = false,
+            )
+        }
     }
 
     fun dismissAuthError() {
@@ -553,8 +634,7 @@ class MemoriesViewModel(
             transient.update {
                 it.copy(
                     destination = MemoriesDestination.Chat(conversation.id),
-                    composerText = "",
-                    chatError = null,
+                    settingsReturnConversationId = null,
                     localVoiceError = null,
                     infoMessage = bannerMessage ?: it.infoMessage,
                 )
@@ -646,8 +726,7 @@ class MemoriesViewModel(
             transient.update {
                 it.copy(
                     destination = MemoriesDestination.Chat(conversation.id),
-                    composerText = "",
-                    chatError = null,
+                    settingsReturnConversationId = null,
                     localVoiceError = null,
                 )
             }
@@ -721,8 +800,7 @@ class MemoriesViewModel(
             transient.update {
                 it.copy(
                     destination = MemoriesDestination.Chat(conversation.id),
-                    composerText = "",
-                    chatError = null,
+                    settingsReturnConversationId = null,
                     localVoiceError = null,
                 )
             }
@@ -816,11 +894,44 @@ class MemoriesViewModel(
     }
 
     fun deleteConversation(conversationId: String) {
+        val convToDelete = container.conversationRepository.conversations.value
+            .firstOrNull { it.id == conversationId }
+        val currentAudioMessageId = when (val audio = uiState.value.audioState) {
+            is SpeechAudioState.Synthesizing -> audio.messageId
+            is SpeechAudioState.Playing -> audio.messageId
+            is SpeechAudioState.Paused -> audio.messageId
+            is SpeechAudioState.Error -> audio.messageId
+            SpeechAudioState.Idle -> null
+        }
+        val isAudioActiveForConversation = activeAudioConversationId == conversationId ||
+            transient.value.audioQueueState.activeConversationId == conversationId ||
+            (currentAudioMessageId != null && convToDelete?.messages?.any { it.id == currentAudioMessageId } == true)
+        if (isAudioActiveForConversation) {
+            stopAudioPlayback()
+        }
+        if (
+            conversationId in transient.value.generatingConversationIds ||
+            transient.value.generatingConversationId == conversationId ||
+            activeChatJobs.containsKey(conversationId)
+        ) {
+            cancelGeneratingReply(conversationId)
+        }
+        lastFailedClubTargetsByConversation.remove(conversationId)
+        transient.update { state ->
+            state.copy(
+                composerDraftsByConversation = state.composerDraftsByConversation - conversationId,
+                chatError = if (state.chatErrorConversationId == conversationId) null else state.chatError,
+                chatErrorConversationId = if (state.chatErrorConversationId == conversationId) null else state.chatErrorConversationId,
+                chatErrorRequiresSettings = if (state.chatErrorConversationId == conversationId) false else state.chatErrorRequiresSettings,
+                settingsReturnConversationId = if (state.settingsReturnConversationId == conversationId) null else state.settingsReturnConversationId,
+            )
+        }
         viewModelScope.launch {
             if ((transient.value.destination as? MemoriesDestination.Chat)?.conversationId == conversationId) {
                 navigateToLibrary()
             }
             container.conversationRepository.deleteConversation(conversationId)
+            container.audioCache.deleteConversationAudio(conversationId)
             triggerBackgroundConversationSync()
         }
     }
@@ -828,7 +939,14 @@ class MemoriesViewModel(
     // --- Chat & Context Pinning ---
 
     fun updateComposerText(text: String) {
-        transient.update { it.copy(composerText = text, localVoiceError = null) }
+        val conversationId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
+            ?: return
+        transient.update {
+            it.copy(
+                composerDraftsByConversation = it.composerDraftsByConversation + (conversationId to text),
+                localVoiceError = null,
+            )
+        }
     }
 
     /**
@@ -982,228 +1100,432 @@ class MemoriesViewModel(
     ) {
         val conversationId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
             ?: return
-        val rawText = overrideText ?: transient.value.composerText
+        val rawText = overrideText ?: transient.value.composerDraftsByConversation[conversationId].orEmpty()
         val trimmed = rawText.trim()
-        if (trimmed.isEmpty() || transient.value.isGeneratingReply) return
+        if (trimmed.isEmpty() || conversationId in transient.value.generatingConversationIds) return
 
         stopActiveVoiceCapture()
 
-        viewModelScope.launch {
-            val currentConversation = container.conversationRepository.conversations.value
-                .firstOrNull { it.id == conversationId } ?: return@launch
-            val settings = container.settingsRepository.settings.value
-            val effectiveApiKey = settings.geminiApiKey.ifBlank { container.defaultGeminiApiKey }
-            val pinnedRef = currentConversation.work.activeReference?.takeUnless { it.isEmpty }
+        launchChatTurn(
+            conversationId = conversationId,
+            userText = trimmed,
+            appendUserMessage = true,
+            clearComposer = overrideText == null,
+            overridePerspective = overridePerspective,
+            overrideClubTargetIds = overrideClubTargetIds,
+            explicitContextReference = null,
+        )
+    }
 
-            if (currentConversation.isBookClub) {
-                val targetParticipantIds = when {
-                    !overrideClubTargetIds.isNullOrEmpty() -> overrideClubTargetIds
-                        .distinct()
-                        .filter { currentConversation.participantById(it) != null }
-                    currentConversation.activeClubSpeakerId != null -> listOfNotNull(
-                        currentConversation.participantById(currentConversation.activeClubSpeakerId)?.id,
+    /**
+     * Cancels an in-flight Gemini reply for the active conversation (or [conversationId] if specified),
+     * supporting both 1-on-1 chats and Book Club roundtable calls cleanly.
+     */
+    fun cancelGeneratingReply(conversationId: String? = null) {
+        val targetId = conversationId
+            ?: (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
+            ?: transient.value.generatingConversationId
+            ?: return
+        val job = activeChatJobs.remove(targetId)
+        activeChatJobTokens.remove(targetId)
+        if (job != null) {
+            if (activeChatJob === job) {
+                activeChatJob = activeChatJobs.values.lastOrNull()
+            }
+            job.cancel()
+        } else if (transient.value.generatingConversationId == targetId) {
+            activeChatJob?.cancel()
+            activeChatJob = activeChatJobs.values.lastOrNull()
+        }
+        transient.update { state ->
+            val nextIds = state.generatingConversationIds - targetId
+            state.copy(
+                generatingConversationIds = nextIds,
+                generatingConversationId = nextIds.lastOrNull(),
+                pendingClubTargetsByConversation = state.pendingClubTargetsByConversation - targetId,
+            )
+        }
+    }
+
+    /**
+     * Retries the trailing failed [MessageRole.USER] message in the active conversation
+     * (1-on-1 or Book Club) without duplicating the user bubble.
+     */
+    fun retryLastFailedTurn() {
+        val conversationId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
+            ?: return
+        if (conversationId in transient.value.generatingConversationIds) return
+        val currentConversation = container.conversationRepository.conversations.value
+            .firstOrNull { it.id == conversationId } ?: return
+        val lastMessage = currentConversation.messages.lastOrNull() ?: return
+        if (lastMessage.role != MessageRole.USER) return
+        val trimmed = lastMessage.text.trim()
+        if (trimmed.isEmpty()) return
+
+        stopActiveVoiceCapture()
+
+        launchChatTurn(
+            conversationId = conversationId,
+            userText = trimmed,
+            appendUserMessage = false,
+            clearComposer = false,
+            overridePerspective = if (currentConversation.isBookClub) null else lastMessage.speakerPerspective,
+            overrideClubTargetIds = if (currentConversation.isBookClub) {
+                lastFailedClubTargetsByConversation[conversationId]
+            } else {
+                null
+            },
+            explicitContextReference = lastMessage.contextReference
+                ?: currentConversation.work.activeReference?.takeUnless { it.isEmpty },
+        )
+    }
+
+    private fun launchChatTurn(
+        conversationId: String,
+        userText: String,
+        appendUserMessage: Boolean,
+        clearComposer: Boolean,
+        overridePerspective: SpeakerPerspective?,
+        overrideClubTargetIds: List<String>?,
+        explicitContextReference: ContextReference?,
+    ) {
+        val jobToken = ++nextChatJobToken
+        activeChatJobTokens[conversationId] = jobToken
+
+        lateinit var launchedJob: Job
+        launchedJob = viewModelScope.launch {
+            try {
+                val currentConversation = container.conversationRepository.conversations.value
+                    .firstOrNull { it.id == conversationId } ?: return@launch
+                val settings = container.settingsRepository.settings.value
+                val effectiveApiKey = settings.geminiApiKey.ifBlank { container.defaultGeminiApiKey }
+                val pinnedRef = explicitContextReference
+                    ?: currentConversation.work.activeReference?.takeUnless { it.isEmpty }
+
+                if (currentConversation.isBookClub) {
+                    val targetParticipantIds = when {
+                        !overrideClubTargetIds.isNullOrEmpty() -> overrideClubTargetIds
+                            .distinct()
+                            .filter { currentConversation.participantById(it) != null }
+                        currentConversation.activeClubSpeakerId != null -> listOfNotNull(
+                            currentConversation.participantById(currentConversation.activeClubSpeakerId)?.id,
+                        )
+                        else -> currentConversation.clubParticipants.map { it.id }
+                    }.ifEmpty { currentConversation.clubParticipants.map { it.id } }
+
+                    lastFailedClubTargetsByConversation[conversationId] = targetParticipantIds
+
+                    val conversationForCall = if (appendUserMessage) {
+                        val userMsg = ChatMessage(
+                            id = UUID.randomUUID().toString(),
+                            role = MessageRole.USER,
+                            text = userText,
+                            createdAtEpochMs = System.currentTimeMillis(),
+                            contextReference = pinnedRef,
+                            speakerPerspective = SpeakerPerspective.CREATOR,
+                        )
+                        container.conversationRepository
+                            .appendMessage(conversationId, userMsg) ?: currentConversation
+                    } else {
+                        currentConversation
+                    }
+
+                    transient.update { state ->
+                        val clearThisError = state.chatErrorConversationId == null ||
+                            state.chatErrorConversationId == conversationId
+                        state.copy(
+                            composerDraftsByConversation = if (clearComposer) {
+                                state.composerDraftsByConversation - conversationId
+                            } else {
+                                state.composerDraftsByConversation
+                            },
+                            generatingConversationIds = state.generatingConversationIds + conversationId,
+                            generatingConversationId = conversationId,
+                            pendingClubTargetsByConversation = state.pendingClubTargetsByConversation +
+                                (conversationId to targetParticipantIds),
+                            chatError = if (clearThisError) null else state.chatError,
+                            chatErrorConversationId = if (clearThisError) null else state.chatErrorConversationId,
+                            chatErrorRequiresSettings = if (clearThisError) false else state.chatErrorRequiresSettings,
+                            localVoiceError = null,
+                        )
+                    }
+
+                    val resolvedLanguage = LanguageCatalog.resolveResponseLanguage(
+                        work = conversationForCall.work,
+                        creator = conversationForCall.creator,
+                        settings = settings,
+                        conversationOverride = conversationForCall.responseLanguageOverride,
                     )
-                    else -> currentConversation.clubParticipants.map { it.id }
-                }.ifEmpty { currentConversation.clubParticipants.map { it.id } }
 
-                val userMsg = ChatMessage(
-                    id = UUID.randomUUID().toString(),
-                    role = MessageRole.USER,
-                    text = trimmed,
-                    createdAtEpochMs = System.currentTimeMillis(),
-                    contextReference = pinnedRef,
-                    speakerPerspective = SpeakerPerspective.CREATOR,
-                )
-                val conversationWithUserMsg = container.conversationRepository
-                    .appendMessage(conversationId, userMsg) ?: currentConversation
+                    val clubReplyResult = container.creatorChatService.generateBookClubReplies(
+                        conversation = conversationForCall,
+                        userMessage = userText,
+                        targetParticipantIds = targetParticipantIds,
+                        contextReference = pinnedRef,
+                        apiKey = effectiveApiKey,
+                        chatModel = settings.chatModel,
+                        strictPrimarySourceMode = settings.strictPrimarySourceMode,
+                        resolvedLanguage = resolvedLanguage,
+                    )
 
-                transient.update {
-                    it.copy(
-                        composerText = if (overrideText == null) "" else it.composerText,
-                        isGeneratingReply = true,
-                        pendingClubTargetIds = targetParticipantIds,
-                        chatError = null,
+                    if (!isActive || activeChatJobTokens[conversationId] != jobToken) {
+                        return@launch
+                    }
+
+                    clubReplyResult.fold(
+                        onSuccess = { turns ->
+                            if (!isActive || activeChatJobTokens[conversationId] != jobToken) {
+                                return@fold
+                            }
+                            if (turns.isEmpty()) {
+                                clearGeneratingStateFor(
+                                    conversationId = conversationId,
+                                    error = "No salon responses were returned by Gemini.",
+                                    requiresSettings = false,
+                                )
+                                return@fold
+                            }
+                            val baseTimestamp = System.currentTimeMillis()
+                            val generatedMessages = turns.mapIndexed { index, turn ->
+                                val participant = currentConversation.participantById(turn.participantId)
+                                ChatMessage(
+                                    id = UUID.randomUUID().toString(),
+                                    role = MessageRole.CREATOR,
+                                    text = turn.reply.replyText,
+                                    createdAtEpochMs = baseTimestamp + index,
+                                    contextReference = pinnedRef,
+                                    citations = turn.reply.citations,
+                                    reasoningNote = turn.reply.reasoningNote,
+                                    speakerPerspective = SpeakerPerspective.CREATOR,
+                                    speakerDisplayName = turn.speakerName.ifBlank {
+                                        participant?.name ?: currentConversation.creator.name
+                                    },
+                                    speakerCreatorId = participant?.id ?: turn.participantId,
+                                    spokenText = turn.reply.spokenText?.takeIf { it.isNotBlank() },
+                                )
+                            }
+                            for (msg in generatedMessages) {
+                                container.conversationRepository.appendMessage(conversationId, msg)
+                            }
+                            lastFailedClubTargetsByConversation.remove(conversationId)
+                            clearGeneratingStateFor(
+                                conversationId = conversationId,
+                                error = null,
+                                requiresSettings = false,
+                            )
+                            val stillViewing =
+                                (transient.value.destination as? MemoriesDestination.Chat)?.conversationId == conversationId
+                            if (settings.autoSpeakReplies && stillViewing) {
+                                speakMessageQueue(
+                                    conversationId = conversationId,
+                                    messages = generatedMessages,
+                                    resolvedLanguageOverride = resolvedLanguage,
+                                )
+                            }
+                            triggerBackgroundConversationSync()
+                        },
+                        onFailure = { error ->
+                            if (
+                                !isActive ||
+                                activeChatJobTokens[conversationId] != jobToken ||
+                                error is CancellationException ||
+                                error.cause is CancellationException
+                            ) {
+                                return@fold
+                            }
+                            clearGeneratingStateFor(
+                                conversationId = conversationId,
+                                error = error.message ?: "Unable to generate Book Club responses right now.",
+                                requiresSettings = isApiKeyError(error),
+                            )
+                        },
+                    )
+                    return@launch
+                }
+
+                val requestedPerspective = overridePerspective ?: currentConversation.activeSpeakerPerspective
+                val effectivePerspective = if (
+                    requestedPerspective == SpeakerPerspective.TRANSLATOR &&
+                    currentConversation.supportsTranslatorPerspective
+                ) {
+                    SpeakerPerspective.TRANSLATOR
+                } else {
+                    SpeakerPerspective.CREATOR
+                }
+
+                if (effectivePerspective != currentConversation.activeSpeakerPerspective) {
+                    container.conversationRepository.updateActiveSpeakerPerspective(
+                        conversationId = conversationId,
+                        perspective = effectivePerspective,
+                    )
+                }
+
+                val conversationForCall = if (appendUserMessage) {
+                    val userMsg = ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        role = MessageRole.USER,
+                        text = userText,
+                        createdAtEpochMs = System.currentTimeMillis(),
+                        contextReference = pinnedRef,
+                        speakerPerspective = effectivePerspective,
+                    )
+                    container.conversationRepository
+                        .appendMessage(conversationId, userMsg) ?: currentConversation
+                } else {
+                    currentConversation
+                }
+
+                transient.update { state ->
+                    val clearThisError = state.chatErrorConversationId == null ||
+                        state.chatErrorConversationId == conversationId
+                    state.copy(
+                        composerDraftsByConversation = if (clearComposer) {
+                            state.composerDraftsByConversation - conversationId
+                        } else {
+                            state.composerDraftsByConversation
+                        },
+                        generatingConversationIds = state.generatingConversationIds + conversationId,
+                        generatingConversationId = conversationId,
+                        chatError = if (clearThisError) null else state.chatError,
+                        chatErrorConversationId = if (clearThisError) null else state.chatErrorConversationId,
+                        chatErrorRequiresSettings = if (clearThisError) false else state.chatErrorRequiresSettings,
                         localVoiceError = null,
                     )
                 }
 
                 val resolvedLanguage = LanguageCatalog.resolveResponseLanguage(
-                    work = conversationWithUserMsg.work,
-                    creator = conversationWithUserMsg.creator,
+                    work = conversationForCall.work,
+                    creator = conversationForCall.creator,
                     settings = settings,
-                    conversationOverride = conversationWithUserMsg.responseLanguageOverride,
+                    conversationOverride = conversationForCall.responseLanguageOverride,
                 )
 
-                val clubReplyResult = container.creatorChatService.generateBookClubReplies(
-                    conversation = conversationWithUserMsg,
-                    userMessage = trimmed,
-                    targetParticipantIds = targetParticipantIds,
+                val replyResult = container.creatorChatService.generateCreatorReply(
+                    conversation = conversationForCall,
+                    userMessage = userText,
                     contextReference = pinnedRef,
                     apiKey = effectiveApiKey,
                     chatModel = settings.chatModel,
                     strictPrimarySourceMode = settings.strictPrimarySourceMode,
+                    speakerPerspective = effectivePerspective,
                     resolvedLanguage = resolvedLanguage,
                 )
 
-                clubReplyResult.fold(
-                    onSuccess = { turns ->
-                        if (turns.isEmpty()) {
-                            transient.update {
-                                it.copy(
-                                    isGeneratingReply = false,
-                                    pendingClubTargetIds = emptyList(),
-                                    chatError = "No salon responses were returned by Gemini.",
-                                )
-                            }
+                if (!isActive || activeChatJobTokens[conversationId] != jobToken) {
+                    return@launch
+                }
+
+                replyResult.fold(
+                    onSuccess = { reply ->
+                        if (!isActive || activeChatJobTokens[conversationId] != jobToken) {
                             return@fold
                         }
-                        val baseTimestamp = System.currentTimeMillis()
-                        val generatedMessages = turns.mapIndexed { index, turn ->
-                            val participant = currentConversation.participantById(turn.participantId)
-                            ChatMessage(
-                                id = UUID.randomUUID().toString(),
-                                role = MessageRole.CREATOR,
-                                text = turn.reply.replyText,
-                                createdAtEpochMs = baseTimestamp + index,
-                                contextReference = pinnedRef,
-                                citations = turn.reply.citations,
-                                reasoningNote = turn.reply.reasoningNote,
-                                speakerPerspective = SpeakerPerspective.CREATOR,
-                                speakerDisplayName = turn.speakerName.ifBlank {
-                                    participant?.name ?: currentConversation.creator.name
-                                },
-                                speakerCreatorId = participant?.id ?: turn.participantId,
-                            )
+                        val speakerName = if (effectivePerspective == SpeakerPerspective.TRANSLATOR) {
+                            currentConversation.work.translatorName.ifBlank { "Translator" }
+                        } else {
+                            currentConversation.creator.name
                         }
-                        for (msg in generatedMessages) {
-                            container.conversationRepository.appendMessage(conversationId, msg)
-                        }
-                        transient.update {
-                            it.copy(
-                                isGeneratingReply = false,
-                                pendingClubTargetIds = emptyList(),
-                                chatError = null,
-                            )
-                        }
-                        if (settings.autoSpeakReplies) {
-                            speakMessageQueue(
+                        val creatorMsg = ChatMessage(
+                            id = UUID.randomUUID().toString(),
+                            role = MessageRole.CREATOR,
+                            text = reply.replyText,
+                            createdAtEpochMs = System.currentTimeMillis(),
+                            contextReference = pinnedRef,
+                            citations = reply.citations,
+                            reasoningNote = reply.reasoningNote,
+                            speakerPerspective = effectivePerspective,
+                            speakerDisplayName = speakerName,
+                            spokenText = reply.spokenText?.takeIf { it.isNotBlank() },
+                        )
+                        container.conversationRepository.appendMessage(conversationId, creatorMsg)
+                        clearGeneratingStateFor(
+                            conversationId = conversationId,
+                            error = null,
+                            requiresSettings = false,
+                        )
+
+                        val stillViewing =
+                            (transient.value.destination as? MemoriesDestination.Chat)?.conversationId == conversationId
+                        if (settings.autoSpeakReplies && stillViewing) {
+                            speakMessage(
                                 conversationId = conversationId,
-                                messages = generatedMessages,
+                                message = creatorMsg,
                                 resolvedLanguageOverride = resolvedLanguage,
                             )
                         }
                         triggerBackgroundConversationSync()
                     },
                     onFailure = { error ->
-                        transient.update {
-                            it.copy(
-                                isGeneratingReply = false,
-                                pendingClubTargetIds = emptyList(),
-                                chatError = error.message ?: "Unable to generate Book Club responses right now.",
-                            )
+                        if (
+                            !isActive ||
+                            activeChatJobTokens[conversationId] != jobToken ||
+                            error is CancellationException ||
+                            error.cause is CancellationException
+                        ) {
+                            return@fold
                         }
+                        clearGeneratingStateFor(
+                            conversationId = conversationId,
+                            error = error.message ?: "Unable to generate response right now.",
+                            requiresSettings = isApiKeyError(error),
+                        )
                     },
                 )
-                return@launch
-            }
-
-            val requestedPerspective = overridePerspective ?: currentConversation.activeSpeakerPerspective
-            val effectivePerspective = if (
-                requestedPerspective == SpeakerPerspective.TRANSLATOR &&
-                currentConversation.supportsTranslatorPerspective
-            ) {
-                SpeakerPerspective.TRANSLATOR
-            } else {
-                SpeakerPerspective.CREATOR
-            }
-
-            if (effectivePerspective != currentConversation.activeSpeakerPerspective) {
-                container.conversationRepository.updateActiveSpeakerPerspective(
-                    conversationId = conversationId,
-                    perspective = effectivePerspective,
-                )
-            }
-
-            val userMsg = ChatMessage(
-                id = UUID.randomUUID().toString(),
-                role = MessageRole.USER,
-                text = trimmed,
-                createdAtEpochMs = System.currentTimeMillis(),
-                contextReference = pinnedRef,
-                speakerPerspective = effectivePerspective,
-            )
-
-            val conversationWithUserMsg = container.conversationRepository
-                .appendMessage(conversationId, userMsg) ?: currentConversation
-
-            transient.update {
-                it.copy(
-                    composerText = if (overrideText == null) "" else it.composerText,
-                    isGeneratingReply = true,
-                    chatError = null,
-                    localVoiceError = null,
-                )
-            }
-
-            val resolvedLanguage = LanguageCatalog.resolveResponseLanguage(
-                work = conversationWithUserMsg.work,
-                creator = conversationWithUserMsg.creator,
-                settings = settings,
-                conversationOverride = conversationWithUserMsg.responseLanguageOverride,
-            )
-
-            val replyResult = container.creatorChatService.generateCreatorReply(
-                conversation = conversationWithUserMsg,
-                userMessage = trimmed,
-                contextReference = pinnedRef,
-                apiKey = effectiveApiKey,
-                chatModel = settings.chatModel,
-                strictPrimarySourceMode = settings.strictPrimarySourceMode,
-                speakerPerspective = effectivePerspective,
-                resolvedLanguage = resolvedLanguage,
-            )
-
-            replyResult.fold(
-                onSuccess = { reply ->
-                    val speakerName = if (effectivePerspective == SpeakerPerspective.TRANSLATOR) {
-                        currentConversation.work.translatorName.ifBlank { "Translator" }
-                    } else {
-                        currentConversation.creator.name
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (activeChatJobTokens[conversationId] == jobToken) {
+                    activeChatJobs.remove(conversationId)
+                    activeChatJobTokens.remove(conversationId)
+                    if (activeChatJob === launchedJob) {
+                        activeChatJob = activeChatJobs.values.lastOrNull()
                     }
-                    val creatorMsg = ChatMessage(
-                        id = UUID.randomUUID().toString(),
-                        role = MessageRole.CREATOR,
-                        text = reply.replyText,
-                        createdAtEpochMs = System.currentTimeMillis(),
-                        contextReference = pinnedRef,
-                        citations = reply.citations,
-                        reasoningNote = reply.reasoningNote,
-                        speakerPerspective = effectivePerspective,
-                        speakerDisplayName = speakerName,
-                    )
-                    container.conversationRepository.appendMessage(conversationId, creatorMsg)
-                    transient.update { it.copy(isGeneratingReply = false, chatError = null) }
-
-                    if (settings.autoSpeakReplies) {
-                        speakMessage(
-                            conversationId = conversationId,
-                            message = creatorMsg,
-                            resolvedLanguageOverride = resolvedLanguage,
+                    transient.update { state ->
+                        val nextIds = state.generatingConversationIds - conversationId
+                        state.copy(
+                            generatingConversationIds = nextIds,
+                            generatingConversationId = nextIds.lastOrNull(),
+                            pendingClubTargetsByConversation = state.pendingClubTargetsByConversation - conversationId,
                         )
                     }
-                    triggerBackgroundConversationSync()
+                }
+            }
+        }
+        activeChatJobs[conversationId] = launchedJob
+        activeChatJob = launchedJob
+    }
+
+    private fun clearGeneratingStateFor(
+        conversationId: String,
+        error: String?,
+        requiresSettings: Boolean,
+    ) {
+        transient.update { state ->
+            val nextIds = state.generatingConversationIds - conversationId
+            val shouldUpdateError = error != null ||
+                state.chatErrorConversationId == null ||
+                state.chatErrorConversationId == conversationId
+            state.copy(
+                generatingConversationIds = nextIds,
+                generatingConversationId = nextIds.lastOrNull(),
+                pendingClubTargetsByConversation = state.pendingClubTargetsByConversation - conversationId,
+                chatError = if (shouldUpdateError) error else state.chatError,
+                chatErrorConversationId = when {
+                    error != null -> conversationId
+                    shouldUpdateError -> null
+                    else -> state.chatErrorConversationId
                 },
-                onFailure = { error ->
-                    transient.update {
-                        it.copy(
-                            isGeneratingReply = false,
-                            chatError = error.message ?: "Unable to generate response right now.",
-                        )
-                    }
+                chatErrorRequiresSettings = when {
+                    error != null -> requiresSettings
+                    shouldUpdateError -> false
+                    else -> state.chatErrorRequiresSettings
                 },
             )
         }
     }
+
+    private fun isApiKeyError(error: Throwable): Boolean =
+        error is MemoriesException.MissingApiKey || error is MemoriesException.InvalidApiKey
 
     // --- Gemini TTS & Audio Playback ---
 
@@ -1246,6 +1568,7 @@ class MemoriesViewModel(
         currentQueueItemJob = null
         activeTtsJob?.cancel()
         activeTtsJob = null
+        activeAudioConversationId = null
         container.audioPlayer.stop()
         transient.update {
             it.copy(
@@ -1282,6 +1605,7 @@ class MemoriesViewModel(
         currentQueueItemJob?.cancel()
         currentQueueItemJob = null
         activeTtsJob?.cancel()
+        activeAudioConversationId = conversationId
         container.audioPlayer.stop()
 
         val isMultiTurnQueue = messages.size > 1
@@ -1289,6 +1613,7 @@ class MemoriesViewModel(
         activeTtsJob = viewModelScope.launch {
             try {
                 for ((index, message) in messages.withIndex()) {
+                    if (!isActive || audioQueueGeneration != generation) break
                     val conversationSnapshot = container.conversationRepository.conversations.value
                         .firstOrNull { it.id == conversationId } ?: break
                     val currentSpeakerName = resolveSpeakerNameForQueue(conversationSnapshot, message)
@@ -1321,8 +1646,9 @@ class MemoriesViewModel(
                             message = message,
                             forceRegenerate = forceRegenerate,
                             resolvedLanguageOverride = resolvedLanguageOverride,
+                            expectedGeneration = generation,
                         )
-                        if (startedPlayback && isMultiTurnQueue) {
+                        if (startedPlayback && isMultiTurnQueue && isActive && audioQueueGeneration == generation) {
                             container.audioPlayer.state.first { state ->
                                 when (state) {
                                     is SpeechAudioState.Idle -> true
@@ -1338,6 +1664,8 @@ class MemoriesViewModel(
                     itemJob.join()
                     if (audioQueueGeneration == generation) {
                         currentQueueItemJob = null
+                    } else {
+                        break
                     }
 
                     if (skipCurrentQueueItemRequested && audioQueueGeneration == generation) {
@@ -1355,6 +1683,7 @@ class MemoriesViewModel(
                 }
             } catch (e: CancellationException) {
                 if (audioQueueGeneration == generation) {
+                    activeAudioConversationId = null
                     transient.update {
                         it.copy(
                             localAudioOverride = null,
@@ -1368,6 +1697,10 @@ class MemoriesViewModel(
                 if (audioQueueGeneration == generation) {
                     currentQueueItemJob = null
                     skipCurrentQueueItemRequested = false
+                    val playerState = container.audioPlayer.state.value
+                    if (playerState !is SpeechAudioState.Playing && playerState !is SpeechAudioState.Paused) {
+                        activeAudioConversationId = null
+                    }
                     transient.update { it.copy(audioQueueState = AudioQueueUiState()) }
                 }
             }
@@ -1394,7 +1727,9 @@ class MemoriesViewModel(
         message: ChatMessage,
         forceRegenerate: Boolean,
         resolvedLanguageOverride: ResolvedResponseLanguage?,
+        expectedGeneration: Long,
     ): Boolean {
+        if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return false
         val conversation = container.conversationRepository.conversations.value
             .firstOrNull { it.id == conversationId } ?: return false
         val settings = container.settingsRepository.settings.value
@@ -1450,21 +1785,24 @@ class MemoriesViewModel(
             }
         }
 
-        // Fast path: replay existing local cached audio file when available.
-        val cachedPath = message.localAudioPath
-        if (!forceRegenerate && !cachedPath.isNullOrBlank()) {
-            val fileExists = withContext(ioDispatcher) { File(cachedPath).isFile }
-            if (fileExists) {
-                transient.update { it.copy(localAudioOverride = null) }
-                val replayResult = container.audioPlayer.playFile(
-                    messageId = message.id,
-                    filePath = cachedPath,
-                    voiceName = voiceProfile.effectiveVoiceName(),
-                )
-                if (replayResult.isSuccess) return true
-            }
+        // Fast path: replay existing cached audio via unified AudioCache (touches LRU timestamp).
+        val existingCachedPath = if (!forceRegenerate && !message.localAudioPath.isNullOrBlank()) {
+            container.audioCache.resolveExistingPath(message.localAudioPath)
+        } else {
+            null
+        }
+        if (existingCachedPath != null) {
+            if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return false
+            transient.update { it.copy(localAudioOverride = null) }
+            val replayResult = container.audioPlayer.playFile(
+                messageId = message.id,
+                filePath = existingCachedPath,
+                voiceName = voiceProfile.effectiveVoiceName(),
+            )
+            if (replayResult.isSuccess) return true
         }
 
+        if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return false
         transient.update {
             it.copy(
                 localAudioOverride = SpeechAudioState.Synthesizing(
@@ -1501,8 +1839,11 @@ class MemoriesViewModel(
                     apiKey = effectiveApiKey,
                 )
             } finally {
-                transient.update { it.copy(isDesigningVoice = false) }
+                if (audioQueueGeneration == expectedGeneration) {
+                    transient.update { it.copy(isDesigningVoice = false) }
+                }
             }
+            if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return false
             designResult.onSuccess { designed ->
                 persistVoiceDesign(designed.voiceId, designed.expiresAtIso)
                 voiceProfile = voiceProfile.copy(
@@ -1512,7 +1853,7 @@ class MemoriesViewModel(
             }
         }
 
-        val spokenText = sanitizeForSpeech(message.text)
+        val spokenText = message.spokenText?.takeIf { it.isNotBlank() } ?: message.text
 
         var synthResult = container.geminiTtsService.synthesizeSpeech(
             text = spokenText,
@@ -1520,6 +1861,7 @@ class MemoriesViewModel(
             apiKey = effectiveApiKey,
             resolvedLanguage = resolvedLanguage,
         )
+        if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return false
 
         // Safe fallback: if synthesis fails with an active designedVoiceId (e.g. expired or 400/404),
         // clear designedVoiceId while preserving the immutable base prebuiltVoiceName & retry once.
@@ -1527,7 +1869,9 @@ class MemoriesViewModel(
             val failure = synthResult.exceptionOrNull()
             val isInvalidDesignCandidate = failure !is MemoriesException.MissingApiKey &&
                 failure !is MemoriesException.InvalidApiKey &&
-                failure !is MemoriesException.RateLimited
+                failure !is MemoriesException.RateLimited &&
+                failure !is CancellationException &&
+                failure?.cause !is CancellationException
             if (isInvalidDesignCandidate) {
                 if (samePrimaryLanguageAsProfile) {
                     persistVoiceDesign(null, null)
@@ -1542,11 +1886,13 @@ class MemoriesViewModel(
                     apiKey = effectiveApiKey,
                     resolvedLanguage = resolvedLanguage,
                 )
+                if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return false
             }
         }
 
         return synthResult.fold(
             onSuccess = { audio ->
+                if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return@fold false
                 // If GeminiTtsServiceImpl fell back internally from a dead/expired designedVoiceId
                 // to the locked base prebuiltVoiceName on a matching-language turn, clear the stale
                 // designedVoiceId before recording the message's voiceSignature. On cross-language
@@ -1564,32 +1910,55 @@ class MemoriesViewModel(
                         designedVoiceExpiresAtIso = null,
                     )
                 }
-                val localPath = persistAudioToCache(message.id, audio).orEmpty()
+                val cachedPath = container.audioCache.save(
+                    conversationId = conversationId,
+                    messageId = message.id,
+                    audio = audio,
+                )
+                if (!currentCoroutineContext().isActive || audioQueueGeneration != expectedGeneration) return@fold false
                 container.conversationRepository.updateMessageAudioPath(
                     conversationId = conversationId,
                     messageId = message.id,
-                    localAudioPath = localPath,
+                    localAudioPath = cachedPath.orEmpty(),
                     voiceSignature = voiceProfile.signature(),
                 )
                 transient.update { it.copy(localAudioOverride = null) }
-                val playResult = container.audioPlayer.play(message.id, audio)
+                val playResult = if (!cachedPath.isNullOrBlank()) {
+                    container.audioPlayer.playFile(
+                        messageId = message.id,
+                        filePath = cachedPath,
+                        voiceName = audio.voiceNameUsed.ifBlank { voiceProfile.effectiveVoiceName() },
+                    )
+                } else {
+                    container.audioPlayer.play(message.id, audio)
+                }
                 playResult.fold(
                     onSuccess = { true },
                     onFailure = { playErr ->
-                        transient.update {
-                            it.copy(
-                                localAudioOverride = SpeechAudioState.Error(
-                                    messageId = message.id,
-                                    message = playErr.message ?: "Unable to play audio.",
-                                    isRetryable = true,
-                                ),
-                            )
+                        if (audioQueueGeneration == expectedGeneration) {
+                            transient.update {
+                                it.copy(
+                                    localAudioOverride = SpeechAudioState.Error(
+                                        messageId = message.id,
+                                        message = playErr.message ?: "Unable to play audio.",
+                                        isRetryable = true,
+                                    ),
+                                )
+                            }
                         }
                         false
                     },
                 )
             },
             onFailure = { error ->
+                if (
+                    !currentCoroutineContext().isActive ||
+                    audioQueueGeneration != expectedGeneration ||
+                    error is CancellationException ||
+                    error.cause is CancellationException
+                ) {
+                    return@fold false
+                }
                 transient.update {
                     it.copy(
                         localAudioOverride = SpeechAudioState.Error(
@@ -1602,28 +1971,6 @@ class MemoriesViewModel(
                 false
             },
         )
-    }
-
-    private suspend fun persistAudioToCache(messageId: String, audio: SynthesizedAudio): String? {
-        val dir = audioCacheDir ?: return null
-        if (audio.audioBytes.isEmpty()) return null
-        return withContext(ioDispatcher) {
-            runCatching {
-                val ttsDir = File(dir, "memories_tts").apply { mkdirs() }
-                val safeId = messageId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                val isMp3 = audio.mimeType.contains("mpeg", ignoreCase = true) ||
-                    audio.mimeType.contains("mp3", ignoreCase = true)
-                val isWav = audio.isWavEncoded ||
-                    audio.mimeType.contains("wav", ignoreCase = true)
-                val targetFile = File(ttsDir, if (isMp3) "$safeId.mp3" else "$safeId.wav")
-                val outputBytes = when {
-                    isMp3 || isWav -> audio.audioBytes
-                    else -> wrapPcmAsWav(audio.audioBytes, audio.sampleRateHz)
-                }
-                targetFile.writeBytes(outputBytes)
-                targetFile.absolutePath
-            }.getOrNull()
-        }
     }
 
     // --- Voice Recognition ---
@@ -1704,9 +2051,14 @@ class MemoriesViewModel(
     fun saveGeminiApiKey(apiKey: String) {
         viewModelScope.launch {
             container.settingsRepository.updateGeminiApiKey(apiKey)
-            transient.update {
-                it.copy(
-                    infoMessage = if (apiKey.isBlank()) {
+            val trimmed = apiKey.trim()
+            transient.update { state ->
+                val clearStaleApiError = trimmed.isNotEmpty() && state.chatErrorRequiresSettings
+                state.copy(
+                    chatError = if (clearStaleApiError) null else state.chatError,
+                    chatErrorConversationId = if (clearStaleApiError) null else state.chatErrorConversationId,
+                    chatErrorRequiresSettings = if (clearStaleApiError) false else state.chatErrorRequiresSettings,
+                    infoMessage = if (trimmed.isEmpty()) {
                         "Local Gemini API key cleared."
                     } else {
                         "Gemini API key saved locally (never synced to Firebase)."
@@ -1998,9 +2350,15 @@ class MemoriesViewModel(
     }
 
     override fun onCleared() {
+        activeChatJobs.values.forEach { it.cancel() }
+        activeChatJobs.clear()
+        activeChatJobTokens.clear()
+        activeChatJob?.cancel()
+        activeChatJob = null
         skipCurrentQueueItemRequested = false
         currentQueueItemJob?.cancel()
         activeTtsJob?.cancel()
+        activeAudioConversationId = null
         activeIsbnLookupJob?.cancel()
         container.audioPlayer.stop()
         container.voiceRecognizer.cancel()
@@ -2021,56 +2379,11 @@ class MemoriesViewModel(
         val audioState: SpeechAudioState,
         val voiceState: VoiceInputState,
     )
-
-    companion object {
-        /**
-         * Strips lightweight markdown formatting and inline footnote markers before TTS synthesis
-         * so spoken prose sounds completely natural.
-         */
-        internal fun sanitizeForSpeech(text: String): String = text
-            .replace(Regex("""\[(\d+)\]"""), "")
-            .replace(Regex("""[*_`#]+"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-
-        /**
-         * Wraps raw signed 16-bit LE mono PCM audio in a standard 44-byte RIFF/WAVE header
-         * so cached TTS clips can be replayed directly from disk.
-         */
-        internal fun wrapPcmAsWav(pcmBytes: ByteArray, sampleRateHz: Int): ByteArray {
-            val channels = 1
-            val bitsPerSample = 16
-            val byteRate = sampleRateHz * channels * bitsPerSample / 8
-            val blockAlign = channels * bitsPerSample / 8
-            val dataSize = pcmBytes.size
-            val chunkSize = 36 + dataSize
-
-            val out = ByteArrayOutputStream(44 + dataSize)
-            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            header.put("RIFF".toByteArray(Charsets.US_ASCII))
-            header.putInt(chunkSize)
-            header.put("WAVE".toByteArray(Charsets.US_ASCII))
-            header.put("fmt ".toByteArray(Charsets.US_ASCII))
-            header.putInt(16) // PCM fmt chunk size
-            header.putShort(1) // PCM format tag
-            header.putShort(channels.toShort())
-            header.putInt(sampleRateHz)
-            header.putInt(byteRate)
-            header.putShort(blockAlign.toShort())
-            header.putShort(bitsPerSample.toShort())
-            header.put("data".toByteArray(Charsets.US_ASCII))
-            header.putInt(dataSize)
-            out.write(header.array())
-            out.write(pcmBytes)
-            return out.toByteArray()
-        }
-    }
 }
 
 class MemoriesViewModelFactory(
     private val container: AppContainer,
     private val onRequestGoogleIdToken: (suspend (String) -> Result<String>)? = null,
-    private val audioCacheDir: File? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2078,7 +2391,6 @@ class MemoriesViewModelFactory(
             return MemoriesViewModel(
                 container = container,
                 onRequestGoogleIdToken = onRequestGoogleIdToken,
-                audioCacheDir = audioCacheDir,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
