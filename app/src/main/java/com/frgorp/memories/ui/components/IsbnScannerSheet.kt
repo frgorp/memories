@@ -67,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +85,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -149,12 +154,12 @@ fun IsbnScannerSheet(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    var permissionDeniedOnce by remember { mutableStateOf(false) }
+    var permissionDeniedOnce by rememberSaveable { mutableStateOf(false) }
     var torchAvailable by remember { mutableStateOf(false) }
-    var torchEnabled by remember { mutableStateOf(false) }
+    var torchEnabled by rememberSaveable { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
-    var lockedIsbn by remember { mutableStateOf<String?>(null) }
-    var cameraError by remember { mutableStateOf<String?>(null) }
+    var lockedIsbn by rememberSaveable { mutableStateOf<String?>(null) }
+    var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -217,6 +222,9 @@ fun IsbnScannerSheet(
                         onCameraBound = { camera ->
                             boundCamera = camera
                             torchAvailable = camera.cameraInfo.hasFlashUnit()
+                            if (torchEnabled && camera.cameraInfo.hasFlashUnit()) {
+                                camera.cameraControl.enableTorch(true)
+                            }
                         },
                         onIsbnDetected = { isbn ->
                             if (lockedIsbn == null) {
@@ -355,21 +363,24 @@ fun IsbnScannerSheetContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Surface(
-                shape = CircleShape,
-                color = DarkWalnutSurface.copy(alpha = 0.85f),
-                border = BorderStroke(0.75.dp, DarkOutlineVariant),
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(48.dp),
             ) {
-                IconButton(
-                    onClick = onClose,
+                Surface(
+                    shape = CircleShape,
+                    color = DarkWalnutSurface.copy(alpha = 0.85f),
+                    border = BorderStroke(0.75.dp, DarkOutlineVariant),
                     modifier = Modifier.size(40.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Close scanner",
-                        tint = ParchmentInkDark,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Close scanner",
+                            tint = ParchmentInkDark,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -386,11 +397,12 @@ fun IsbnScannerSheetContent(
                     text = "Back-Cover Barcode",
                     style = MaterialTheme.typography.titleMedium,
                     color = ParchmentInkDark,
+                    modifier = Modifier.semantics { heading() },
                 )
             }
 
             Box(
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -399,31 +411,34 @@ fun IsbnScannerSheetContent(
                     exit = fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
                 ) {
                     val torchOn = scanningState?.torchEnabled == true
-                    Surface(
-                        shape = CircleShape,
-                        color = if (torchOn) {
-                            BurnishedBrassDark
-                        } else {
-                            DarkWalnutSurface.copy(alpha = 0.85f)
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleTorch()
                         },
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (torchOn) BurnishedBrassDark else DarkOutlineVariant,
-                        ),
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleTorch()
+                        Surface(
+                            shape = CircleShape,
+                            color = if (torchOn) {
+                                BurnishedBrassDark
+                            } else {
+                                DarkWalnutSurface.copy(alpha = 0.85f)
                             },
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (torchOn) BurnishedBrassDark else DarkOutlineVariant,
+                            ),
                             modifier = Modifier.size(40.dp),
                         ) {
-                            Icon(
-                                imageVector = if (torchOn) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
-                                contentDescription = if (torchOn) "Turn off flashlight" else "Turn on flashlight",
-                                tint = if (torchOn) OnBurnishedBrassDark else ParchmentInkDark,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (torchOn) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
+                                    contentDescription = if (torchOn) "Turn off flashlight" else "Turn on flashlight",
+                                    tint = if (torchOn) OnBurnishedBrassDark else ParchmentInkDark,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -453,6 +468,9 @@ fun IsbnScannerSheetContent(
                         shape = RoundedCornerShape(14.dp),
                         color = SuccessContainerDark.copy(alpha = 0.96f),
                         border = BorderStroke(1.dp, SuccessDark),
+                        modifier = Modifier.semantics(mergeDescendants = true) {
+                            liveRegion = LiveRegionMode.Polite
+                        },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -778,6 +796,7 @@ private fun ScannerFallbackCard(
                 style = MaterialTheme.typography.titleLarge,
                 color = ParchmentInkDark,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = body,

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -60,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +71,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -123,15 +132,15 @@ fun SettingsScreenContent(
     val haptic = LocalHapticFeedback.current
     val settings = state.settings
 
-    var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
-    var showApiKey by remember { mutableStateOf(false) }
+    var apiKeyDraft by rememberSaveable(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
 
-    var showFirebaseOverride by remember { mutableStateOf(false) }
+    var showFirebaseOverride by rememberSaveable { mutableStateOf(false) }
     val existingOverride = settings.firebaseConfigOverride
-    var fbApiKey by remember(existingOverride) { mutableStateOf(existingOverride?.apiKey.orEmpty()) }
-    var fbProjectId by remember(existingOverride) { mutableStateOf(existingOverride?.projectId.orEmpty()) }
-    var fbAppId by remember(existingOverride) { mutableStateOf(existingOverride?.appId.orEmpty()) }
-    var fbWebClientId by remember(existingOverride) { mutableStateOf(existingOverride?.googleWebClientId.orEmpty()) }
+    var fbApiKey by rememberSaveable(existingOverride?.apiKey) { mutableStateOf(existingOverride?.apiKey.orEmpty()) }
+    var fbProjectId by rememberSaveable(existingOverride?.projectId) { mutableStateOf(existingOverride?.projectId.orEmpty()) }
+    var fbAppId by rememberSaveable(existingOverride?.appId) { mutableStateOf(existingOverride?.appId.orEmpty()) }
+    var fbWebClientId by rememberSaveable(existingOverride?.googleWebClientId) { mutableStateOf(existingOverride?.googleWebClientId.orEmpty()) }
 
     var lastInfoMessage by remember { mutableStateOf(state.infoMessage) }
     if (!state.infoMessage.isNullOrBlank()) {
@@ -173,7 +182,10 @@ fun SettingsScreenContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (onReturnToChat != null) {
-                        IconButton(onClick = onReturnToChat) {
+                        IconButton(
+                            onClick = onReturnToChat,
+                            modifier = Modifier.size(48.dp),
+                        ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = "Back to conversation",
@@ -192,6 +204,7 @@ fun SettingsScreenContent(
                             text = "Settings",
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.semantics { heading() },
                         )
                     }
                 }
@@ -207,7 +220,9 @@ fun SettingsScreenContent(
         ) {
             Surface(
                 color = extended.statusSuccessContainer,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
@@ -283,7 +298,10 @@ fun SettingsScreenContent(
                             PasswordVisualTransformation()
                         },
                         trailingIcon = {
-                            IconButton(onClick = { showApiKey = !showApiKey }) {
+                            IconButton(
+                                onClick = { showApiKey = !showApiKey },
+                                modifier = Modifier.size(48.dp),
+                            ) {
                                 Icon(
                                     imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                     contentDescription = if (showApiKey) "Hide API key" else "Show API key",
@@ -456,7 +474,7 @@ fun SettingsScreenContent(
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         val explainSelected = isExplanationMode
                         FilterChip(
@@ -479,7 +497,6 @@ fun SettingsScreenContent(
                                 selectedBorderColor = extended.translatorBorder,
                                 selectedBorderWidth = 0.85.dp,
                             ),
-                            modifier = Modifier.height(32.dp),
                         )
 
                         val nativeSelected = !isExplanationMode
@@ -503,7 +520,6 @@ fun SettingsScreenContent(
                                 selectedBorderColor = extended.translatorBorder,
                                 selectedBorderWidth = 0.85.dp,
                             ),
-                            modifier = Modifier.height(32.dp),
                         )
                     }
 
@@ -543,7 +559,7 @@ fun SettingsScreenContent(
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
                             ) {
                                 LanguageCatalog.explanationLanguages.forEach { option ->
                                     val selected = LanguageCatalog.samePrimaryLanguage(
@@ -575,7 +591,6 @@ fun SettingsScreenContent(
                                             selectedBorderColor = extended.bookBorder,
                                             selectedBorderWidth = 0.85.dp,
                                         ),
-                                        modifier = Modifier.height(30.dp),
                                     )
                                 }
                             }
@@ -616,7 +631,6 @@ fun SettingsScreenContent(
                                         onClearBookLanguageOverrides()
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(28.dp),
                                 ) {
                                     Text(
                                         text = "Reset book overrides",
@@ -646,42 +660,38 @@ fun SettingsScreenContent(
                         },
                     )
 
-                    Text(
-                        text = "ACCENT POLICY",
-                        style = MemoriesTextStyles.archivalOverline,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        AccentPolicy.entries.forEach { policy ->
-                            val selected = settings.accentPolicy == policy
-                            val label = when (policy) {
-                                AccentPolicy.HISTORICAL_AUTHENTIC -> "Authentic Historical"
-                                AccentPolicy.SUBTLE_HINT -> "Subtle Regional"
-                                AccentPolicy.NEUTRAL -> "Neutral"
-                            }
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectAccentPolicy(policy)
-                                },
-                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
+                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                        Text(
+                            text = "ACCENT POLICY",
+                            style = MemoriesTextStyles.archivalOverline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            AccentPolicy.entries.forEach { policy ->
+                                val selected = settings.accentPolicy == policy
+                                FilterChip(
                                     selected = selected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    selectedBorderColor = extended.bookBorder,
-                                    selectedBorderWidth = 0.85.dp,
-                                ),
-                                modifier = Modifier.height(30.dp),
-                            )
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectAccentPolicy(policy)
+                                    },
+                                    label = { Text(policy.displayName, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                        selectedBorderColor = extended.bookBorder,
+                                        selectedBorderWidth = 0.85.dp,
+                                    ),
+                                )
+                            }
                         }
                     }
 
@@ -693,11 +703,11 @@ fun SettingsScreenContent(
                     )
 
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
                             modifier = Modifier.graphicsLayer { alpha = accentIntensityAlpha },
                         ) {
                             Text(
@@ -707,11 +717,10 @@ fun SettingsScreenContent(
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
                             ) {
                                 AccentIntensity.entries.forEach { intensity ->
                                     val selected = settings.accentIntensity == intensity
-                                    val label = if (intensity == AccentIntensity.EXPRESSIVE) "Immersive" else intensity.displayName
                                     FilterChip(
                                         selected = selected,
                                         enabled = accentEnabled,
@@ -719,7 +728,7 @@ fun SettingsScreenContent(
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onSelectAccentIntensity(intensity)
                                         },
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                        label = { Text(intensity.displayName, style = MaterialTheme.typography.labelSmall) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -731,7 +740,6 @@ fun SettingsScreenContent(
                                             selectedBorderColor = extended.bookBorder,
                                             selectedBorderWidth = 0.85.dp,
                                         ),
-                                        modifier = Modifier.height(30.dp),
                                     )
                                 }
                             }
@@ -849,7 +857,6 @@ fun SettingsScreenContent(
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     ),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(32.dp),
                                 ) {
                                     Text("Sync", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -857,7 +864,6 @@ fun SettingsScreenContent(
                                     onClick = onSignOut,
                                     enabled = !state.isAuthBusy,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(32.dp),
                                 ) {
                                     Text("Sign Out", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -872,7 +878,6 @@ fun SettingsScreenContent(
                                 },
                                 enabled = state.effectiveFirebaseConfig.hasGoogleSignInConfigured && !state.isAuthBusy,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                modifier = Modifier.height(36.dp),
                             ) {
                                 Text("Sign in with Google", style = MaterialTheme.typography.labelMedium)
                             }
@@ -894,7 +899,9 @@ fun SettingsScreenContent(
                         Surface(
                             shape = RoundedCornerShape(9.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { liveRegion = LiveRegionMode.Polite },
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -947,6 +954,10 @@ fun SettingsScreenContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .semantics {
+                                        stateDescription = if (showFirebaseOverride) "Expanded" else "Collapsed"
+                                    }
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         showFirebaseOverride = !showFirebaseOverride
@@ -974,7 +985,7 @@ fun SettingsScreenContent(
                                 }
                                 Icon(
                                     imageVector = Icons.Outlined.ExpandMore,
-                                    contentDescription = "Toggle Firebase configuration",
+                                    contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.graphicsLayer {
                                         rotationZ = firebaseChevronRotation
@@ -1083,6 +1094,7 @@ fun SettingsScreenContent(
                                     text = "About Memories · AI Disclosure",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.semantics { heading() },
                                 )
                             }
                         }
@@ -1160,6 +1172,7 @@ private fun SettingsCard(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = subtitle,
@@ -1184,7 +1197,16 @@ private fun SettingsSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1206,7 +1228,7 @@ private fun SettingsSwitchRow(
         Spacer(modifier = Modifier.width(4.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
         )
     }
 }

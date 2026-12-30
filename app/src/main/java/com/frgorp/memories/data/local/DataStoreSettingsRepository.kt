@@ -2,6 +2,7 @@ package com.frgorp.memories.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -35,6 +36,7 @@ import java.time.Instant
 
 private val Context.memoriesSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "memories_settings",
+    corruptionHandler = DataStoreSettingsRepository.corruptionHandler(),
 )
 
 /**
@@ -368,6 +370,13 @@ class DataStoreSettingsRepository(
     }
 
     companion object {
+        /**
+         * Corruption handler replacing unreadable DataStore files with [emptyPreferences]
+         * so startup and `dataStore.edit { ... }` recover cleanly without crashing.
+         */
+        fun corruptionHandler(): ReplaceFileCorruptionHandler<Preferences> =
+            ReplaceFileCorruptionHandler { emptyPreferences() }
+
         /**
          * Merges an optional local [overrideConfig] onto build-time [defaultConfig] field by field
          * so overriding a subset of Firebase fields preserves the remaining build defaults.

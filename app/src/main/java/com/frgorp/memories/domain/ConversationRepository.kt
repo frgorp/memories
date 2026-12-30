@@ -166,4 +166,29 @@ interface ConversationRepository {
     suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>)
 
     suspend fun deleteSavedReference(referenceId: String)
+
+    /**
+     * Suspends until initial local storage hydration completes.
+     */
+    suspend fun awaitLoaded() = Unit
+
+    /**
+     * Returns local conversation deletion tombstones mapping `conversationId -> deletedEpochMs`.
+     */
+    suspend fun deletedConversationTombstones(): Map<String, Long> = emptyMap()
+
+    /**
+     * Returns local saved-reference deletion tombstones mapping `referenceId -> deletedEpochMs`.
+     */
+    suspend fun deletedReferenceTombstones(): Map<String, Long> = emptyMap()
+
+    /**
+     * Clears a persisted conversation deletion tombstone (e.g. when re-created with a newer timestamp).
+     */
+    suspend fun clearConversationTombstone(conversationId: String) = Unit
+
+    /**
+     * Clears a persisted saved-reference deletion tombstone (e.g. when re-created with a newer timestamp).
+     */
+    suspend fun clearReferenceTombstone(referenceId: String) = Unit
 }

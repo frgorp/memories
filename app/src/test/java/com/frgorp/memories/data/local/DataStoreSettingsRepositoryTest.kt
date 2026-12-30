@@ -269,4 +269,59 @@ class DataStoreSettingsRepositoryTest {
             scope2.coroutineContext.job.join()
         }
     }
+
+    @Test
+    fun corruptDataStoreFileRecoversCleanlyToDefaultsAndSupportsSubsequentWrites() = runTest {
+        val storeFile = File(tempFolder.newFolder("ds-corrupt"), "memories_settings.preferences_pb")
+        // Write invalid protobuf garbage to simulate on-disk DataStore corruption
+        storeFile.writeBytes(byteArrayOf(0xFF.toByte(), 0x00, 0xFE.toByte(), 0x7F, 0x01, 0x02, 0x03))
+        val now = Instant.parse("2026-12-30T06:00:00Z")
+
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(
+                corruptionHandler = DataStoreSettingsRepository.corruptionHandler(),
+                scope = scope1,
+            ) { storeFile }
+            val repo = DataStoreSettingsRepository(
+                dataStore = dataStore,
+                defaultApiKey = "default-recovered-key",
+                scope = scope1,
+                clock = { now },
+            )
+
+            // Recovers cleanly to defaults without throwing CorruptionException
+            val recovered = repo.awaitLoaded()
+            assertEquals("default-recovered-key", recovered.geminiApiKey)
+            assertEquals(GeminiModels.DEFAULT_CHAT_MODEL, recovered.chatModel)
+
+            // Subsequent edits succeed and persist cleanly
+            val edited = repo.updateSettings {
+                it.copy(chatModel = GeminiModels.HIGH_REASONING_CHAT_MODEL)
+            }
+            assertEquals(GeminiModels.HIGH_REASONING_CHAT_MODEL, edited.chatModel)
+        } finally {
+            scope1.cancel()
+            scope1.coroutineContext.job.join()
+        }
+
+        // Re-open the recovered file to verify persistence after corruption recovery
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val dataStore2 = PreferenceDataStoreFactory.create(
+                corruptionHandler = DataStoreSettingsRepository.corruptionHandler(),
+                scope = scope2,
+            ) { storeFile }
+            val repo2 = DataStoreSettingsRepository(
+                dataStore = dataStore2,
+                defaultApiKey = "default-recovered-key",
+                scope = scope2,
+                clock = { now },
+            )
+            assertEquals(GeminiModels.HIGH_REASONING_CHAT_MODEL, repo2.awaitLoaded().chatModel)
+        } finally {
+            scope2.cancel()
+            scope2.coroutineContext.job.join()
+        }
+    }
 }

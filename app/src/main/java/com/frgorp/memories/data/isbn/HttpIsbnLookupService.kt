@@ -38,7 +38,7 @@ import kotlin.coroutines.resumeWithException
  * rate-limited devices still keep the scanned ISBN ready for manual entry.
  */
 class HttpIsbnLookupService(
-    private val httpClient: OkHttpClient = createDefaultClient(),
+    internal val httpClient: OkHttpClient = createDefaultClient(),
     private val openLibraryBaseUrl: String = DEFAULT_OPEN_LIBRARY_BASE_URL,
     private val googleBooksBaseUrl: String = DEFAULT_GOOGLE_BOOKS_BASE_URL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,

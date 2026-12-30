@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -65,11 +66,9 @@ fun MemoriesApp(
     onRequestGoogleIdToken: (suspend (String) -> Result<String>)? = null,
 ) {
     val context = LocalContext.current
-    val factory = remember(container, onRequestGoogleIdToken) {
-        MemoriesViewModelFactory(
-            container = container,
-            onRequestGoogleIdToken = onRequestGoogleIdToken,
-        )
+    val currentRequestGoogleIdToken by rememberUpdatedState(onRequestGoogleIdToken)
+    val factory = remember(container) {
+        MemoriesViewModelFactory(container = container)
     }
     val viewModel: MemoriesViewModel = viewModel(factory = factory)
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -334,7 +333,9 @@ fun MemoriesApp(
                             onSelectAccentPolicy = viewModel::updateAccentPolicy,
                             onSelectAccentIntensity = viewModel::updateAccentIntensity,
                             onTogglePromptedVoiceDesign = viewModel::updateUsePromptedVoiceDesign,
-                            onSignInWithGoogle = viewModel::signInWithGoogle,
+                            onSignInWithGoogle = {
+                                viewModel.signInWithGoogle(currentRequestGoogleIdToken)
+                            },
                             onSyncNow = viewModel::syncNow,
                             onSignOut = viewModel::signOut,
                             onApplyFirebaseOverride = viewModel::updateFirebaseConfigOverride,
@@ -402,7 +403,7 @@ internal fun MemoriesBottomBar(
                     ) { selected ->
                         Icon(
                             imageVector = if (selected) Icons.Filled.AutoStories else Icons.Outlined.AutoStories,
-                            contentDescription = "Library",
+                            contentDescription = null,
                         )
                     }
                 },
@@ -429,7 +430,7 @@ internal fun MemoriesBottomBar(
                     ) { selected ->
                         Icon(
                             imageVector = if (selected) Icons.Filled.Settings else Icons.Outlined.Settings,
-                            contentDescription = "Settings",
+                            contentDescription = null,
                         )
                     }
                 },

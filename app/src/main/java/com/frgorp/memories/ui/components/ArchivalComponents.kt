@@ -23,18 +23,22 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -75,8 +79,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +97,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import android.os.SystemClock
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,6 +135,37 @@ import com.frgorp.memories.ui.theme.MemoriesTheme
 import com.frgorp.memories.ui.theme.archivalPressScale
 import kotlin.math.PI
 import kotlin.math.sin
+
+/**
+ * Preserves a crisp, compact archival visual element while guaranteeing Android's 48dp
+ * minimum touch target bounds for accessibility and comfortable thumb taps.
+ */
+@Composable
+internal fun CompactTouchTarget(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    role: Role? = Role.Button,
+    enabled: Boolean = true,
+    interactionSource: MutableInteractionSource? = null,
+    contentAlignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = resolvedInteractionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = role,
+                onClick = onClick,
+            ),
+        contentAlignment = contentAlignment,
+        content = content,
+    )
+}
 
 /**
  * Editorial pill identifying whether a work is a Book (Author) or a Movie (Director).
@@ -196,33 +238,44 @@ fun LockedVoiceChip(
         voiceLabel
     }
 
-    Surface(
-        modifier = modifier.then(
-            if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
-        ),
-        shape = RoundedCornerShape(999.dp),
-        color = extended.voiceBrassContainer,
-        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+    val chipContent: @Composable () -> Unit = {
+        Surface(
+            modifier = if (onClick == null) modifier else Modifier,
+            shape = RoundedCornerShape(999.dp),
+            color = extended.voiceBrassContainer,
+            border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Lock,
-                contentDescription = "Locked voice",
-                tint = extended.voiceBrass,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = summaryText,
-                style = MaterialTheme.typography.labelSmall,
-                color = extended.onVoiceBrassContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = "Locked voice",
+                    tint = extended.voiceBrass,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extended.onVoiceBrassContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
+    }
+
+    if (onClick != null) {
+        CompactTouchTarget(
+            onClick = onClick,
+            modifier = modifier,
+        ) {
+            chipContent()
+        }
+    } else {
+        chipContent()
     }
 }
 
@@ -715,7 +768,15 @@ fun AiExtrapolationBanner(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onOpenDisclosure != null) Modifier.clickable(onClick = onOpenDisclosure) else Modifier),
+            .then(
+                if (onOpenDisclosure != null) {
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(onClick = onOpenDisclosure)
+                } else {
+                    Modifier
+                },
+            ),
         shape = RoundedCornerShape(12.dp),
         color = extended.disclaimerContainer,
         border = BorderStroke(0.75.dp, extended.disclaimerBorder),
@@ -915,27 +976,27 @@ fun CustomWorkDialog(
     onLookupIsbn: (String) -> Unit = {},
     onClearLookup: () -> Unit = {},
 ) {
-    var workType by remember { mutableStateOf(WorkType.BOOK) }
-    var workTitle by remember { mutableStateOf("") }
-    var creatorName by remember { mutableStateOf("") }
-    var eraAndOrigin by remember { mutableStateOf("") }
-    var yearOrEra by remember { mutableStateOf("") }
-    var primarySourcesRaw by remember { mutableStateOf("") }
-    var isbn by remember(initialIsbn) { mutableStateOf(initialIsbn) }
-    var editionLabel by remember { mutableStateOf("") }
-    var originalLanguage by remember { mutableStateOf("") }
-    var translatorName by remember { mutableStateOf("") }
-    var translatorNotes by remember { mutableStateOf("") }
-    var voiceGender by remember { mutableStateOf(VoiceGender.MALE) }
-    var selectedVoiceName by remember { mutableStateOf(GeminiVoiceCatalog.defaultForGender(VoiceGender.MALE).name) }
-    var accentHint by remember { mutableStateOf("") }
-    var initialSection by remember { mutableStateOf("") }
-    var initialPosition by remember { mutableStateOf("") }
-    var initialExcerpt by remember { mutableStateOf("") }
-    var responseLanguageOverride by remember { mutableStateOf<ResponseLanguageMode?>(null) }
-    var showStartingReference by remember { mutableStateOf(false) }
-    var showIsbnScanner by remember { mutableStateOf(false) }
-    var lastAppliedLookupKey by remember { mutableStateOf<String?>(null) }
+    var workType by rememberSaveable { mutableStateOf(WorkType.BOOK) }
+    var workTitle by rememberSaveable { mutableStateOf("") }
+    var creatorName by rememberSaveable { mutableStateOf("") }
+    var eraAndOrigin by rememberSaveable { mutableStateOf("") }
+    var yearOrEra by rememberSaveable { mutableStateOf("") }
+    var primarySourcesRaw by rememberSaveable { mutableStateOf("") }
+    var isbn by rememberSaveable(initialIsbn) { mutableStateOf(initialIsbn) }
+    var editionLabel by rememberSaveable { mutableStateOf("") }
+    var originalLanguage by rememberSaveable { mutableStateOf("") }
+    var translatorName by rememberSaveable { mutableStateOf("") }
+    var translatorNotes by rememberSaveable { mutableStateOf("") }
+    var voiceGender by rememberSaveable { mutableStateOf(VoiceGender.MALE) }
+    var selectedVoiceName by rememberSaveable { mutableStateOf(GeminiVoiceCatalog.defaultForGender(VoiceGender.MALE).name) }
+    var accentHint by rememberSaveable { mutableStateOf("") }
+    var initialSection by rememberSaveable { mutableStateOf("") }
+    var initialPosition by rememberSaveable { mutableStateOf("") }
+    var initialExcerpt by rememberSaveable { mutableStateOf("") }
+    var responseLanguageOverride by rememberSaveable { mutableStateOf<ResponseLanguageMode?>(null) }
+    var showStartingReference by rememberSaveable { mutableStateOf(false) }
+    var showIsbnScanner by rememberSaveable { mutableStateOf(false) }
+    var lastAppliedLookupKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isbnLookupState) {
         val found = isbnLookupState as? IsbnLookupUiState.Found ?: return@LaunchedEffect
@@ -1216,7 +1277,6 @@ fun CustomWorkDialog(
                                                 contentColor = extended.onBookContainer,
                                             ),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.height(34.dp),
                                         ) {
                                             if (isLookingUp) {
                                                 CircularProgressIndicator(
@@ -1517,6 +1577,10 @@ fun CustomWorkDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .semantics {
+                                    stateDescription = if (showStartingReference) "Expanded" else "Collapsed"
+                                }
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showStartingReference = !showStartingReference
@@ -1543,7 +1607,7 @@ fun CustomWorkDialog(
                             }
                             Icon(
                                 imageVector = Icons.Outlined.ExpandMore,
-                                contentDescription = "Toggle starting ${workType.referenceUnitLabel.lowercase()}",
+                                contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.graphicsLayer {
                                     rotationZ = startingChevronRotation
@@ -1666,15 +1730,16 @@ fun NoteEditorDialog(
     val reducedMotion = LocalReducedMotion.current
     val haptic = LocalHapticFeedback.current
 
-    var workType by remember(initial) { mutableStateOf(initial?.workType ?: WorkType.BOOK) }
-    var workTitle by remember(initial) { mutableStateOf(initial?.reference?.workTitle.orEmpty()) }
-    var creatorName by remember(initial) { mutableStateOf(initial?.creatorName.orEmpty()) }
-    var isbn by remember(initial) { mutableStateOf(initial?.isbn?.let(IsbnUtils::formatIsbnDisplay).orEmpty()) }
-    var sectionOrScene by remember(initial) { mutableStateOf(initial?.reference?.sectionOrScene.orEmpty()) }
-    var pageOrTimestamp by remember(initial) { mutableStateOf(initial?.reference?.pageOrTimestamp.orEmpty()) }
-    var excerptOrPlotline by remember(initial) { mutableStateOf(initial?.reference?.excerptOrPlotline.orEmpty()) }
-    var personalReflection by remember(initial) { mutableStateOf(initial?.reference?.readerQuestionContext.orEmpty()) }
-    var showScanner by remember { mutableStateOf(false) }
+    val initialKey = initial?.id
+    var workType by rememberSaveable(initialKey) { mutableStateOf(initial?.workType ?: WorkType.BOOK) }
+    var workTitle by rememberSaveable(initialKey) { mutableStateOf(initial?.reference?.workTitle.orEmpty()) }
+    var creatorName by rememberSaveable(initialKey) { mutableStateOf(initial?.creatorName.orEmpty()) }
+    var isbn by rememberSaveable(initialKey) { mutableStateOf(initial?.isbn?.let(IsbnUtils::formatIsbnDisplay).orEmpty()) }
+    var sectionOrScene by rememberSaveable(initialKey) { mutableStateOf(initial?.reference?.sectionOrScene.orEmpty()) }
+    var pageOrTimestamp by rememberSaveable(initialKey) { mutableStateOf(initial?.reference?.pageOrTimestamp.orEmpty()) }
+    var excerptOrPlotline by rememberSaveable(initialKey) { mutableStateOf(initial?.reference?.excerptOrPlotline.orEmpty()) }
+    var personalReflection by rememberSaveable(initialKey) { mutableStateOf(initial?.reference?.readerQuestionContext.orEmpty()) }
+    var showScanner by rememberSaveable { mutableStateOf(false) }
 
     val canSave = workTitle.isNotBlank() &&
         (excerptOrPlotline.isNotBlank() || personalReflection.isNotBlank())
@@ -1996,43 +2061,45 @@ fun ResponseLanguagePill(
         label = "LanguagePillIcon",
     )
 
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        shape = RoundedCornerShape(999.dp),
-        color = containerColor,
-        border = BorderStroke(0.75.dp, borderColor),
+    CompactTouchTarget(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        modifier = modifier,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = containerColor,
+            border = BorderStroke(0.75.dp, borderColor),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Translate,
-                contentDescription = "Response language",
-                tint = iconTint,
-                modifier = Modifier.size(12.dp),
-            )
-            AnimatedContent(
-                targetState = pillLabel,
-                transitionSpec = {
-                    fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
-                        fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
-                },
-                label = "ResponseLanguagePillSwap",
-            ) { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = contentColor,
-                    maxLines = 1,
-                    softWrap = false,
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Translate,
+                    contentDescription = "Response language",
+                    tint = iconTint,
+                    modifier = Modifier.size(12.dp),
                 )
+                AnimatedContent(
+                    targetState = pillLabel,
+                    transitionSpec = {
+                        fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                            fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                    },
+                    label = "ResponseLanguagePillSwap",
+                ) { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
@@ -2325,11 +2392,14 @@ private fun LanguageChoiceOptionCard(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .archivalPressScale(interactionSource)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(
+            .selectable(
+                selected = selected,
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
+                role = Role.RadioButton,
                 onClick = onClick,
             ),
         shape = RoundedCornerShape(12.dp),
@@ -2429,24 +2499,40 @@ fun BookClubSetupDialog(
     val curatedMovies = remember { CuratedCatalog.curatedWorks().filter { it.workType == WorkType.MOVIE } }
     val allFigures = remember { CuratedCatalog.allCreators }
 
-    var selectedWorkType by remember { mutableStateOf(WorkType.BOOK) }
-    var useCustomWorkEntry by remember { mutableStateOf(false) }
-    var selectedCuratedWorkId by remember {
+    var selectedWorkType by rememberSaveable { mutableStateOf(WorkType.BOOK) }
+    var useCustomWorkEntry by rememberSaveable { mutableStateOf(false) }
+    var selectedCuratedWorkId by rememberSaveable {
         mutableStateOf(curatedBooks.firstOrNull()?.id ?: CuratedCatalog.curatedWorks().first().id)
     }
-    var customWorkTitle by remember { mutableStateOf("") }
-    var customWorkCreator by remember { mutableStateOf("") }
-    var customWorkIsbn by remember { mutableStateOf("") }
+    var customWorkTitle by rememberSaveable { mutableStateOf("") }
+    var customWorkCreator by rememberSaveable { mutableStateOf("") }
+    var customWorkIsbn by rememberSaveable { mutableStateOf("") }
 
-    var selectedParticipantIds by remember {
+    var selectedParticipantIds by rememberSaveable(
+        stateSaver = Saver(
+            save = { ArrayList(it) },
+            restore = { it.toList() },
+        ),
+    ) {
         mutableStateOf(listOf("marcus-aurelius", "seneca-the-younger"))
     }
-    var showLimitHint by remember { mutableStateOf(false) }
+    var showLimitHint by rememberSaveable { mutableStateOf(false) }
 
-    var showOptionalPassage by remember { mutableStateOf(false) }
-    var sectionOrScene by remember { mutableStateOf("") }
-    var pageOrTimestamp by remember { mutableStateOf("") }
-    var excerptOrPlotline by remember { mutableStateOf("") }
+    var showOptionalPassage by rememberSaveable { mutableStateOf(false) }
+    var sectionOrScene by rememberSaveable { mutableStateOf("") }
+    var pageOrTimestamp by rememberSaveable { mutableStateOf("") }
+    var excerptOrPlotline by rememberSaveable { mutableStateOf("") }
+
+    var lastLaunchKey by remember { mutableStateOf<String?>(null) }
+    var lastLaunchUptimeMs by remember { mutableLongStateOf(0L) }
+    val guardSalonLaunch: (String, () -> Unit) -> Unit = { launchKey, action ->
+        val now = SystemClock.uptimeMillis()
+        if (launchKey != lastLaunchKey || now - lastLaunchUptimeMs >= 600L) {
+            lastLaunchKey = launchKey
+            lastLaunchUptimeMs = now
+            action()
+        }
+    }
 
     val availableWorks = if (selectedWorkType == WorkType.BOOK) curatedBooks else curatedMovies
     val selectedCuratedWork = remember(selectedCuratedWorkId, availableWorks) {
@@ -2518,14 +2604,17 @@ fun BookClubSetupDialog(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .archivalPressScale(interactionSource)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable(
                                     interactionSource = interactionSource,
                                     indication = LocalIndication.current,
                                     onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onStartPreset(preset)
+                                        guardSalonLaunch("preset:${preset.id}") {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onStartPreset(preset)
+                                        }
                                     },
                                 ),
                             shape = RoundedCornerShape(12.dp),
@@ -2729,6 +2818,7 @@ fun BookClubSetupDialog(
                             Surface(
                                 modifier = Modifier
                                     .width(194.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(11.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2846,6 +2936,7 @@ fun BookClubSetupDialog(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .archivalPressScale(interactionSource)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(
@@ -2919,7 +3010,11 @@ fun BookClubSetupDialog(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
+                        .semantics {
+                            stateDescription = if (showOptionalPassage) "Expanded" else "Collapsed"
+                        }
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showOptionalPassage = !showOptionalPassage
@@ -2931,7 +3026,7 @@ fun BookClubSetupDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -2946,7 +3041,7 @@ fun BookClubSetupDialog(
                         )
                         Icon(
                             imageVector = Icons.Outlined.ExpandMore,
-                            contentDescription = if (showOptionalPassage) "Collapse" else "Expand",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .size(18.dp)
@@ -3004,21 +3099,24 @@ fun BookClubSetupDialog(
                     } else {
                         selectedCuratedWork
                     }
-                    val initialRef = ContextReference(
-                        workType = chosenWork.workType,
-                        workTitle = chosenWork.title,
-                        sectionOrScene = sectionOrScene.trim(),
-                        pageOrTimestamp = pageOrTimestamp.trim(),
-                        excerptOrPlotline = excerptOrPlotline.trim(),
-                    ).takeUnless { it.isEmpty }
-                    onStartCustomClub(
-                        BookClubSetupRequest(
-                            work = chosenWork,
-                            participants = selectedParticipants,
-                            title = "Book Club — ${chosenWork.title}",
-                            initialReference = initialRef,
-                        ),
-                    )
+                    val launchKey = "custom:${chosenWork.disambiguationKey}:${selectedParticipants.joinToString(",") { it.id }}"
+                    guardSalonLaunch(launchKey) {
+                        val initialRef = ContextReference(
+                            workType = chosenWork.workType,
+                            workTitle = chosenWork.title,
+                            sectionOrScene = sectionOrScene.trim(),
+                            pageOrTimestamp = pageOrTimestamp.trim(),
+                            excerptOrPlotline = excerptOrPlotline.trim(),
+                        ).takeUnless { it.isEmpty }
+                        onStartCustomClub(
+                            BookClubSetupRequest(
+                                work = chosenWork,
+                                participants = selectedParticipants,
+                                title = "Book Club — ${chosenWork.title}",
+                                initialReference = initialRef,
+                            ),
+                        )
+                    }
                 },
                 enabled = canStartCustom,
             ) {

@@ -31,7 +31,7 @@ import okhttp3.OkHttpClient
  * voice consistency via the locked [VoiceProfile].
  */
 class GeminiTtsServiceImpl(
-    private val httpClient: OkHttpClient = GeminiHttpSupport.createDefaultClient(
+    internal val httpClient: OkHttpClient = GeminiHttpSupport.createDefaultClient(
         readTimeoutMs = 30_000L,
         callTimeoutMs = 35_000L,
     ),

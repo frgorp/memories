@@ -10,6 +10,7 @@ import com.frgorp.memories.data.audio.AudioCacheStore
 import com.frgorp.memories.data.firebase.FirebaseCloudSyncService
 import com.frgorp.memories.data.gemini.GeminiCreatorChatService
 import com.frgorp.memories.data.gemini.GeminiTtsServiceImpl
+import com.frgorp.memories.data.isbn.HttpIsbnLookupService
 import com.frgorp.memories.data.local.DataStoreSettingsRepository
 import com.frgorp.memories.data.local.LocalConversationRepository
 import com.frgorp.memories.model.FirebaseConfig
@@ -117,5 +118,61 @@ class AppContainerIntegrationTest {
         }
         assertFalse(syncService.isConfigured)
         assertEquals(SyncStatus.Disabled, syncService.syncStatus.value)
+    }
+
+    @Test
+    fun defaultAppContainerSharesSingleBaseOkHttpClientPoolAndDispatcherAcrossServices() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = DefaultAppContainer(
+            context = context,
+            defaultGeminiApiKey = "",
+            defaultFirebaseConfig = FirebaseConfig(),
+            containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+        activeContainer = container
+
+        val chatService = container.creatorChatService as GeminiCreatorChatService
+        val ttsService = container.geminiTtsService as GeminiTtsServiceImpl
+        val isbnService = container.isbnLookupService as HttpIsbnLookupService
+
+        // All three network services share one underlying connection pool and dispatcher via .newBuilder()
+        assertSame(container.baseHttpClient.connectionPool, chatService.httpClient.connectionPool)
+        assertSame(container.baseHttpClient.connectionPool, ttsService.httpClient.connectionPool)
+        assertSame(container.baseHttpClient.connectionPool, isbnService.httpClient.connectionPool)
+        assertSame(container.baseHttpClient.dispatcher, chatService.httpClient.dispatcher)
+        assertSame(container.baseHttpClient.dispatcher, ttsService.httpClient.dispatcher)
+        assertSame(container.baseHttpClient.dispatcher, isbnService.httpClient.dispatcher)
+
+        // Each derived client preserves its service-specific tuned timeouts
+        assertEquals(30_000, chatService.httpClient.callTimeoutMillis)
+        assertEquals(35_000, ttsService.httpClient.callTimeoutMillis)
+        assertEquals(10_000, isbnService.httpClient.callTimeoutMillis)
+    }
+
+    @Test
+    fun defaultAppContainerCloseUnregistersFirebaseAuthStateListenerCleanly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val configuredFirebase = FirebaseConfig(
+            apiKey = "test-close-firebase-api-key",
+            projectId = "memories-close-test",
+            appId = "1:123456789012:android:abcdef1234567890",
+            storageBucket = "memories-close-test.appspot.com",
+            messagingSenderId = "123456789012",
+            googleWebClientId = "123456789012-test.apps.googleusercontent.com",
+        )
+        val container = DefaultAppContainer(
+            context = context,
+            defaultGeminiApiKey = "",
+            defaultFirebaseConfig = configuredFirebase,
+            containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        )
+        activeContainer = container
+
+        val syncService = container.cloudSyncService as FirebaseCloudSyncService
+        assertTrue(syncService.isConfigured)
+        assertTrue(syncService.hasAttachedAuthListener)
+
+        container.close()
+        assertFalse(syncService.hasAttachedAuthListener)
     }
 }

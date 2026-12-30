@@ -1,5 +1,7 @@
 package com.frgorp.memories.ui
 
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
 import com.frgorp.memories.di.AppContainer
 import com.frgorp.memories.domain.AudioCache
 import com.frgorp.memories.domain.AudioPlayer
@@ -1382,12 +1384,163 @@ class MemoriesViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun savedStateHandleRestoresDestinationComposerDraftFilterAndIsbnQueryAcrossRecreation() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val savedStateHandle = SavedStateHandle()
+        val viewModel1 = MemoriesViewModel(fakeContainer, savedStateHandle)
+        val collectJob1 = launch { viewModel1.uiState.collect {} }
+
+        viewModel1.selectLibraryFilter(LibraryFilter.BOOKS)
+        viewModel1.updateLibraryIsbnQuery("9780812968255")
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel1.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+        val convId = viewModel1.uiState.value.activeConversation!!.id
+
+        viewModel1.updateComposerText("Draft surviving process death")
+        testScheduler.runCurrent()
+        collectJob1.cancel()
+
+        // Simulate process death: create a fresh ViewModel using the persisted SavedStateHandle
+        val viewModel2 = MemoriesViewModel(fakeContainer, savedStateHandle)
+        val collectJob2 = launch { viewModel2.uiState.collect {} }
+        advanceUntilIdle()
+
+        val restored = viewModel2.uiState.value
+        assertEquals(MemoriesDestination.Chat(convId), restored.destination)
+        assertEquals("Draft surviving process death", restored.composerText)
+        assertEquals(LibraryFilter.BOOKS, restored.libraryFilter)
+        assertEquals("9780812968255", restored.libraryIsbnQuery)
+        assertEquals(convId, restored.activeConversation?.id)
+
+        // Also verify Settings destination + returnToChatConversationId survives recreation
+        viewModel2.navigateToSettings()
+        testScheduler.runCurrent()
+        collectJob2.cancel()
+
+        val viewModel3 = MemoriesViewModel(fakeContainer, savedStateHandle)
+        val collectJob3 = launch { viewModel3.uiState.collect {} }
+        advanceUntilIdle()
+        assertEquals(MemoriesDestination.Settings, viewModel3.uiState.value.destination)
+        assertEquals(convId, viewModel3.uiState.value.returnToChatConversationId)
+
+        collectJob3.cancel()
+    }
+
+    @Test
+    fun signInWithGoogleUsesCallTimeCallbackWithoutStoringActivityReference() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer(
+            defaultFirebaseConfig = FirebaseConfig(
+                apiKey = "fb-api-key",
+                projectId = "memories-prod",
+                appId = "1:123:android:abc",
+                googleWebClientId = "web-client-123.apps.googleusercontent.com",
+            ),
+        )
+        val factory = MemoriesViewModelFactory(fakeContainer)
+        val viewModel = factory.create(MemoriesViewModel::class.java, CreationExtras.Empty)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        // Passing null surfaces a graceful inline error
+        viewModel.signInWithGoogle(requestGoogleIdToken = null)
+        testScheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.authError?.contains("unavailable") == true)
+
+        // First call uses pre-rotation Activity callback
+        val requestedClientIds1 = mutableListOf<String>()
+        viewModel.signInWithGoogle { webClientId ->
+            requestedClientIds1.add(webClientId)
+            Result.success("id-token-activity-1")
+        }
+        advanceUntilIdle()
+        assertEquals(listOf("web-client-123.apps.googleusercontent.com"), requestedClientIds1)
+        assertEquals(listOf("id-token-activity-1"), fakeContainer.fakeCloud.signedInTokens)
+        assertEquals(1, fakeContainer.fakeCloud.syncAllCalls)
+
+        // Subsequent call after simulated rotation uses new Activity callback (old callback is not invoked again)
+        val requestedClientIds2 = mutableListOf<String>()
+        viewModel.signInWithGoogle { webClientId ->
+            requestedClientIds2.add(webClientId)
+            Result.success("id-token-activity-2")
+        }
+        advanceUntilIdle()
+        assertEquals(1, requestedClientIds1.size)
+        assertEquals(listOf("web-client-123.apps.googleusercontent.com"), requestedClientIds2)
+        assertEquals(listOf("id-token-activity-1", "id-token-activity-2"), fakeContainer.fakeCloud.signedInTokens)
+        assertEquals(2, fakeContainer.fakeCloud.syncAllCalls)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun backgroundSyncAvoidsRedundantRepositoryDoubleUpserts() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-no-double-upsert"))
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.updateAccentIntensity(AccentIntensity.EXPRESSIVE)
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        viewModel.saveOrUpdateNote(
+            NoteDraftRequest(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                excerptOrPlotline = "Retreat into yourself.",
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, fakeContainer.fakeCloud.syncSettingsCalls)
+        assertEquals(1, fakeContainer.fakeCloud.syncConversationsCalls)
+        assertEquals(1, fakeContainer.fakeCloud.syncReferencesCalls)
+        assertEquals(0, fakeContainer.fakeSettings.mergeCloudSettingsCalls)
+        assertEquals(0, fakeContainer.fakeConversations.upsertFromCloudCalls)
+        assertEquals(0, fakeContainer.fakeConversations.upsertReferencesFromCloudCalls)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun rapidDoubleTapOnCuratedWorkOrBookClubPresetCreatesOnlyOneConversation() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val hays = marcus.defaultWorks.first()
+
+        // Double-tap before coroutine completes + immediate follow-up while still on empty chat
+        viewModel.startCuratedConversation(marcus, hays)
+        viewModel.startCuratedConversation(marcus, hays)
+        advanceUntilIdle()
+        viewModel.startCuratedConversation(marcus, hays)
+        advanceUntilIdle()
+
+        assertEquals(1, fakeContainer.fakeConversations.conversations.value.size)
+
+        // Same double-tap protection for Book Club presets
+        val preset = CuratedCatalog.curatedBookClubPresets.first()
+        viewModel.navigateToLibrary()
+        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+        viewModel.startBookClubPreset(preset)
+        advanceUntilIdle()
+
+        assertEquals(2, fakeContainer.fakeConversations.conversations.value.size)
+
+        collectJob.cancel()
+    }
 }
 
 private class FakeAppContainer(
     override val defaultGeminiApiKey: String = "test-api-key",
+    override val defaultFirebaseConfig: FirebaseConfig = FirebaseConfig(),
 ) : AppContainer {
-    override val defaultFirebaseConfig: FirebaseConfig = FirebaseConfig()
 
     val fakeSettings = FakeSettingsRepository(defaultGeminiApiKey, defaultFirebaseConfig)
     val fakeConversations = FakeConversationRepository()
@@ -1720,6 +1873,7 @@ private class FakeSettingsRepository(
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
     private val _effectiveFirebaseConfig = MutableStateFlow(defaultFirebase)
     override val effectiveFirebaseConfig: StateFlow<FirebaseConfig> = _effectiveFirebaseConfig.asStateFlow()
+    var mergeCloudSettingsCalls = 0
 
     override suspend fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings {
         var next = _settings.value
@@ -1739,8 +1893,10 @@ private class FakeSettingsRepository(
         updateSettings { it.copy(firebaseConfigOverride = config) }
     }
 
-    override suspend fun mergeCloudSettings(cloudSettings: SyncableSettings): AppSettings =
-        updateSettings { it.applySyncableSettings(cloudSettings) }
+    override suspend fun mergeCloudSettings(cloudSettings: SyncableSettings): AppSettings {
+        mergeCloudSettingsCalls++
+        return updateSettings { it.applySyncableSettings(cloudSettings) }
+    }
 
     override suspend fun resetToDefaults(preserveApiKey: Boolean) {
         updateSettings { AppSettings() }
@@ -1974,7 +2130,13 @@ private class FakeConversationRepository : ConversationRepository {
         _conversations.update { list -> list.filterNot { it.id == conversationId } }
     }
 
-    override suspend fun upsertFromCloud(cloudConversations: List<Conversation>) = Unit
+    var upsertFromCloudCalls = 0
+    var upsertReferencesFromCloudCalls = 0
+
+    override suspend fun upsertFromCloud(cloudConversations: List<Conversation>) {
+        upsertFromCloudCalls++
+    }
+
     override suspend fun saveReference(reference: SavedReference) {
         _saved.update { listOf(reference) + it }
     }
@@ -1983,7 +2145,9 @@ private class FakeConversationRepository : ConversationRepository {
         _saved.update { list -> list.map { if (it.id == reference.id) reference else it } }
     }
 
-    override suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>) = Unit
+    override suspend fun upsertReferencesFromCloud(cloudReferences: List<SavedReference>) {
+        upsertReferencesFromCloudCalls++
+    }
     override suspend fun deleteSavedReference(referenceId: String) {
         _saved.update { list -> list.filterNot { it.id == referenceId } }
     }
@@ -1996,7 +2160,10 @@ private class FakeCloudSyncService : CloudSyncService {
     override val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
     override val isConfigured: Boolean = true
     var syncSettingsCalls = 0
+    var syncConversationsCalls = 0
     var syncReferencesCalls = 0
+    var syncAllCalls = 0
+    val signedInTokens = mutableListOf<String>()
 
     fun setSignedIn(user: AuthUser) {
         _authUser.value = user
@@ -2004,8 +2171,12 @@ private class FakeCloudSyncService : CloudSyncService {
     }
 
     override fun reconfigure(config: FirebaseConfig) = Unit
-    override suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> =
-        Result.success(AuthUser(uid = "uid-google"))
+    override suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> {
+        signedInTokens.add(idToken)
+        val user = AuthUser(uid = "uid-google")
+        _authUser.value = user
+        return Result.success(user)
+    }
 
     override suspend fun signOut() {
         _authUser.value = null
@@ -2017,13 +2188,18 @@ private class FakeCloudSyncService : CloudSyncService {
         return Result.success(localSettings.toSyncableSettings())
     }
 
-    override suspend fun syncConversations(localConversations: List<Conversation>): Result<List<Conversation>> =
-        Result.success(localConversations)
+    override suspend fun syncConversations(localConversations: List<Conversation>): Result<List<Conversation>> {
+        syncConversationsCalls++
+        return Result.success(localConversations)
+    }
 
     override suspend fun syncSavedReferences(localReferences: List<SavedReference>): Result<List<SavedReference>> {
         syncReferencesCalls++
         return Result.success(localReferences)
     }
 
-    override suspend fun syncAll(): Result<Unit> = Result.success(Unit)
+    override suspend fun syncAll(): Result<Unit> {
+        syncAllCalls++
+        return Result.success(Unit)
+    }
 }

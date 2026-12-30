@@ -44,6 +44,8 @@ internal interface CloudSyncBackend {
 
     suspend fun signOut()
 
+    fun close() = Unit
+
     suspend fun fetchPreferences(uid: String): Map<String, Any?>?
 
     suspend fun upsertPreferences(uid: String, data: Map<String, Any?>)
@@ -52,9 +54,13 @@ internal interface CloudSyncBackend {
 
     suspend fun upsertConversationsBatch(uid: String, items: List<Pair<String, Map<String, Any?>>>)
 
+    suspend fun deleteConversation(uid: String, conversationId: String) = Unit
+
     suspend fun fetchReferences(uid: String): List<Map<String, Any?>>
 
     suspend fun upsertReferencesBatch(uid: String, items: List<Pair<String, Map<String, Any?>>>)
+
+    suspend fun deleteReference(uid: String, referenceId: String) = Unit
 }
 
 /**
@@ -75,6 +81,9 @@ internal class AndroidFirebaseBackend(
     private val listenerLock = Any()
     private var attachedAuth: FirebaseAuth? = null
     private var authStateListener: FirebaseAuth.AuthStateListener? = null
+
+    internal val hasAttachedAuthListener: Boolean
+        get() = synchronized(listenerLock) { attachedAuth != null && authStateListener != null }
 
     override val isConfigured: Boolean
         get() = runtimeManager.isConfigured
@@ -137,6 +146,12 @@ internal class AndroidFirebaseBackend(
         runtimeManager.getAuth()?.signOut()
     }
 
+    override fun close() {
+        synchronized(listenerLock) {
+            detachAuthListenerLocked()
+        }
+    }
+
     override suspend fun fetchPreferences(uid: String): Map<String, Any?>? {
         val db = requireFirestore()
         val snapshot = db.collection(FirestorePaths.USERS_COLLECTION)
@@ -193,6 +208,18 @@ internal class AndroidFirebaseBackend(
         }
     }
 
+    override suspend fun deleteConversation(uid: String, conversationId: String) {
+        val cleanId = conversationId.trim()
+        if (cleanId.isEmpty()) return
+        val db = requireFirestore()
+        db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.CONVERSATIONS_SUBCOLLECTION)
+            .document(cleanId)
+            .delete()
+            .await()
+    }
+
     override suspend fun fetchReferences(uid: String): List<Map<String, Any?>> {
         val db = requireFirestore()
         val snapshot = db.collection(FirestorePaths.USERS_COLLECTION)
@@ -223,6 +250,18 @@ internal class AndroidFirebaseBackend(
             }
             batch.commit().await()
         }
+    }
+
+    override suspend fun deleteReference(uid: String, referenceId: String) {
+        val cleanId = referenceId.trim()
+        if (cleanId.isEmpty()) return
+        val db = requireFirestore()
+        db.collection(FirestorePaths.USERS_COLLECTION)
+            .document(uid)
+            .collection(FirestorePaths.REFERENCES_SUBCOLLECTION)
+            .document(cleanId)
+            .delete()
+            .await()
     }
 
     private fun requireAuth(): FirebaseAuth =
@@ -279,6 +318,7 @@ class FirebaseCloudSyncService internal constructor(
     private val conversationRepository: ConversationRepository,
     initialConfig: FirebaseConfig = settingsRepository.effectiveFirebaseConfig.value,
     private val clock: () -> Instant = { Instant.now() },
+    private val clearCredentialStateAction: suspend () -> Unit = {},
 ) : CloudSyncService {
 
     constructor(
@@ -288,11 +328,14 @@ class FirebaseCloudSyncService internal constructor(
         initialConfig: FirebaseConfig = settingsRepository.effectiveFirebaseConfig.value,
         clock: () -> Instant = { Instant.now() },
     ) : this(
-        backend = AndroidFirebaseBackend(FirebaseRuntimeManager(context)),
+        backend = AndroidFirebaseBackend(FirebaseRuntimeManager(context.applicationContext)),
         settingsRepository = settingsRepository,
         conversationRepository = conversationRepository,
         initialConfig = initialConfig,
         clock = clock,
+        clearCredentialStateAction = {
+            GoogleSignInHelper().clearCredentialState(context.applicationContext)
+        },
     )
 
     constructor(
@@ -307,6 +350,9 @@ class FirebaseCloudSyncService internal constructor(
         conversationRepository = conversationRepository,
         initialConfig = initialConfig,
         clock = clock,
+        clearCredentialStateAction = {
+            GoogleSignInHelper().clearCredentialState(runtimeManager.applicationContext)
+        },
     )
 
     private val syncMutex = Mutex()
@@ -384,9 +430,23 @@ class FirebaseCloudSyncService internal constructor(
         if (isConfigured) {
             runCatching { backend.signOut() }
         }
+        try {
+            clearCredentialStateAction()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort non-fatal cleanup when Credential Manager is unavailable (e.g. unit tests).
+        }
         _authUser.value = null
         _syncStatus.value = if (isConfigured) SyncStatus.SignedOut else SyncStatus.Disabled
     }
+
+    override fun close() {
+        backend.close()
+    }
+
+    internal val hasAttachedAuthListener: Boolean
+        get() = (backend as? AndroidFirebaseBackend)?.hasAttachedAuthListener == true
 
     override suspend fun syncSettings(localSettings: AppSettings): Result<SyncableSettings> =
         syncMutex.withLock {
@@ -488,6 +548,7 @@ class FirebaseCloudSyncService internal constructor(
 
         _syncStatus.value = SyncStatus.Syncing("Syncing Memories with Firebase…")
         try {
+            conversationRepository.awaitLoaded()
             syncSettingsInternal(user.uid, localSettings)
             syncConversationsInternal(user.uid, conversationRepository.conversations.value)
             syncSavedReferencesInternal(user.uid, conversationRepository.savedReferences.value)
@@ -525,14 +586,23 @@ class FirebaseCloudSyncService internal constructor(
         uid: String,
         localConversations: List<Conversation>,
     ): List<Conversation> {
+        conversationRepository.awaitLoaded()
         val remoteDocs = backend.fetchConversations(uid)
         val remoteConversations = remoteDocs.mapNotNull(FirestoreCodec::fromFirestoreConversationMap)
+        val tombstones = conversationRepository.deletedConversationTombstones()
         val mergeResult = SyncMergeEngine.mergeConversations(
             local = localConversations,
             remote = remoteConversations,
+            deletedTombstones = tombstones,
         )
+        for (id in mergeResult.tombstonesToClear) {
+            conversationRepository.clearConversationTombstone(id)
+        }
         if (mergeResult.localChanged) {
             conversationRepository.upsertFromCloud(mergeResult.mergedLocal)
+        }
+        for (id in mergeResult.conversationIdsToDeleteRemotely) {
+            backend.deleteConversation(uid, id)
         }
         if (mergeResult.conversationsToPush.isNotEmpty()) {
             val batchItems = mergeResult.conversationsToPush.map { conv ->
@@ -547,14 +617,23 @@ class FirebaseCloudSyncService internal constructor(
         uid: String,
         localReferences: List<SavedReference>,
     ): List<SavedReference> {
+        conversationRepository.awaitLoaded()
         val remoteDocs = backend.fetchReferences(uid)
         val remoteReferences = remoteDocs.mapNotNull(FirestoreCodec::fromFirestoreReferenceMap)
+        val tombstones = conversationRepository.deletedReferenceTombstones()
         val mergeResult = SyncMergeEngine.mergeSavedReferencesDetailed(
             local = localReferences,
             remote = remoteReferences,
+            deletedTombstones = tombstones,
         )
+        for (id in mergeResult.tombstonesToClear) {
+            conversationRepository.clearReferenceTombstone(id)
+        }
         if (mergeResult.localChanged) {
             conversationRepository.upsertReferencesFromCloud(mergeResult.merged)
+        }
+        for (id in mergeResult.referenceIdsToDeleteRemotely) {
+            backend.deleteReference(uid, id)
         }
         if (mergeResult.referencesToPush.isNotEmpty()) {
             val batchItems = mergeResult.referencesToPush.map { ref ->

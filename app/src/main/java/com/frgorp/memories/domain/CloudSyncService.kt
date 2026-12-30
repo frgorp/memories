@@ -36,4 +36,9 @@ interface CloudSyncService {
     suspend fun syncSavedReferences(localReferences: List<SavedReference>): Result<List<SavedReference>>
 
     suspend fun syncAll(): Result<Unit>
+
+    /**
+     * Releases runtime sync resources such as Firebase Auth state listeners.
+     */
+    fun close() {}
 }

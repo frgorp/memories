@@ -8,16 +8,25 @@ import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.WorkType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.time.Instant
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 class LocalConversationRepositoryTest {
 
@@ -123,6 +132,7 @@ class LocalConversationRepositoryTest {
 
         // Re-instantiate repository from the same directory to verify atomic disk persistence
         val repo2 = LocalConversationRepository(storageDir = dir, clock = { now })
+        repo2.awaitLoaded()
         assertEquals(1, repo2.conversations.value.size)
         val reloaded = repo2.conversations.value.single()
         assertEquals(2, reloaded.messages.size)
@@ -145,6 +155,7 @@ class LocalConversationRepositoryTest {
         repo2.deleteSavedReference("ref-rashomon-1")
         repo2.deleteConversation("conv-kurosawa-1")
         val repo3 = LocalConversationRepository(storageDir = dir, clock = { now })
+        repo3.awaitLoaded()
         assertTrue(repo3.conversations.value.isEmpty())
         assertTrue(repo3.savedReferences.value.isEmpty())
     }
@@ -218,6 +229,7 @@ class LocalConversationRepositoryTest {
         repo.upsertReferencesFromCloud(listOf(remoteRef))
 
         val reloaded = LocalConversationRepository(storageDir = dir, clock = { now })
+        reloaded.awaitLoaded()
         assertEquals(2, reloaded.conversations.value.single().messages.size)
         assertEquals(
             "/data/user/0/com.frgorp.memories/files/audio_cache/conv-marcus/m1.wav",
@@ -263,6 +275,7 @@ class LocalConversationRepositoryTest {
         assertEquals("Revised reflection on inward retreat", updated.reference.readerQuestionContext)
 
         val reloaded = LocalConversationRepository(storageDir = dir, clock = { now })
+        reloaded.awaitLoaded()
         assertEquals(updated, reloaded.savedReferences.value.single())
     }
 
@@ -292,6 +305,7 @@ class LocalConversationRepositoryTest {
         )
 
         val reloaded1 = LocalConversationRepository(storageDir = dir, clock = { now })
+        reloaded1.awaitLoaded()
         assertEquals(
             ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
             reloaded1.conversations.value.single().responseLanguageOverride,
@@ -302,6 +316,7 @@ class LocalConversationRepositoryTest {
         assertNull(reloaded1.conversations.value.single().responseLanguageOverride)
 
         val reloaded2 = LocalConversationRepository(storageDir = dir, clock = { now })
+        reloaded2.awaitLoaded()
         assertNull(reloaded2.conversations.value.single().responseLanguageOverride)
     }
 
@@ -388,6 +403,7 @@ class LocalConversationRepositoryTest {
 
         // Re-instantiate repository from disk to verify full atomic persistence
         val repo2 = LocalConversationRepository(storageDir = dir, clock = { now })
+        repo2.awaitLoaded()
         val reloaded = repo2.conversations.value.single()
         assertTrue(reloaded.isBookClub)
         assertEquals(listOf(marcus.id, seneca.id, dostoevsky.id), reloaded.clubParticipants.map { it.id })
@@ -406,6 +422,198 @@ class LocalConversationRepositoryTest {
         now = Instant.parse("2026-12-30T02:05:00Z")
         repo2.updateActiveClubSpeaker("club-stoic-1", null)
         val repo3 = LocalConversationRepository(storageDir = dir, clock = { now })
+        repo3.awaitLoaded()
         assertNull(repo3.conversations.value.single().activeClubSpeakerId)
+    }
+
+    @Test
+    fun deletionTombstonesPersistAcrossRestartClearOnRecreateAndRespectCapAndRetention() = runTest {
+        val dir = tempFolder.newFolder("memories_tombstones")
+        var now = Instant.parse("2026-12-30T03:00:00Z")
+
+        val repo1 = LocalConversationRepository(
+            storageDir = dir,
+            clock = { now },
+            maxTombstonesPerType = 3,
+            tombstoneRetentionMs = 60_000L,
+        )
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val voice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-t1", AppSettings())
+
+        repo1.createConversation(marcus, meditations, voice, conversationId = "conv-t1")
+        val ref1 = SavedReference(
+            id = "ref-t1",
+            creatorId = marcus.id,
+            creatorName = marcus.name,
+            workType = WorkType.BOOK,
+            reference = ContextReference(workType = WorkType.BOOK, workTitle = "Meditations"),
+            savedAtEpochMs = now.toEpochMilli(),
+            updatedAtIso = now.toString(),
+        )
+        repo1.saveReference(ref1)
+
+        // Delete both at T+10s -> tombstones auto-recorded and persisted to tombstones.json
+        now = Instant.parse("2026-12-30T03:00:10Z")
+        val deletedAtMs = now.toEpochMilli()
+        repo1.deleteConversation("conv-t1")
+        repo1.deleteSavedReference("ref-t1")
+
+        assertTrue(File(dir, LocalConversationRepository.TOMBSTONES_FILE_NAME).isFile)
+        assertEquals(mapOf("conv-t1" to deletedAtMs), repo1.deletedConversationTombstones())
+        assertEquals(mapOf("ref-t1" to deletedAtMs), repo1.deletedReferenceTombstones())
+
+        // Re-instantiate -> tombstones reload cleanly from tombstones.json
+        val repo2 = LocalConversationRepository(
+            storageDir = dir,
+            clock = { now },
+            maxTombstonesPerType = 3,
+            tombstoneRetentionMs = 60_000L,
+        )
+        assertEquals(mapOf("conv-t1" to deletedAtMs), repo2.deletedConversationTombstones())
+        assertEquals(mapOf("ref-t1" to deletedAtMs), repo2.deletedReferenceTombstones())
+
+        // Re-creating the same IDs automatically clears their tombstones
+        now = Instant.parse("2026-12-30T03:00:20Z")
+        repo2.createConversation(marcus, meditations, voice, conversationId = "conv-t1")
+        repo2.saveReference(ref1.copy(updatedAtIso = now.toString()))
+        assertTrue(repo2.deletedConversationTombstones().isEmpty())
+        assertTrue(repo2.deletedReferenceTombstones().isEmpty())
+
+        // Test explicit clearConversationTombstone / clearReferenceTombstone
+        now = Instant.parse("2026-12-30T03:00:25Z")
+        repo2.deleteConversation("conv-t1")
+        repo2.deleteSavedReference("ref-t1")
+        repo2.clearConversationTombstone("conv-t1")
+        repo2.clearReferenceTombstone("ref-t1")
+        assertTrue(repo2.deletedConversationTombstones().isEmpty())
+        assertTrue(repo2.deletedReferenceTombstones().isEmpty())
+
+        // Test cap enforcement (maxTombstonesPerType = 3 keeps 3 newest)
+        now = Instant.parse("2026-12-30T03:00:30Z")
+        repo2.deleteConversation("c-1")
+        now = Instant.parse("2026-12-30T03:00:31Z")
+        repo2.deleteConversation("c-2")
+        now = Instant.parse("2026-12-30T03:00:32Z")
+        repo2.deleteConversation("c-3")
+        now = Instant.parse("2026-12-30T03:00:33Z")
+        repo2.deleteConversation("c-4")
+        assertEquals(setOf("c-2", "c-3", "c-4"), repo2.deletedConversationTombstones().keys)
+
+        // Test age retention pruning (> 60s old entries are pruned)
+        now = Instant.parse("2026-12-30T03:02:00Z")
+        assertTrue(repo2.deletedConversationTombstones().isEmpty())
+    }
+
+    @Test
+    fun corruptJsonFilesAreQuarantinedToBakAndRecoverCleanlyWithoutOverwritingBackup() = runTest {
+        val dir = tempFolder.newFolder("memories_corrupt_json")
+        val now = Instant.parse("2026-12-30T04:00:00Z")
+        val epochMs = now.toEpochMilli()
+
+        val corruptConvPayload = "{corrupt conversations json ["
+        val corruptRefPayload = "not-valid-references-json"
+        val corruptTombstonePayload = "{bad tombstones"
+        File(dir, LocalConversationRepository.CONVERSATIONS_FILE_NAME).writeText(corruptConvPayload)
+        File(dir, LocalConversationRepository.SAVED_REFERENCES_FILE_NAME).writeText(corruptRefPayload)
+        File(dir, LocalConversationRepository.TOMBSTONES_FILE_NAME).writeText(corruptTombstonePayload)
+
+        val repo = LocalConversationRepository(storageDir = dir, clock = { now })
+        repo.awaitLoaded()
+
+        // Falls back cleanly to empty state
+        assertTrue(repo.conversations.value.isEmpty())
+        assertTrue(repo.savedReferences.value.isEmpty())
+        assertTrue(repo.deletedConversationTombstones().isEmpty())
+        assertTrue(repo.deletedReferenceTombstones().isEmpty())
+
+        // Original corrupt files were quarantined to <filename>.corrupt.<epochMs>.bak
+        val convBak = File(dir, "${LocalConversationRepository.CONVERSATIONS_FILE_NAME}.corrupt.$epochMs.bak")
+        val refBak = File(dir, "${LocalConversationRepository.SAVED_REFERENCES_FILE_NAME}.corrupt.$epochMs.bak")
+        val tombBak = File(dir, "${LocalConversationRepository.TOMBSTONES_FILE_NAME}.corrupt.$epochMs.bak")
+        assertTrue(convBak.isFile)
+        assertTrue(refBak.isFile)
+        assertTrue(tombBak.isFile)
+        assertEquals(corruptConvPayload, convBak.readText())
+        assertEquals(corruptRefPayload, refBak.readText())
+        assertEquals(corruptTombstonePayload, tombBak.readText())
+
+        // Subsequent writes succeed cleanly without overwriting quarantined backups
+        val austen = CuratedCatalog.findById("jane-austen")!!
+        val voice = CuratedCatalog.resolveVoiceProfileForConversation(austen, "conv-after-corrupt", AppSettings())
+        repo.createConversation(austen, austen.defaultWorks.first(), voice, conversationId = "conv-after-corrupt")
+        assertEquals(1, repo.conversations.value.size)
+        assertEquals(corruptConvPayload, convBak.readText())
+
+        val reloaded = LocalConversationRepository(storageDir = dir, clock = { now })
+        reloaded.awaitLoaded()
+        assertEquals(listOf("conv-after-corrupt"), reloaded.conversations.value.map { it.id })
+    }
+
+    @Test
+    fun nonBlockingHydrationRunsOnIoDispatcherAndNeverClobbersPreExistingDataOnImmediateWrite() = runTest {
+        val dir = tempFolder.newFolder("memories_nonblocking_hydration")
+        val now = Instant.parse("2026-12-30T05:00:00Z")
+
+        // Seed disk with an existing conversation
+        val seedRepo = LocalConversationRepository(storageDir = dir, clock = { now })
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val austen = CuratedCatalog.findById("jane-austen")!!
+        val marcusVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-existing", AppSettings())
+        val austenVoice = CuratedCatalog.resolveVoiceProfileForConversation(austen, "conv-new", AppSettings())
+        seedRepo.createConversation(marcus, marcus.defaultWorks.first(), marcusVoice, conversationId = "conv-existing")
+
+        // 1. Verify constructor does NOT perform synchronous disk hydration on caller thread
+        val pausedDispatcher = StandardTestDispatcher(testScheduler)
+        val pausedScope = CoroutineScope(SupervisorJob() + pausedDispatcher)
+        try {
+            val lazyRepo = LocalConversationRepository(
+                storageDir = dir,
+                ioDispatcher = pausedDispatcher,
+                clock = { now },
+                scope = pausedScope,
+            )
+            // Before ioDispatcher runs, conversations is empty (no synchronous constructor read!)
+            assertTrue(lazyRepo.conversations.value.isEmpty())
+
+            // Calling a mutator BEFORE background init hydration finishes must await hydration first
+            // so `conv-existing` is NEVER clobbered by the immediate write!
+            lazyRepo.createConversation(austen, austen.defaultWorks.first(), austenVoice, conversationId = "conv-new")
+            assertEquals(
+                setOf("conv-existing", "conv-new"),
+                lazyRepo.conversations.value.map { it.id }.toSet(),
+            )
+        } finally {
+            pausedScope.cancel()
+        }
+
+        // 2. Verify observeConversation awaits initial hydration and IO runs on dedicated IO thread
+        val observedThread = AtomicReference<String>()
+        val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread({
+                observedThread.set(Thread.currentThread().name)
+                runnable.run()
+            }, "memories-test-io-thread")
+        }
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        try {
+            val callerThreadName = Thread.currentThread().name
+            val repo = LocalConversationRepository(
+                storageDir = dir,
+                ioDispatcher = ioDispatcher,
+                clock = { now },
+                scope = ioScope,
+            )
+            val observed = repo.observeConversation("conv-existing").first()
+            assertNotNull(observed)
+            assertEquals("conv-existing", observed!!.id)
+            assertEquals("memories-test-io-thread", observedThread.get())
+            assertFalse(callerThreadName == observedThread.get())
+        } finally {
+            ioScope.cancel()
+            ioDispatcher.close()
+            ioExecutor.shutdownNow()
+        }
     }
 }

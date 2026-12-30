@@ -11,7 +11,6 @@ object FirestorePaths {
     const val PREFERENCES_DOC: String = "preferences"
     const val CONVERSATIONS_SUBCOLLECTION: String = "conversations"
     const val REFERENCES_SUBCOLLECTION: String = "references"
-    const val PASSAGES_SUBCOLLECTION: String = "passages"
 
     fun preferencesPath(uid: String): String =
         "$USERS_COLLECTION/$uid/$META_SUBCOLLECTION/$PREFERENCES_DOC"

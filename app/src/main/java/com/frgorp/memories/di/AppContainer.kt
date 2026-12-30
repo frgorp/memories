@@ -26,6 +26,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * Manual dependency injection contract for **Memories**.
@@ -75,20 +77,50 @@ class DefaultAppContainer(
         )
     }
 
+    private val baseHttpClientLazy: Lazy<OkHttpClient> = lazy {
+        OkHttpClient.Builder().build()
+    }
+    internal val baseHttpClient: OkHttpClient
+        get() = baseHttpClientLazy.value
+
     override val conversationRepository: ConversationRepository by lazy {
-        LocalConversationRepository(context = appContext)
+        LocalConversationRepository(
+            context = appContext,
+            scope = containerScope,
+        )
     }
 
     override val creatorChatService: CreatorChatService by lazy {
-        GeminiCreatorChatService()
+        GeminiCreatorChatService(
+            httpClient = baseHttpClient.newBuilder()
+                .connectTimeout(10_000L, TimeUnit.MILLISECONDS)
+                .readTimeout(25_000L, TimeUnit.MILLISECONDS)
+                .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
+                .callTimeout(30_000L, TimeUnit.MILLISECONDS)
+                .build(),
+        )
     }
 
     override val geminiTtsService: GeminiTtsService by lazy {
-        GeminiTtsServiceImpl()
+        GeminiTtsServiceImpl(
+            httpClient = baseHttpClient.newBuilder()
+                .connectTimeout(10_000L, TimeUnit.MILLISECONDS)
+                .readTimeout(30_000L, TimeUnit.MILLISECONDS)
+                .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
+                .callTimeout(35_000L, TimeUnit.MILLISECONDS)
+                .build(),
+        )
     }
 
     override val isbnLookupService: IsbnLookupService by lazy {
-        HttpIsbnLookupService()
+        HttpIsbnLookupService(
+            httpClient = baseHttpClient.newBuilder()
+                .connectTimeout(5_000L, TimeUnit.MILLISECONDS)
+                .readTimeout(8_000L, TimeUnit.MILLISECONDS)
+                .writeTimeout(5_000L, TimeUnit.MILLISECONDS)
+                .callTimeout(10_000L, TimeUnit.MILLISECONDS)
+                .build(),
+        )
     }
 
     private val audioPlayerLazy: Lazy<AndroidAudioPlayer> = lazy {
@@ -130,13 +162,19 @@ class DefaultAppContainer(
      * Intended for process teardown or test cleanup (not Activity recreation).
      */
     fun close() {
+        containerScope.cancel()
+        if (cloudSyncServiceLazy.isInitialized()) {
+            cloudSyncServiceLazy.value.close()
+        }
         if (audioPlayerLazy.isInitialized()) {
             audioPlayerLazy.value.release()
         }
         if (voiceRecognizerLazy.isInitialized()) {
             voiceRecognizerLazy.value.release()
         }
-        containerScope.cancel()
+        if (baseHttpClientLazy.isInitialized()) {
+            baseHttpClientLazy.value.connectionPool.evictAll()
+        }
     }
 
     companion object {

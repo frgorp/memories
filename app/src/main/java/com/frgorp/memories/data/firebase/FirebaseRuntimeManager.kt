@@ -20,6 +20,9 @@ class FirebaseRuntimeManager(
 ) {
     private val appContext: Context = context.applicationContext
 
+    internal val applicationContext: Context
+        get() = appContext
+
     private val lock = Any()
     private var currentConfig: FirebaseConfig = FirebaseConfig()
     private var activeApp: FirebaseApp? = null

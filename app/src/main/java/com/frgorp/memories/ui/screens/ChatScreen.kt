@@ -31,9 +31,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -46,8 +48,12 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -97,6 +103,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +117,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,6 +148,7 @@ import com.frgorp.memories.ui.components.AiExtrapolationBanner
 import com.frgorp.memories.ui.components.AnimatedVoiceWaveform
 import com.frgorp.memories.ui.components.BookClubBadge
 import com.frgorp.memories.ui.components.BookLanguageDialog
+import com.frgorp.memories.ui.components.CompactTouchTarget
 import com.frgorp.memories.ui.components.IsbnBadge
 import com.frgorp.memories.ui.components.ResponseLanguagePill
 import com.frgorp.memories.ui.components.VoiceProfileDetailDialog
@@ -198,9 +212,9 @@ fun ChatScreenContent(
     onOpenSettings: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
-    var showVoiceDialog by remember { mutableStateOf(false) }
-    var showReferenceDialog by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
+    var showVoiceDialog by rememberSaveable { mutableStateOf(false) }
+    var showReferenceDialog by rememberSaveable { mutableStateOf(false) }
+    var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
 
     val resolvedLanguage = remember(
         conversation.work,
@@ -310,13 +324,16 @@ fun ChatScreenContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.size(48.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Back to Library",
+                            contentDescription = "Back to Archive",
                         )
                     }
                     Column(
@@ -342,6 +359,7 @@ fun ChatScreenContent(
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -367,37 +385,38 @@ fun ChatScreenContent(
                             )
                         }
                     }
-                    Surface(
-                        modifier = Modifier
-                            .padding(end = 6.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showReferenceDialog = true
-                            },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isBook) extended.bookContainer else extended.movieContainer,
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (isBook) extended.bookBorder else extended.movieBorder,
-                        ),
+                    CompactTouchTarget(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showReferenceDialog = true
+                        },
+                        modifier = Modifier.padding(end = 4.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isBook) extended.bookContainer else extended.movieContainer,
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (isBook) extended.bookBorder else extended.movieBorder,
+                            ),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PushPin,
-                                contentDescription = null,
-                                tint = if (isBook) extended.onBookContainer else extended.onMovieContainer,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = if (isBook) "Pin Passage" else "Pin Scene",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isBook) extended.onBookContainer else extended.onMovieContainer,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PushPin,
+                                    contentDescription = null,
+                                    tint = if (isBook) extended.onBookContainer else extended.onMovieContainer,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (isBook) "Pin Passage" else "Pin Scene",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isBook) extended.onBookContainer else extended.onMovieContainer,
+                                )
+                            }
                         }
                     }
                 }
@@ -444,13 +463,14 @@ fun ChatScreenContent(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clickable { showVoiceDialog = true },
                         color = extended.voiceBrassContainer,
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                .padding(horizontal = 12.dp, vertical = 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -508,10 +528,12 @@ fun ChatScreenContent(
         ) {
             Surface(
                 color = extended.statusSuccessContainer,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 0.dp, bottom = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -523,13 +545,13 @@ fun ChatScreenContent(
                     )
                     IconButton(
                         onClick = onDismissInfoMessage,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = "Dismiss",
                             tint = extended.onStatusSuccessContainer,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -706,13 +728,15 @@ fun ChatScreenContent(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -733,13 +757,13 @@ fun ChatScreenContent(
                         )
                         IconButton(
                             onClick = onDismissChatError,
-                            modifier = Modifier.size(26.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = "Dismiss error",
                                 tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
@@ -755,90 +779,92 @@ fun ChatScreenContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (showOpenSettings) {
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onOpenSettings()
-                                        },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.error,
+                                CompactTouchTarget(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenSettings()
+                                    },
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.error,
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Key,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onError,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            text = "Open Settings",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = MaterialTheme.colorScheme.onError,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Key,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onError,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "Open Settings",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = MaterialTheme.colorScheme.onError,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
                             }
                             if (showRetry) {
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onRetryLastTurn()
-                                        },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (showOpenSettings) {
-                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-                                    } else {
-                                        MaterialTheme.colorScheme.error
-                                    },
-                                    border = if (showOpenSettings) {
-                                        BorderStroke(
-                                            0.75.dp,
-                                            MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.35f),
-                                        )
-                                    } else {
-                                        null
+                                CompactTouchTarget(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRetryLastTurn()
                                     },
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (showOpenSettings) {
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        },
+                                        border = if (showOpenSettings) {
+                                            BorderStroke(
+                                                0.75.dp,
+                                                MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.35f),
+                                            )
+                                        } else {
+                                            null
+                                        },
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Refresh,
-                                            contentDescription = null,
-                                            tint = if (showOpenSettings) {
-                                                MaterialTheme.colorScheme.onErrorContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onError
-                                            },
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            text = "Retry",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = if (showOpenSettings) {
-                                                MaterialTheme.colorScheme.onErrorContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onError
-                                            },
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = null,
+                                                tint = if (showOpenSettings) {
+                                                    MaterialTheme.colorScheme.onErrorContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onError
+                                                },
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "Retry",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = if (showOpenSettings) {
+                                                    MaterialTheme.colorScheme.onErrorContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onError
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -907,7 +933,7 @@ fun ChatScreenContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -929,33 +955,42 @@ fun ChatScreenContent(
                         animationSpec = MemoriesMotion.colorSpec(reducedMotion),
                         label = "AutoSpeakBorder",
                     )
-                    Surface(
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleAutoSpeak(!autoSpeakReplies)
-                            },
-                        shape = RoundedCornerShape(999.dp),
-                        color = autoSpeakBg,
-                        border = BorderStroke(0.75.dp, autoSpeakBorder),
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .toggleable(
+                                value = autoSpeakReplies,
+                                role = Role.Switch,
+                                onValueChange = { next ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleAutoSpeak(next)
+                                },
+                            ),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = autoSpeakBg,
+                            border = BorderStroke(0.75.dp, autoSpeakBorder),
                         ) {
-                            Icon(
-                                imageVector = if (autoSpeakReplies) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
-                                contentDescription = null,
-                                tint = if (autoSpeakReplies) extended.voiceBrass else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = if (autoSpeakReplies) "Auto-Speak On" else "Auto-Speak Off",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (autoSpeakReplies) extended.onVoiceBrassContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (autoSpeakReplies) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                                    contentDescription = null,
+                                    tint = if (autoSpeakReplies) extended.voiceBrass else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = if (autoSpeakReplies) "Auto-Speak On" else "Auto-Speak Off",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (autoSpeakReplies) extended.onVoiceBrassContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     Text(
@@ -1046,7 +1081,7 @@ fun ChatScreenContent(
                             containerColor = accentColor,
                             contentColor = sendContentColor,
                         ),
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         AnimatedContent(
                             targetState = isGeneratingReply,
@@ -1167,7 +1202,7 @@ private fun MicActionButton(
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(44.dp),
+        modifier = Modifier.size(48.dp),
     ) {
         if (isListening) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1199,7 +1234,7 @@ private fun MicActionButton(
                 containerColor = buttonContainer,
                 contentColor = buttonContent,
             ),
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier.size(48.dp),
         ) {
             AnimatedContent(
                 targetState = isListening,
@@ -1308,11 +1343,13 @@ private fun SideBySideSpeakerSwitcher(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 0.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1320,14 +1357,19 @@ private fun SideBySideSpeakerSwitcher(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectPerspective(SpeakerPerspective.CREATOR) },
+                        .selectable(
+                            selected = authorSelected,
+                            role = Role.Tab,
+                            onClick = { onSelectPerspective(SpeakerPerspective.CREATOR) },
+                        ),
                     shape = RoundedCornerShape(10.dp),
                     color = authorBg,
                     border = BorderStroke(authorBorderWidth, authorBorderColor),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(
@@ -1376,14 +1418,19 @@ private fun SideBySideSpeakerSwitcher(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectPerspective(SpeakerPerspective.TRANSLATOR) },
+                        .selectable(
+                            selected = translatorSelected,
+                            role = Role.Tab,
+                            onClick = { onSelectPerspective(SpeakerPerspective.TRANSLATOR) },
+                        ),
                     shape = RoundedCornerShape(10.dp),
                     color = translatorBg,
                     border = BorderStroke(translatorBorderWidth, translatorBorderColor),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(
@@ -1430,13 +1477,13 @@ private fun SideBySideSpeakerSwitcher(
 
                 IconButton(
                     onClick = onInspectVoices,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Info,
                         contentDescription = "Inspect both locked voices",
                         tint = extended.voiceBrass,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -1463,14 +1510,14 @@ private fun SideBySideSpeakerSwitcher(
                         cornerRadius = corner,
                     )
                 }
-                Spacer(modifier = Modifier.width(34.dp))
+                Spacer(modifier = Modifier.width(54.dp))
             }
 
             // Compact Response Language strip (tappable pill opens BookLanguageDialog)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 1.dp),
+                    .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1529,6 +1576,7 @@ private fun PinnedContextCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .animateContentSize(
                 animationSpec = if (reducedMotion) {
                     MemoriesMotion.dpSpec(true)
@@ -1544,8 +1592,8 @@ private fun PinnedContextCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .archivalMarginRule(color = accent, insetVertical = 8.dp)
-                .padding(start = 14.dp, end = 6.dp, top = 7.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .padding(start = 14.dp, end = 4.dp, top = 0.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1570,23 +1618,22 @@ private fun PinnedContextCard(
                         accent = accent,
                         border = border,
                         onClick = onBookmark,
-                        modifier = Modifier.padding(end = 2.dp),
                     )
                 }
-                IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.Edit,
                         contentDescription = "Edit pinned context",
                         tint = accent,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
-                IconButton(onClick = onClear, modifier = Modifier.size(26.dp)) {
+                IconButton(onClick = onClear, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Clear pinned context",
                         tint = accent,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
@@ -1650,32 +1697,33 @@ private fun PinnedContextCard(
                         } else {
                             "Ask ${creatorName.ifBlank { "Author" }}"
                         }
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { onAskPerspective(askTarget) },
-                            shape = RoundedCornerShape(999.dp),
-                            color = pillContainer,
-                            border = BorderStroke(0.75.dp, pillBorder),
+                        CompactTouchTarget(
+                            onClick = { onAskPerspective(askTarget) },
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = pillContainer,
+                                border = BorderStroke(0.75.dp, pillBorder),
                             ) {
-                                Icon(
-                                    imageVector = if (askingTranslator) Icons.Outlined.Translate else Icons.AutoMirrored.Outlined.MenuBook,
-                                    contentDescription = null,
-                                    tint = pillIconTint,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = pillLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = pillTextColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (askingTranslator) Icons.Outlined.Translate else Icons.AutoMirrored.Outlined.MenuBook,
+                                        contentDescription = null,
+                                        tint = pillIconTint,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = pillLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = pillTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1730,31 +1778,33 @@ private fun SaveNotePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-        border = BorderStroke(0.75.dp, border),
+    CompactTouchTarget(
+        onClick = onClick,
+        modifier = modifier,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+            border = BorderStroke(0.75.dp, border),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.BookmarkBorder,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = "Save Note",
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-                maxLines = 1,
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.BookmarkBorder,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = "Save Note",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -1792,11 +1842,13 @@ private fun UserMessageBubble(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = extended.onUserBubbleContainer,
-                )
+                SelectionContainer {
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = extended.onUserBubbleContainer,
+                    )
+                }
             }
         }
     }
@@ -1878,7 +1930,7 @@ private fun CreatorMessageCard(
             "Original ${conversation.work.originalLanguage}"
         else -> conversation.work.title
     }
-    var expandedCitationIndex by remember(message.id) { mutableStateOf<Int?>(null) }
+    var expandedCitationIndex by rememberSaveable(message.id) { mutableStateOf<Int?>(null) }
     val selectedCitation = expandedCitationIndex?.let { message.citations.getOrNull(it) }
     var lastSelectedCitation by remember(message.id) { mutableStateOf<SourceCitation?>(null) }
     if (selectedCitation != null) {
@@ -1944,11 +1996,13 @@ private fun CreatorMessageCard(
             }
 
             // Editorial Serif speaker response prose
-            Text(
-                text = message.text,
-                style = MemoriesTextStyles.creatorDialogue,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            SelectionContainer {
+                Text(
+                    text = message.text,
+                    style = MemoriesTextStyles.creatorDialogue,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
 
             // Inline Gemini TTS Audio Player Bar (bound strictly to this speaker's locked VoiceProfile)
             InlineTtsAudioBar(
@@ -1981,7 +2035,7 @@ private fun CreatorMessageCard(
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         message.citations.forEachIndexed { idx, citation ->
                             val isExpanded = expandedCitationIndex == idx
@@ -2075,49 +2129,50 @@ private fun CreatorMessageCard(
                 } else {
                     "Ask ${conversation.creator.name} (original ${conversation.work.originalLanguage.ifBlank { "text" }})"
                 }
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onAskOtherPerspective(otherPerspective) },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
-                        extended.translatorContainer
-                    } else {
-                        extended.bookContainer
-                    },
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
-                            extended.translatorBorder
-                        } else {
-                            extended.bookBorder
-                        },
-                    ),
+                CompactTouchTarget(
+                    onClick = { onAskOtherPerspective(otherPerspective) },
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
+                            extended.translatorContainer
+                        } else {
+                            extended.bookContainer
+                        },
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
+                                extended.translatorBorder
+                            } else {
+                                extended.bookBorder
+                            },
+                        ),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Translate,
-                            contentDescription = null,
-                            tint = if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
-                                extended.translatorAccent
-                            } else {
-                                extended.bookAccent
-                            },
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = otherLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
-                                extended.onTranslatorContainer
-                            } else {
-                                extended.onBookContainer
-                            },
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Translate,
+                                contentDescription = null,
+                                tint = if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
+                                    extended.translatorAccent
+                                } else {
+                                    extended.bookAccent
+                                },
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = otherLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (otherPerspective == SpeakerPerspective.TRANSLATOR) {
+                                    extended.onTranslatorContainer
+                                } else {
+                                    extended.onBookContainer
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -2160,41 +2215,45 @@ private fun CitationPill(
             append(citation.location)
         }
     }
-    Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(999.dp),
-        color = pillBg,
-        border = BorderStroke(0.75.dp, pillBorder),
+    CompactTouchTarget(
+        onClick = onClick,
+        modifier = Modifier.semantics {
+            stateDescription = if (expanded) "Expanded" else "Collapsed"
+        },
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = pillBg,
+            border = BorderStroke(0.75.dp, pillBorder),
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (citation.note.isNotBlank()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Icon(
-                    imageVector = Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) "Collapse source note" else "Expand source note",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(13.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
+                    imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(12.dp),
                 )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (citation.note.isNotBlank()) {
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .graphicsLayer { rotationZ = chevronRotation },
+                    )
+                }
             }
         }
     }
@@ -2274,6 +2333,13 @@ private fun InlineTtsAudioBar(
         label = "AudioActionBg",
     )
 
+    val showStopButton = isThisPlaying || isThisPaused
+    val showReplayButton = !showStopButton &&
+        !message.localAudioPath.isNullOrBlank() &&
+        thisError == null &&
+        !isThisSynthesizing
+    val hasTrailingAction = showStopButton || showReplayButton
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -2291,57 +2357,59 @@ private fun InlineTtsAudioBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 9.dp, vertical = 7.dp),
+                .padding(end = if (hasTrailingAction) 0.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            Surface(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = if (thisError != null) onRetry else onTogglePlayback),
-                shape = CircleShape,
-                color = actionButtonColor,
+            CompactTouchTarget(
+                onClick = if (thisError != null) onRetry else onTogglePlayback,
+                modifier = Modifier.size(48.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    AnimatedContent(
-                        targetState = actionMode,
-                        transitionSpec = {
-                            if (reducedMotion) {
-                                fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                            } else {
-                                (scaleIn(initialScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
-                                    fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
-                                    (scaleOut(targetScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
-                                        fadeOut(tween(MemoriesMotion.DurationQuick)))
+                Surface(
+                    modifier = Modifier.size(32.dp),
+                    shape = CircleShape,
+                    color = actionButtonColor,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AnimatedContent(
+                            targetState = actionMode,
+                            transitionSpec = {
+                                if (reducedMotion) {
+                                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                                } else {
+                                    (scaleIn(initialScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                        fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
+                                        (scaleOut(targetScale = 0.8f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
+                                            fadeOut(tween(MemoriesMotion.DurationQuick)))
+                                }
+                            },
+                            label = "AudioActionIconSwap",
+                        ) { mode ->
+                            when (mode) {
+                                AudioActionMode.SYNTHESIZING -> CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onTertiary,
+                                )
+                                AudioActionMode.PLAYING -> Icon(
+                                    imageVector = Icons.Outlined.Pause,
+                                    contentDescription = "Pause audio",
+                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                AudioActionMode.ERROR -> Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = "Retry audio synthesis",
+                                    tint = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                AudioActionMode.IDLE -> Icon(
+                                    imageVector = Icons.Outlined.PlayArrow,
+                                    contentDescription = "Listen",
+                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                    modifier = Modifier.size(19.dp),
+                                )
                             }
-                        },
-                        label = "AudioActionIconSwap",
-                    ) { mode ->
-                        when (mode) {
-                            AudioActionMode.SYNTHESIZING -> CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onTertiary,
-                            )
-                            AudioActionMode.PLAYING -> Icon(
-                                imageVector = Icons.Outlined.Pause,
-                                contentDescription = "Pause audio",
-                                tint = MaterialTheme.colorScheme.onTertiary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            AudioActionMode.ERROR -> Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = "Retry audio synthesis",
-                                tint = MaterialTheme.colorScheme.onError,
-                                modifier = Modifier.size(17.dp),
-                            )
-                            AudioActionMode.IDLE -> Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
-                                contentDescription = "Listen",
-                                tint = MaterialTheme.colorScheme.onTertiary,
-                                modifier = Modifier.size(19.dp),
-                            )
                         }
                     }
                 }
@@ -2358,7 +2426,7 @@ private fun InlineTtsAudioBar(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         AnimatedVoiceWaveform(
@@ -2387,7 +2455,7 @@ private fun InlineTtsAudioBar(
                         )
                     }
                     if (durationLabel != null) {
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = durationLabel,
                             style = MemoriesTextStyles.monoMetadata,
@@ -2397,7 +2465,7 @@ private fun InlineTtsAudioBar(
                 }
 
                 AnimatedVisibility(
-                    visible = isThisPlaying || isThisPaused,
+                    visible = showStopButton,
                     enter = MemoriesMotion.enterFadeExpand(reducedMotion),
                     exit = MemoriesMotion.exitFadeShrink(reducedMotion),
                 ) {
@@ -2417,40 +2485,37 @@ private fun InlineTtsAudioBar(
             }
 
             AnimatedVisibility(
-                visible = isThisPlaying || isThisPaused,
+                visible = showStopButton,
                 enter = fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
                 exit = fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
             ) {
                 IconButton(
                     onClick = onStop,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Stop,
                         contentDescription = "Stop playback",
                         tint = extended.voiceBrass,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
             AnimatedVisibility(
-                visible = !(isThisPlaying || isThisPaused) &&
-                    !message.localAudioPath.isNullOrBlank() &&
-                    thisError == null &&
-                    !isThisSynthesizing,
+                visible = showReplayButton,
                 enter = fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
                 exit = fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)),
             ) {
                 IconButton(
                     onClick = onReplay,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Replay,
                         contentDescription = "Replay audio",
                         tint = extended.voiceBrass,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -2487,6 +2552,7 @@ private fun VoiceInputStatusStrip(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite }
                         .animateContentSize(
                             animationSpec = if (reducedMotion) {
                                 MemoriesMotion.dpSpec(true)
@@ -2527,10 +2593,12 @@ private fun VoiceInputStatusStrip(
             is VoiceInputState.Error -> {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 0.dp, bottom = 0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -2548,12 +2616,12 @@ private fun VoiceInputStatusStrip(
                         )
                         IconButton(
                             onClick = onDismissError,
-                            modifier = Modifier.size(26.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = "Dismiss",
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(17.dp),
                             )
                         }
                     }
@@ -2626,21 +2694,20 @@ private fun ChatEmptyState(
                             color = extended.onVoiceBrassContainer.copy(alpha = 0.84f),
                         )
                     }
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onOpenSettings),
-                        shape = RoundedCornerShape(999.dp),
-                        color = extended.voiceBrass,
-                    ) {
-                        Text(
-                            text = "Open Settings",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onTertiary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    CompactTouchTarget(onClick = onOpenSettings) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = extended.voiceBrass,
+                        ) {
+                            Text(
+                                text = "Open Settings",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onTertiary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
@@ -2680,6 +2747,7 @@ private fun ChatEmptyState(
                     },
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
                 )
                 if (isBookClub) {
                     Text(
@@ -2754,7 +2822,9 @@ private fun ChatEmptyState(
             },
             style = MemoriesTextStyles.archivalOverline,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp),
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .semantics { heading() },
         )
 
         starters.forEach { prompt ->
@@ -2762,6 +2832,7 @@ private fun ChatEmptyState(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .archivalPressScale(starterInteraction)
                     .clip(RoundedCornerShape(12.dp))
                     .clickable(
@@ -2805,6 +2876,7 @@ private fun WaitingOnGeminiCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .animateContentSize(
                 animationSpec = if (reducedMotion) {
                     MemoriesMotion.dpSpec(true)
@@ -2858,32 +2930,31 @@ private fun WaitingOnGeminiCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onCancel),
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.45f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    CompactTouchTarget(onClick = onCancel) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                            border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.45f)),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = null,
-                                tint = accentColor,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = "Cancel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -2949,27 +3020,33 @@ private fun BookClubTableRosterStrip(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 0.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             // Row 1: Compact 2-line Table Roster chips so All at Table + all 3 seated figures & locked voices fit cleanly at 411dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .selectableGroup()
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Surface(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectClubSpeaker(null) },
+                        .selectable(
+                            selected = allSelected,
+                            role = Role.Tab,
+                            onClick = { onSelectClubSpeaker(null) },
+                        ),
                     shape = RoundedCornerShape(10.dp),
                     color = allBg,
                     border = BorderStroke(allStroke, allBorder),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(1.dp),
                     ) {
                         Row(
@@ -3023,14 +3100,19 @@ private fun BookClubTableRosterStrip(
                     )
                     Surface(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectClubSpeaker(participant.id) },
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.Tab,
+                                onClick = { onSelectClubSpeaker(participant.id) },
+                            ),
                         shape = RoundedCornerShape(10.dp),
                         color = chipBg,
                         border = BorderStroke(chipStroke, chipBorder),
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
                             Text(
@@ -3095,32 +3177,31 @@ private fun BookClubTableRosterStrip(
                 }
 
                 if (hasClubReplies) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onPlayTable),
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isQueueActive) extended.voiceBrass else extended.voiceBrassContainer,
-                        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    CompactTouchTarget(onClick = onPlayTable) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isQueueActive) extended.voiceBrass else extended.voiceBrassContainer,
+                            border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
                         ) {
-                            Icon(
-                                imageVector = if (isQueueActive) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                                contentDescription = null,
-                                tint = if (isQueueActive) MaterialTheme.colorScheme.onTertiary else extended.voiceBrass,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = if (isQueueActive) "Stop Table" else "Play Table",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isQueueActive) MaterialTheme.colorScheme.onTertiary else extended.onVoiceBrassContainer,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isQueueActive) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                    contentDescription = null,
+                                    tint = if (isQueueActive) MaterialTheme.colorScheme.onTertiary else extended.voiceBrass,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = if (isQueueActive) "Stop Table" else "Play Table",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isQueueActive) MaterialTheme.colorScheme.onTertiary else extended.onVoiceBrassContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -3133,13 +3214,13 @@ private fun BookClubTableRosterStrip(
 
                 IconButton(
                     onClick = onInspectVoices,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Info,
                         contentDescription = "Inspect all locked voices",
                         tint = extended.voiceBrass,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
             }
@@ -3177,36 +3258,34 @@ private fun ClubInviteModerationBar(
                 val seatColors = bookClubSeatColors(seatIndex)
                 val shortName = shortHistoricalFigureName(participant.name)
                 val interactionSource = remember(participant.id) { MutableInteractionSource() }
-                Surface(
-                    modifier = Modifier
-                        .archivalPressScale(interactionSource)
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = androidx.compose.foundation.LocalIndication.current,
-                            onClick = { onInvite(participant.id) },
-                        ),
-                    shape = RoundedCornerShape(999.dp),
-                    color = seatColors.container.copy(alpha = 0.72f),
-                    border = BorderStroke(0.75.dp, seatColors.border),
+                CompactTouchTarget(
+                    onClick = { onInvite(participant.id) },
+                    interactionSource = interactionSource,
+                    modifier = Modifier.archivalPressScale(interactionSource),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = seatColors.container.copy(alpha = 0.72f),
+                        border = BorderStroke(0.75.dp, seatColors.border),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Groups,
-                            contentDescription = null,
-                            tint = seatColors.accent,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "Invite $shortName to weigh in",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = seatColors.onContainer,
-                            maxLines = 1,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Groups,
+                                contentDescription = null,
+                                tint = seatColors.accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Invite $shortName to weigh in",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = seatColors.onContainer,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -3244,9 +3323,9 @@ private fun ComposerAudioQueueStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 AnimatedVoiceWaveform(
                     isPlaying = isPlaying,
@@ -3274,10 +3353,34 @@ private fun ComposerAudioQueueStrip(
                     }
                 }
                 if (lastQueue.hasNext) {
+                    CompactTouchTarget(onClick = onSkipNext) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Next",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extended.onVoiceBrassContainer,
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.SkipNext,
+                                    contentDescription = null,
+                                    tint = extended.voiceBrass,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                CompactTouchTarget(onClick = onStop) {
                     Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onSkipNext),
                         shape = RoundedCornerShape(999.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
                         border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
@@ -3287,44 +3390,18 @@ private fun ComposerAudioQueueStrip(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Stop,
+                                contentDescription = null,
+                                tint = extended.voiceBrass,
+                                modifier = Modifier.size(13.dp),
+                            )
                             Text(
-                                text = "Next",
+                                text = "Stop",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = extended.onVoiceBrassContainer,
                             )
-                            Icon(
-                                imageVector = Icons.Outlined.SkipNext,
-                                contentDescription = "Next speaker",
-                                tint = extended.voiceBrass,
-                                modifier = Modifier.size(14.dp),
-                            )
                         }
-                    }
-                }
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(onClick = onStop),
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                    border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Stop,
-                            contentDescription = "Stop table queue",
-                            tint = extended.voiceBrass,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "Stop",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = extended.onVoiceBrassContainer,
-                        )
                     }
                 }
             }
@@ -3414,12 +3491,14 @@ private fun ComposerGeminiWaitingStrip(
             } else {
                 extended.voiceBrassContainer
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { liveRegion = LiveRegionMode.Polite },
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = if (lastWasChat) 0.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -3445,22 +3524,21 @@ private fun ComposerGeminiWaitingStrip(
                     modifier = Modifier.weight(1f),
                 )
                 if (lastWasChat) {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onCancelReply),
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.45f)),
-                    ) {
-                        Text(
-                            text = "Cancel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    CompactTouchTarget(onClick = onCancelReply) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                            border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.45f)),
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
@@ -3538,10 +3616,10 @@ private fun ContextReferenceEditorDialog(
     onDismiss: () -> Unit,
     onSave: (ContextReference?) -> Unit,
 ) {
-    var sectionOrScene by remember(initial) { mutableStateOf(initial?.sectionOrScene.orEmpty()) }
-    var pageOrTimestamp by remember(initial) { mutableStateOf(initial?.pageOrTimestamp.orEmpty()) }
-    var excerptOrPlotline by remember(initial) { mutableStateOf(initial?.excerptOrPlotline.orEmpty()) }
-    var readerFocus by remember(initial) { mutableStateOf(initial?.readerQuestionContext.orEmpty()) }
+    var sectionOrScene by rememberSaveable(initial?.sectionOrScene) { mutableStateOf(initial?.sectionOrScene.orEmpty()) }
+    var pageOrTimestamp by rememberSaveable(initial?.pageOrTimestamp) { mutableStateOf(initial?.pageOrTimestamp.orEmpty()) }
+    var excerptOrPlotline by rememberSaveable(initial?.excerptOrPlotline) { mutableStateOf(initial?.excerptOrPlotline.orEmpty()) }
+    var readerFocus by rememberSaveable(initial?.readerQuestionContext) { mutableStateOf(initial?.readerQuestionContext.orEmpty()) }
 
     val isBook = workType == WorkType.BOOK
     AlertDialog(

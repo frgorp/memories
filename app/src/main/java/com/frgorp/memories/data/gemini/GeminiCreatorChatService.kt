@@ -73,7 +73,7 @@ data class StructuredBookClubReplyPayload(
  * fallback parser, and never logs raw API keys.
  */
 class GeminiCreatorChatService(
-    private val httpClient: OkHttpClient = GeminiHttpSupport.createDefaultClient(),
+    internal val httpClient: OkHttpClient = GeminiHttpSupport.createDefaultClient(),
     private val baseUrl: String = GeminiModels.API_BASE_URL,
     private val promptBuilder: PrimarySourcePromptBuilder = PrimarySourcePromptBuilder(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,

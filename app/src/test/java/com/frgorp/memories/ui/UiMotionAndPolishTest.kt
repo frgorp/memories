@@ -1,6 +1,7 @@
 package com.frgorp.memories.ui
 
 import android.app.Application
+import android.widget.Magnifier
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
@@ -8,19 +9,45 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.frgorp.memories.model.AccentIntensity
@@ -38,6 +65,7 @@ import com.frgorp.memories.model.IsbnBookMetadata
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
 import com.frgorp.memories.model.ResponseLanguageMode
+import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SpeechAudioState
@@ -67,6 +95,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import java.io.File
 
 @RunWith(AndroidJUnit4::class)
@@ -1425,6 +1455,555 @@ class UiMotionAndPolishTest {
         assertTrue(returnedToChat)
     }
 
+    @Test
+    fun deleteConfirmationDialogPreservesOnCancelAndDeletesOnConfirmForConversationsAndNotes() {
+        val marcusConv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+        val savedNote = SavedReference(
+            id = "note-confirm-1",
+            creatorId = "marcus-aurelius",
+            creatorName = "Marcus Aurelius",
+            workType = WorkType.BOOK,
+            reference = ContextReference(
+                workType = WorkType.BOOK,
+                workTitle = "Meditations",
+                sectionOrScene = "Book IV, §3",
+                excerptOrPlotline = "Retreat into your own mind.",
+            ),
+            savedAtEpochMs = 1_000L,
+        )
+        val deletedConvIds = mutableListOf<String>()
+        val deletedNoteIds = mutableListOf<String>()
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                LibraryScreenContent(
+                    state = MemoriesUiState(
+                        libraryFilter = LibraryFilter.ALL,
+                        conversations = listOf(marcusConv),
+                        savedReferences = listOf(savedNote),
+                    ),
+                    onSelectFilter = {},
+                    onOpenConversation = {},
+                    onDeleteConversation = { deletedConvIds.add(it) },
+                    onStartCuratedConversation = { _, _ -> },
+                    onCreateCustomConversation = {},
+                    onDeleteSavedReference = { deletedNoteIds.add(it) },
+                    onOpenAiDisclosure = {},
+                )
+            }
+        }
+
+        // Conversation delete: Cancel preserves
+        composeTestRule.onNodeWithContentDescription("Delete conversation")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Delete Dialogue?").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(deletedConvIds.isEmpty())
+
+        // Conversation delete: Confirm deletes
+        composeTestRule.onNodeWithContentDescription("Delete conversation").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Delete").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(marcusConv.id), deletedConvIds)
+
+        // Saved note delete: scroll into view, Cancel preserves, Confirm deletes
+        composeTestRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .performScrollToKey("saved_${savedNote.id}")
+        composeTestRule.onNodeWithContentDescription("Remove note")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Delete Note?").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(deletedNoteIds.isEmpty())
+
+        composeTestRule.onNodeWithContentDescription("Remove note").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Delete").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(savedNote.id), deletedNoteIds)
+    }
+
+    @Test
+    fun libraryCuratedCardDoubleTapGuardPreventsDuplicateStarts() {
+        var starts = 0
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                LibraryScreenContent(
+                    state = MemoriesUiState(libraryFilter = LibraryFilter.ALL),
+                    onSelectFilter = {},
+                    onOpenConversation = {},
+                    onDeleteConversation = {},
+                    onStartCuratedConversation = { _, _ -> starts++ },
+                    onCreateCustomConversation = {},
+                    onDeleteSavedReference = {},
+                    onOpenAiDisclosure = {},
+                )
+            }
+        }
+
+        val haysRow = composeTestRule.onNodeWithText("Tr. Gregory Hays")
+        haysRow.assertHeightIsAtLeast(48.dp)
+        haysRow.performClick()
+        haysRow.performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, starts)
+    }
+
+    @Test
+    fun talkBackSemanticsHeadingsTabsSwitchesStateDescriptionsLiveRegionsBottomBarAndTouchTargets() {
+        val marcusConv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+        val clubConv = buildStoicismBookClubPreviewConversation()
+        var activeView by mutableStateOf("library")
+        var activePerspective by mutableStateOf(SpeakerPerspective.CREATOR)
+        var activeClubSpeaker by mutableStateOf<String?>(null)
+        var autoSpeak by mutableStateOf(true)
+        var showGenerating by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                when (activeView) {
+                    "library" -> Scaffold(
+                        bottomBar = {
+                            MemoriesBottomBar(
+                                destination = MemoriesDestination.Library,
+                                onSelectLibrary = {},
+                                onSelectSettings = {},
+                            )
+                        },
+                    ) { padding ->
+                        LibraryScreenContent(
+                            state = MemoriesUiState(
+                                destination = MemoriesDestination.Library,
+                                conversations = listOf(marcusConv),
+                            ),
+                            onSelectFilter = {},
+                            onOpenConversation = {},
+                            onDeleteConversation = {},
+                            onStartCuratedConversation = { _, _ -> },
+                            onCreateCustomConversation = {},
+                            onDeleteSavedReference = {},
+                            onOpenAiDisclosure = {},
+                            modifier = Modifier.padding(padding),
+                        )
+                    }
+
+                    "chat" -> ChatScreenContent(
+                        conversation = marcusConv.copy(activeSpeakerPerspective = activePerspective),
+                        composerText = "Draft question",
+                        isGeneratingReply = showGenerating,
+                        autoSpeakReplies = autoSpeak,
+                        showPrimarySourceCitations = true,
+                        audioState = SpeechAudioState.Playing(
+                            messageId = "m1",
+                            voiceName = marcusConv.lockedVoiceProfile.prebuiltVoiceName,
+                            progressFraction = 0.5f,
+                            durationMs = 20_000L,
+                        ),
+                        voiceInputState = VoiceInputState.Listening,
+                        chatError = "Temporary error",
+                        infoMessage = null,
+                        onBack = {},
+                        onComposerTextChanged = {},
+                        onSendMessage = {},
+                        onToggleAutoSpeak = { autoSpeak = it },
+                        onMicClick = {},
+                        onDismissVoiceError = {},
+                        onUpdatePinnedReference = {},
+                        onBookmarkReference = {},
+                        onTogglePlayback = {},
+                        onReplayMessage = {},
+                        onRetryAudio = {},
+                        onStopAudio = {},
+                        onDismissChatError = {},
+                        onDismissInfoMessage = {},
+                        onSelectSpeakerPerspective = { activePerspective = it },
+                    )
+
+                    "club" -> ChatScreenContent(
+                        conversation = clubConv.copy(activeClubSpeakerId = activeClubSpeaker),
+                        composerText = "",
+                        isGeneratingReply = false,
+                        autoSpeakReplies = true,
+                        showPrimarySourceCitations = true,
+                        audioState = SpeechAudioState.Idle,
+                        voiceInputState = VoiceInputState.Idle,
+                        chatError = null,
+                        infoMessage = null,
+                        onBack = {},
+                        onComposerTextChanged = {},
+                        onSendMessage = {},
+                        onToggleAutoSpeak = {},
+                        onMicClick = {},
+                        onDismissVoiceError = {},
+                        onUpdatePinnedReference = {},
+                        onBookmarkReference = {},
+                        onTogglePlayback = {},
+                        onReplayMessage = {},
+                        onRetryAudio = {},
+                        onStopAudio = {},
+                        onDismissChatError = {},
+                        onDismissInfoMessage = {},
+                        onSelectClubSpeaker = { activeClubSpeaker = it },
+                    )
+
+                    "settings" -> SettingsScreenContent(
+                        state = MemoriesUiState(
+                            destination = MemoriesDestination.Settings,
+                            settings = AppSettings(autoSpeakReplies = autoSpeak),
+                            effectiveFirebaseConfig = FirebaseConfig(
+                                apiKey = "k",
+                                projectId = "p",
+                                appId = "a",
+                                googleWebClientId = "w",
+                            ),
+                            isFirebaseConfigured = true,
+                            authUser = AuthUser(uid = "uid-a11y"),
+                            syncStatus = SyncStatus.Synced(AuthUser(uid = "uid-a11y"), 1_000L),
+                        ),
+                        onSaveApiKey = {},
+                        onSelectChatModel = {},
+                        onSelectTtsModel = {},
+                        onToggleStrictPrimarySource = {},
+                        onToggleShowCitations = {},
+                        onToggleAutoSpeak = { autoSpeak = it },
+                        onSelectAccentPolicy = {},
+                        onSelectAccentIntensity = {},
+                        onTogglePromptedVoiceDesign = {},
+                        onSignInWithGoogle = {},
+                        onSyncNow = {},
+                        onSignOut = {},
+                        onApplyFirebaseOverride = {},
+                        onDismissAuthError = {},
+                        onDismissInfoMessage = {},
+                        listState = rememberLazyListState(initialFirstVisibleItemIndex = 2),
+                    )
+
+                    else -> IsbnScannerSheetContent(
+                        state = IsbnScannerUiState.Locked("9780812968255"),
+                        onRequestCameraPermission = {},
+                        onToggleTorch = {},
+                        onEnterManually = {},
+                        onClose = {},
+                    )
+                }
+            }
+        }
+
+        // 1. Library headings, touch targets, and non-redundant BottomBar contentDescription
+        composeTestRule.onNodeWithText("Memories").assert(isHeading())
+        composeTestRule.onNodeWithText("Recent Dialogues").assert(isHeading())
+        composeTestRule.onNodeWithText("Curated Books & Movies").assert(isHeading())
+        composeTestRule.onNodeWithContentDescription("Scan book ISBN")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Search by ISBN, title, or translator")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        assertTrue(
+            "Bottom bar Archive icon must not redundantly announce Library",
+            composeTestRule.onAllNodesWithText("Library").fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            "Bottom bar icon must not set contentDescription = \"Library\"",
+            composeTestRule.onAllNodes(
+                SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Library")),
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+
+        // 2. Chat heading, unified Archive back label, Role.Tab switcher, Citation stateDescription, liveRegions & 48dp touch bounds
+        activeView = "chat"
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Marcus Aurelius").assert(isHeading())
+        composeTestRule.onNodeWithContentDescription("Back to Archive")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithText("Pin Passage")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Inspect both locked voices")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithText("EN · Global")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Edit pinned context")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Clear pinned context")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Pause audio")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Stop playback")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithContentDescription("Stop voice input")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        // SideBySideSpeakerSwitcher Role.Tab + selected state
+        composeTestRule.onNodeWithText("Author")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertIsSelected()
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithText("Tr. Gregory Hays")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertIsNotSelected()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Tr. Gregory Hays").assertIsSelected()
+        composeTestRule.onNodeWithText("Author").assertIsNotSelected()
+
+        // CitationPill Expanded/Collapsed stateDescription
+        val citationNode = composeTestRule.onNodeWithText("Meditations · IV.3")
+        citationNode
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        citationNode.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+
+        // Live regions on WaitingOnGeminiCard, ComposerGeminiWaitingStrip, VoiceInputStatusStrip, error banner
+        val politeLiveRegionMatcher = SemanticsMatcher.expectValue(
+            SemanticsProperties.LiveRegion,
+            LiveRegionMode.Polite,
+        )
+        assertTrue(
+            composeTestRule.onAllNodes(politeLiveRegionMatcher).fetchSemanticsNodes().size >= 3,
+        )
+        composeTestRule.onNode(
+            hasText("Temporary error") and hasAnyAncestor(politeLiveRegionMatcher),
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Listening… speak your question") and hasAnyAncestor(politeLiveRegionMatcher),
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Waiting on Gemini…", substring = true) and hasAnyAncestor(politeLiveRegionMatcher),
+        ).assertIsDisplayed()
+
+        // Idle Send button >= 48dp touch bounds
+        showGenerating = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Send message")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+
+        // 3. Book Club Table Roster Role.Tab + selected semantics
+        activeView = "club"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("All at Table")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertIsSelected()
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithText("Seneca")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertIsNotSelected()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Seneca").assertIsSelected()
+        composeTestRule.onNodeWithText("All at Table").assertIsNotSelected()
+
+        // 4. Settings headings, unified VoiceModels labels, merged Role.Switch, Firebase stateDescription & 48dp targets
+        activeView = "settings"
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Settings").assert(isHeading())
+        composeTestRule.onNodeWithText("Voice & Accent Defaults").assert(isHeading())
+        composeTestRule.onNodeWithText("Firebase Cloud Sync").assert(isHeading())
+        composeTestRule.onNodeWithText("About Memories · AI Disclosure").assert(isHeading())
+
+        // Unified VoiceModels AccentPolicy & AccentIntensity displayName labels
+        composeTestRule.onNodeWithText("Historically Grounded")
+            .assertIsDisplayed()
+            .assertTouchHeightAtLeast(48.dp)
+        composeTestRule.onNodeWithText("Subtle Hint")
+            .assertIsDisplayed()
+            .assertTouchHeightAtLeast(48.dp)
+        composeTestRule.onNodeWithText("Expressive")
+            .assertIsDisplayed()
+            .assertTouchHeightAtLeast(48.dp)
+        assertTrue(composeTestRule.onAllNodesWithText("Authentic Historical").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Subtle Regional").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Immersive").fetchSemanticsNodes().isEmpty())
+
+        // Merged SettingsSwitchRow with Role.Switch + toggleable state
+        val autoSpeakRow = composeTestRule.onNodeWithText("Auto-Speak Replies")
+        autoSpeakRow
+            .assert(isToggleable())
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+            .assertIsOn()
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        autoSpeakRow.assertIsOff()
+
+        // Settings buttons >= 48dp touch height
+        composeTestRule.onNodeWithText("Sync").assertTouchHeightAtLeast(48.dp)
+        composeTestRule.onNodeWithText("Sign Out").assertTouchHeightAtLeast(48.dp)
+
+        // Runtime Firebase Configuration Collapsed -> Expanded stateDescription
+        val fbToggle = composeTestRule.onNodeWithText("Runtime Firebase Configuration")
+        fbToggle
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
+            .assertHeightIsAtLeast(48.dp)
+            .performClick()
+        composeTestRule.waitForIdle()
+        fbToggle.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+
+        // 5. ISBN Scanner 48dp close target & liveRegion on Locked badge
+        activeView = "scanner"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Close scanner")
+            .assertWidthIsAtLeast(48.dp)
+            .assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNode(
+            hasText("ISBN CAPTURED") and politeLiveRegionMatcher,
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(
+        sdk = [34],
+        qualifiers = "w411dp-h891dp-xhdpi",
+        application = Application::class,
+        shadows = [NoOpMagnifierShadow::class],
+    )
+    fun chatDialogueProseIsSelectableInsideSelectionContainerForCreatorAndUserMessages() {
+        val base = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+        val userText = "What does choridion signify in Book IV?"
+        val conv = base.copy(
+            messages = listOf(
+                ChatMessage(
+                    id = "u-sel",
+                    role = MessageRole.USER,
+                    text = userText,
+                    createdAtEpochMs = 500L,
+                ),
+            ) + base.messages,
+        )
+        var copyMenuRequests = 0
+        val recordingToolbar = object : TextToolbar {
+            override var status: TextToolbarStatus = TextToolbarStatus.Hidden
+            override fun showMenu(
+                rect: Rect,
+                onCopyRequested: (() -> Unit)?,
+                onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?,
+                onSelectAllRequested: (() -> Unit)?,
+            ) {
+                status = TextToolbarStatus.Shown
+                if (onCopyRequested != null) {
+                    copyMenuRequests++
+                }
+            }
+
+            override fun hide() {
+                status = TextToolbarStatus.Hidden
+            }
+        }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalTextToolbar provides recordingToolbar) {
+                MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                    ChatScreenContent(
+                        conversation = conv,
+                        composerText = "",
+                        isGeneratingReply = false,
+                        autoSpeakReplies = true,
+                        showPrimarySourceCitations = true,
+                        audioState = SpeechAudioState.Idle,
+                        voiceInputState = VoiceInputState.Idle,
+                        chatError = null,
+                        infoMessage = null,
+                        onBack = {},
+                        onComposerTextChanged = {},
+                        onSendMessage = {},
+                        onToggleAutoSpeak = {},
+                        onMicClick = {},
+                        onDismissVoiceError = {},
+                        onUpdatePinnedReference = {},
+                        onBookmarkReference = {},
+                        onTogglePlayback = {},
+                        onReplayMessage = {},
+                        onRetryAudio = {},
+                        onStopAudio = {},
+                        onDismissChatError = {},
+                        onDismissInfoMessage = {},
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText(userText)
+            .assertIsDisplayed()
+            .performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        assertTrue("Expected SelectionContainer copy menu on UserMessageBubble", copyMenuRequests >= 1)
+
+        val beforeCreatorClicks = copyMenuRequests
+        composeTestRule.onNodeWithText("In Greek I wrote of retreating", substring = true)
+            .assertIsDisplayed()
+            .performTouchInput { longClick() }
+        composeTestRule.waitForIdle()
+        assertTrue("Expected SelectionContainer copy menu on CreatorMessageCard", copyMenuRequests > beforeCreatorClicks)
+    }
+
+    @Test
+    fun dialogsAndSettingsDraftsSurviveConfigurationChangeViaRememberSaveable() {
+        val restorationTester = StateRestorationTester(composeTestRule)
+        restorationTester.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                CustomWorkDialog(
+                    settings = AppSettings(),
+                    onDismiss = {},
+                    onCreate = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Book Title *").performTextInput("Invisible Cities")
+        composeTestRule.onNodeWithText("Author Name *").performTextInput("Italo Calvino")
+        val startingSection = composeTestRule.onNodeWithText("Starting Passage (Optional)")
+            .performScrollTo()
+        startingSection
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
+            .performClick()
+        composeTestRule.waitForIdle()
+        startingSection.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+
+        // Simulate Activity rotation / savedInstanceState restoration
+        restorationTester.emulateSavedInstanceStateRestore()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Invisible Cities").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Italo Calvino").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Starting Passage (Optional)")
+            .performScrollTo()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+    }
+
+    private fun SemanticsNodeInteraction.assertTouchHeightAtLeast(minHeight: Dp): SemanticsNodeInteraction {
+        val node = fetchSemanticsNode()
+        val heightDp = with(composeTestRule.density) { node.touchBoundsInRoot.height.toDp() }
+        assertTrue(
+            "Expected touch height >= $minHeight, was $heightDp",
+            heightDp >= minHeight - 0.5.dp,
+        )
+        return this
+    }
+
     private fun buildStoicismBookClubPreviewConversation(): Conversation {
         val marcus = CuratedCatalog.findById("marcus-aurelius")!!
         val seneca = CuratedCatalog.findById("seneca-the-younger")!!
@@ -1578,4 +2157,28 @@ class UiMotionAndPolishTest {
             updatedAtIso = "2026-12-29T22:00:00Z",
         )
     }
+}
+
+/**
+ * Prevents Robolectric's SDK 34 [Magnifier] popup from dereferencing a null native `Surface`
+ * during [SelectionContainer] long-press teardown in headless unit tests.
+ */
+@Implements(Magnifier::class)
+class NoOpMagnifierShadow {
+    @Implementation
+    fun show(sourceCenterX: Float, sourceCenterY: Float) = Unit
+
+    @Implementation
+    fun show(
+        sourceCenterX: Float,
+        sourceCenterY: Float,
+        magnifierCenterX: Float,
+        magnifierCenterY: Float,
+    ) = Unit
+
+    @Implementation
+    fun update() = Unit
+
+    @Implementation
+    fun dismiss() = Unit
 }

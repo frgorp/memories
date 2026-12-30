@@ -1,8 +1,11 @@
 package com.frgorp.memories.ui
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
 import com.frgorp.memories.di.AppContainer
 import com.frgorp.memories.domain.MemoriesException
 import com.frgorp.memories.model.AccentIntensity
@@ -44,6 +47,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.util.UUID
 
@@ -191,10 +196,12 @@ private data class LocalTransientState(
 
 class MemoriesViewModel(
     private val container: AppContainer,
-    private val onRequestGoogleIdToken: (suspend (String) -> Result<String>)? = null,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
-    private val transient = MutableStateFlow(LocalTransientState())
+    private val initialTransient = restoreTransientState(savedStateHandle)
+    private val transient = MutableStateFlow(initialTransient)
+    private var activeConversationStartJob: Job? = null
     private var activeChatJob: Job? = null
     private val activeChatJobs = mutableMapOf<String, Job>()
     private val activeChatJobTokens = mutableMapOf<String, Long>()
@@ -207,6 +214,55 @@ class MemoriesViewModel(
     private var skipCurrentQueueItemRequested: Boolean = false
     private var activeIsbnLookupJob: Job? = null
     private var lastHandledVoiceFinalKey: String? = null
+
+    private fun updateTransient(transform: (LocalTransientState) -> LocalTransientState) {
+        var previousState = transient.value
+        var nextState = transient.value
+        transient.update { current ->
+            previousState = current
+            transform(current).also { nextState = it }
+        }
+        if (
+            previousState.destination != nextState.destination ||
+            previousState.settingsReturnConversationId != nextState.settingsReturnConversationId ||
+            previousState.libraryFilter != nextState.libraryFilter ||
+            previousState.libraryIsbnQuery != nextState.libraryIsbnQuery ||
+            previousState.composerDraftsByConversation != nextState.composerDraftsByConversation
+        ) {
+            persistToSavedState(nextState)
+        }
+    }
+
+    private fun persistToSavedState(state: LocalTransientState) {
+        when (val dest = state.destination) {
+            MemoriesDestination.Library -> {
+                savedStateHandle[KEY_DESTINATION_TYPE] = DEST_LIBRARY
+                savedStateHandle[KEY_DESTINATION_CONVERSATION_ID] = null
+            }
+            MemoriesDestination.Settings -> {
+                savedStateHandle[KEY_DESTINATION_TYPE] = DEST_SETTINGS
+                savedStateHandle[KEY_DESTINATION_CONVERSATION_ID] = null
+            }
+            is MemoriesDestination.Chat -> {
+                savedStateHandle[KEY_DESTINATION_TYPE] = DEST_CHAT
+                savedStateHandle[KEY_DESTINATION_CONVERSATION_ID] = dest.conversationId
+            }
+        }
+        savedStateHandle[KEY_RETURN_TO_CHAT_ID] = state.settingsReturnConversationId
+        savedStateHandle[KEY_LIBRARY_FILTER] = state.libraryFilter.name
+        savedStateHandle[KEY_LIBRARY_ISBN_QUERY] = state.libraryIsbnQuery
+        val activeChatId = (state.destination as? MemoriesDestination.Chat)?.conversationId
+        savedStateHandle[KEY_COMPOSER_TEXT] = if (activeChatId != null) {
+            state.composerDraftsByConversation[activeChatId].orEmpty()
+        } else {
+            ""
+        }
+        savedStateHandle[KEY_COMPOSER_DRAFTS_JSON] = if (state.composerDraftsByConversation.isEmpty()) {
+            ""
+        } else {
+            STATE_JSON.encodeToString(state.composerDraftsByConversation)
+        }
+    }
 
     private val coreFlows = combine(
         container.conversationRepository.conversations,
@@ -231,8 +287,9 @@ class MemoriesViewModel(
         coreFlows,
         liveServiceFlows,
     ) { core, services ->
-        val activeConv = (core.local.destination as? MemoriesDestination.Chat)?.let { chatDest ->
-            core.conversations.firstOrNull { it.id == chatDest.conversationId }
+        val activeDestChatId = (core.local.destination as? MemoriesDestination.Chat)?.conversationId
+        val activeConv = activeDestChatId?.let { chatId ->
+            core.conversations.firstOrNull { it.id == chatId }
         }
         val activeConvId = activeConv?.id
         val isGeneratingForActive = activeConvId != null && (
@@ -254,8 +311,8 @@ class MemoriesViewModel(
         val activeChatError = if (isChatErrorForActive) core.local.chatError else null
         val activeChatErrorRequiresSettings =
             isChatErrorForActive && !activeChatError.isNullOrBlank() && core.local.chatErrorRequiresSettings
-        val activeComposerText = if (activeConvId != null) {
-            core.local.composerDraftsByConversation[activeConvId].orEmpty()
+        val activeComposerText = if (activeDestChatId != null) {
+            core.local.composerDraftsByConversation[activeDestChatId].orEmpty()
         } else {
             ""
         }
@@ -298,7 +355,30 @@ class MemoriesViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = MemoriesUiState(
+        initialValue = buildInitialUiState(),
+    )
+
+    private fun buildInitialUiState(): MemoriesUiState {
+        val initialConversations = container.conversationRepository.conversations.value
+        val initialDestChatId = (initialTransient.destination as? MemoriesDestination.Chat)?.conversationId
+        val initialActiveConv = initialDestChatId?.let { chatId ->
+            initialConversations.firstOrNull { it.id == chatId }
+        }
+        val initialComposerText = if (initialDestChatId != null) {
+            initialTransient.composerDraftsByConversation[initialDestChatId].orEmpty()
+        } else {
+            ""
+        }
+        val initialReturnId = initialTransient.settingsReturnConversationId?.takeIf { retId ->
+            initialConversations.any { it.id == retId }
+        }
+        return MemoriesUiState(
+            destination = initialTransient.destination,
+            libraryFilter = initialTransient.libraryFilter,
+            libraryIsbnQuery = initialTransient.libraryIsbnQuery,
+            conversations = initialConversations,
+            savedReferences = container.conversationRepository.savedReferences.value,
+            activeConversation = initialActiveConv,
             settings = container.settingsRepository.settings.value,
             effectiveFirebaseConfig = container.settingsRepository.effectiveFirebaseConfig.value,
             isFirebaseConfigured = container.settingsRepository.effectiveFirebaseConfig.value.isConfigured ||
@@ -308,11 +388,13 @@ class MemoriesViewModel(
             audioState = container.audioPlayer.state.value,
             voiceInputState = container.voiceRecognizer.state.value,
             isVoiceRecognizerAvailable = container.voiceRecognizer.isAvailable,
+            composerText = initialComposerText,
             hasEffectiveGeminiApiKey = container.settingsRepository.settings.value.geminiApiKey
                 .ifBlank { container.defaultGeminiApiKey }
                 .isNotBlank(),
-        ),
-    )
+            returnToChatConversationId = initialReturnId,
+        )
+    }
 
     init {
         observeVoiceTranscripts()
@@ -370,7 +452,7 @@ class MemoriesViewModel(
 
     fun navigateToLibrary() {
         stopActiveVoiceCapture()
-        transient.update {
+        updateTransient {
             it.copy(
                 destination = MemoriesDestination.Library,
                 settingsReturnConversationId = null,
@@ -381,7 +463,7 @@ class MemoriesViewModel(
 
     fun navigateToSettings() {
         stopActiveVoiceCapture()
-        transient.update { current ->
+        updateTransient { current ->
             val returnChatId = (current.destination as? MemoriesDestination.Chat)?.conversationId
                 ?: current.settingsReturnConversationId
             current.copy(
@@ -400,7 +482,7 @@ class MemoriesViewModel(
             container.conversationRepository.conversations.value.any { it.id == returnChatId }
         ) {
             stopActiveVoiceCapture()
-            transient.update {
+            updateTransient {
                 it.copy(
                     destination = MemoriesDestination.Chat(returnChatId),
                     settingsReturnConversationId = null,
@@ -414,7 +496,7 @@ class MemoriesViewModel(
 
     fun openConversation(conversationId: String) {
         stopActiveVoiceCapture()
-        transient.update {
+        updateTransient {
             it.copy(
                 destination = MemoriesDestination.Chat(conversationId),
                 settingsReturnConversationId = null,
@@ -446,11 +528,11 @@ class MemoriesViewModel(
     }
 
     fun selectLibraryFilter(filter: LibraryFilter) {
-        transient.update { it.copy(libraryFilter = filter) }
+        updateTransient { it.copy(libraryFilter = filter) }
     }
 
     fun updateLibraryIsbnQuery(query: String) {
-        transient.update { it.copy(libraryIsbnQuery = query) }
+        updateTransient { it.copy(libraryIsbnQuery = query) }
     }
 
     /**
@@ -470,7 +552,7 @@ class MemoriesViewModel(
         }
         if (existingConversation != null) {
             stopActiveVoiceCapture()
-            transient.update {
+            updateTransient {
                 it.copy(
                     destination = MemoriesDestination.Chat(existingConversation.id),
                     settingsReturnConversationId = null,
@@ -604,7 +686,22 @@ class MemoriesViewModel(
         initialReference: ContextReference? = null,
         bannerMessage: String? = null,
     ) {
-        viewModelScope.launch {
+        if (activeConversationStartJob?.isActive == true) return
+        val activeChatId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
+        if (activeChatId != null && initialReference == null) {
+            val activeConv = container.conversationRepository.conversations.value
+                .firstOrNull { it.id == activeChatId }
+            if (
+                activeConv != null &&
+                !activeConv.isBookClub &&
+                activeConv.messages.isEmpty() &&
+                activeConv.creator.id == creator.id &&
+                activeConv.work.disambiguationKey == work.disambiguationKey
+            ) {
+                return
+            }
+        }
+        activeConversationStartJob = viewModelScope.launch {
             val conversationId = UUID.randomUUID().toString()
             val settings = container.settingsRepository.settings.value
             val lockedProfile = CuratedCatalog.resolveVoiceProfileForConversation(
@@ -631,7 +728,7 @@ class MemoriesViewModel(
                 title = "${creator.name} — ${resolvedWork.title}",
                 conversationId = conversationId,
             )
-            transient.update {
+            updateTransient {
                 it.copy(
                     destination = MemoriesDestination.Chat(conversation.id),
                     settingsReturnConversationId = null,
@@ -717,13 +814,9 @@ class MemoriesViewModel(
                     conversationId = conversation.id,
                     mode = customLanguageOverride,
                 )
-                if (container.cloudSyncService.authUser.value != null && updatedSettings.firebaseSyncEnabled) {
-                    container.cloudSyncService.syncSettings(updatedSettings).onSuccess { merged ->
-                        container.settingsRepository.mergeCloudSettings(merged)
-                    }
-                }
+                syncSettingsIfSignedIn(updatedSettings)
             }
-            transient.update {
+            updateTransient {
                 it.copy(
                     destination = MemoriesDestination.Chat(conversation.id),
                     settingsReturnConversationId = null,
@@ -757,8 +850,23 @@ class MemoriesViewModel(
     fun startBookClubConversation(request: BookClubSetupRequest) {
         val distinctParticipants = request.participants.distinctBy { it.id }.take(3)
         if (distinctParticipants.size < 2) return
+        if (activeConversationStartJob?.isActive == true) return
+        val activeChatId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
+        if (activeChatId != null && request.initialReference == null) {
+            val activeConv = container.conversationRepository.conversations.value
+                .firstOrNull { it.id == activeChatId }
+            if (
+                activeConv != null &&
+                activeConv.isBookClub &&
+                activeConv.messages.isEmpty() &&
+                activeConv.work.disambiguationKey == request.work.disambiguationKey &&
+                activeConv.clubParticipants.map { it.id } == distinctParticipants.map { it.id }
+            ) {
+                return
+            }
+        }
 
-        viewModelScope.launch {
+        activeConversationStartJob = viewModelScope.launch {
             val conversationId = UUID.randomUUID().toString()
             val settings = container.settingsRepository.settings.value
             val lockedVoices = CuratedCatalog.resolveClubVoiceProfiles(
@@ -791,13 +899,9 @@ class MemoriesViewModel(
                     conversationId = conversation.id,
                     mode = override,
                 )
-                if (container.cloudSyncService.authUser.value != null && updatedSettings.firebaseSyncEnabled) {
-                    container.cloudSyncService.syncSettings(updatedSettings).onSuccess { merged ->
-                        container.settingsRepository.mergeCloudSettings(merged)
-                    }
-                }
+                syncSettingsIfSignedIn(updatedSettings)
             }
-            transient.update {
+            updateTransient {
                 it.copy(
                     destination = MemoriesDestination.Chat(conversation.id),
                     settingsReturnConversationId = null,
@@ -917,7 +1021,7 @@ class MemoriesViewModel(
             cancelGeneratingReply(conversationId)
         }
         lastFailedClubTargetsByConversation.remove(conversationId)
-        transient.update { state ->
+        updateTransient { state ->
             state.copy(
                 composerDraftsByConversation = state.composerDraftsByConversation - conversationId,
                 chatError = if (state.chatErrorConversationId == conversationId) null else state.chatError,
@@ -941,7 +1045,7 @@ class MemoriesViewModel(
     fun updateComposerText(text: String) {
         val conversationId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
             ?: return
-        transient.update {
+        updateTransient {
             it.copy(
                 composerDraftsByConversation = it.composerDraftsByConversation + (conversationId to text),
                 localVoiceError = null,
@@ -1230,7 +1334,7 @@ class MemoriesViewModel(
                         currentConversation
                     }
 
-                    transient.update { state ->
+                    updateTransient { state ->
                         val clearThisError = state.chatErrorConversationId == null ||
                             state.chatErrorConversationId == conversationId
                         state.copy(
@@ -1375,7 +1479,7 @@ class MemoriesViewModel(
                     currentConversation
                 }
 
-                transient.update { state ->
+                updateTransient { state ->
                     val clearThisError = state.chatErrorConversationId == null ||
                         state.chatErrorConversationId == conversationId
                     state.copy(
@@ -2148,11 +2252,7 @@ class MemoriesViewModel(
                     mode = mode,
                 )
             }
-            if (container.cloudSyncService.authUser.value != null && updatedSettings.firebaseSyncEnabled) {
-                container.cloudSyncService.syncSettings(updatedSettings).onSuccess { merged ->
-                    container.settingsRepository.mergeCloudSettings(merged)
-                }
-            }
+            syncSettingsIfSignedIn(updatedSettings)
             if (conversationId != null) {
                 triggerBackgroundConversationSync()
             }
@@ -2182,11 +2282,7 @@ class MemoriesViewModel(
             transient.update {
                 it.copy(infoMessage = "Reset all per-book language overrides to global default.")
             }
-            if (container.cloudSyncService.authUser.value != null && updatedSettings.firebaseSyncEnabled) {
-                container.cloudSyncService.syncSettings(updatedSettings).onSuccess { merged ->
-                    container.settingsRepository.mergeCloudSettings(merged)
-                }
-            }
+            syncSettingsIfSignedIn(updatedSettings)
             if (overriddenConversations.isNotEmpty()) {
                 triggerBackgroundConversationSync()
             }
@@ -2222,7 +2318,9 @@ class MemoriesViewModel(
         }
     }
 
-    fun signInWithGoogle() {
+    fun signInWithGoogle(
+        requestGoogleIdToken: (suspend (String) -> Result<String>)? = null,
+    ) {
         val firebaseConfig = container.settingsRepository.effectiveFirebaseConfig.value
         if (!firebaseConfig.isConfigured) {
             transient.update {
@@ -2239,8 +2337,7 @@ class MemoriesViewModel(
             }
             return
         }
-        val requester = onRequestGoogleIdToken
-        if (requester == null) {
+        if (requestGoogleIdToken == null) {
             transient.update {
                 it.copy(authError = "Google Sign-In launcher is unavailable in this environment.")
             }
@@ -2249,7 +2346,7 @@ class MemoriesViewModel(
 
         viewModelScope.launch {
             transient.update { it.copy(isAuthBusy = true, authError = null) }
-            val tokenResult = requester(webClientId)
+            val tokenResult = requestGoogleIdToken(webClientId)
             tokenResult.fold(
                 onSuccess = { idToken ->
                     val signInResult = container.cloudSyncService.signInWithGoogleIdToken(idToken)
@@ -2317,12 +2414,13 @@ class MemoriesViewModel(
                     settingsUpdatedAt = nowIso,
                 )
             }
-            if (container.cloudSyncService.authUser.value != null && updated.firebaseSyncEnabled) {
-                container.cloudSyncService.syncSettings(updated).onSuccess { merged ->
-                    container.settingsRepository.mergeCloudSettings(merged)
-                }
-            }
+            syncSettingsIfSignedIn(updated)
         }
+    }
+
+    private suspend fun syncSettingsIfSignedIn(updatedSettings: AppSettings) {
+        if (container.cloudSyncService.authUser.value == null || !updatedSettings.firebaseSyncEnabled) return
+        container.cloudSyncService.syncSettings(updatedSettings)
     }
 
     private fun triggerBackgroundConversationSync() {
@@ -2331,9 +2429,7 @@ class MemoriesViewModel(
         viewModelScope.launch {
             container.cloudSyncService.syncConversations(
                 container.conversationRepository.conversations.value,
-            ).onSuccess { merged ->
-                container.conversationRepository.upsertFromCloud(merged)
-            }
+            )
         }
     }
 
@@ -2343,13 +2439,13 @@ class MemoriesViewModel(
         viewModelScope.launch {
             container.cloudSyncService.syncSavedReferences(
                 container.conversationRepository.savedReferences.value,
-            ).onSuccess { merged ->
-                container.conversationRepository.upsertReferencesFromCloud(merged)
-            }
+            )
         }
     }
 
     override fun onCleared() {
+        activeConversationStartJob?.cancel()
+        activeConversationStartJob = null
         activeChatJobs.values.forEach { it.cancel() }
         activeChatJobs.clear()
         activeChatJobTokens.clear()
@@ -2379,18 +2475,89 @@ class MemoriesViewModel(
         val audioState: SpeechAudioState,
         val voiceState: VoiceInputState,
     )
+
+    companion object {
+        internal const val KEY_DESTINATION_TYPE = "memories_dest_type"
+        internal const val KEY_DESTINATION_CONVERSATION_ID = "memories_dest_conv_id"
+        internal const val KEY_RETURN_TO_CHAT_ID = "memories_return_chat_id"
+        internal const val KEY_LIBRARY_FILTER = "memories_library_filter"
+        internal const val KEY_LIBRARY_ISBN_QUERY = "memories_library_isbn_query"
+        internal const val KEY_COMPOSER_DRAFTS_JSON = "memories_composer_drafts_json"
+        internal const val KEY_COMPOSER_TEXT = "memories_composer_text"
+
+        private const val DEST_LIBRARY = "library"
+        private const val DEST_CHAT = "chat"
+        private const val DEST_SETTINGS = "settings"
+
+        private val STATE_JSON = Json { ignoreUnknownKeys = true }
+
+        private fun restoreTransientState(handle: SavedStateHandle): LocalTransientState {
+            val destType = handle.get<String>(KEY_DESTINATION_TYPE)
+            val destConvId = handle.get<String>(KEY_DESTINATION_CONVERSATION_ID)?.takeIf { it.isNotBlank() }
+            val destination = when {
+                destType == DEST_CHAT && destConvId != null -> MemoriesDestination.Chat(destConvId)
+                destType == DEST_SETTINGS -> MemoriesDestination.Settings
+                else -> MemoriesDestination.Library
+            }
+            val returnChatId = handle.get<String>(KEY_RETURN_TO_CHAT_ID)?.takeIf { it.isNotBlank() }
+            val filterName = handle.get<String>(KEY_LIBRARY_FILTER)
+            val libraryFilter = LibraryFilter.entries.firstOrNull { it.name == filterName } ?: LibraryFilter.ALL
+            val libraryIsbnQuery = handle.get<String>(KEY_LIBRARY_ISBN_QUERY).orEmpty()
+
+            val draftsJson = handle.get<String>(KEY_COMPOSER_DRAFTS_JSON).orEmpty()
+            val parsedDrafts = if (draftsJson.isNotBlank()) {
+                runCatching { STATE_JSON.decodeFromString<Map<String, String>>(draftsJson) }
+                    .getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+            val activeComposerFallback = handle.get<String>(KEY_COMPOSER_TEXT).orEmpty()
+            val mergedDrafts = if (
+                destination is MemoriesDestination.Chat &&
+                activeComposerFallback.isNotEmpty() &&
+                !parsedDrafts.containsKey(destination.conversationId)
+            ) {
+                parsedDrafts + (destination.conversationId to activeComposerFallback)
+            } else {
+                parsedDrafts
+            }
+
+            return LocalTransientState(
+                destination = destination,
+                settingsReturnConversationId = returnChatId,
+                libraryFilter = libraryFilter,
+                libraryIsbnQuery = libraryIsbnQuery,
+                composerDraftsByConversation = mergedDrafts,
+            )
+        }
+    }
 }
 
 class MemoriesViewModelFactory(
     private val container: AppContainer,
-    private val onRequestGoogleIdToken: (suspend (String) -> Result<String>)? = null,
 ) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(
+        modelClass: Class<T>,
+        extras: CreationExtras,
+    ): T {
+        if (modelClass.isAssignableFrom(MemoriesViewModel::class.java)) {
+            val savedStateHandle = runCatching { extras.createSavedStateHandle() }
+                .getOrElse { SavedStateHandle() }
+            return MemoriesViewModel(
+                container = container,
+                savedStateHandle = savedStateHandle,
+            ) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(MemoriesViewModel::class.java)) {
             return MemoriesViewModel(
                 container = container,
-                onRequestGoogleIdToken = onRequestGoogleIdToken,
+                savedStateHandle = SavedStateHandle(),
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

@@ -91,7 +91,7 @@ class GoogleSignInHelper {
         } catch (e: NoCredentialException) {
             Result.failure(
                 MemoriesException.SyncError(
-                    message = "No Google account credential is available on this device. Add a Google account or use Anonymous Sync.",
+                    message = "No Google account credential is available on this device. Add a Google account in Android Settings to enable cloud sync, or continue using Memories locally.",
                     isRetryable = false,
                     cause = e,
                 ),
@@ -128,8 +128,12 @@ class GoogleSignInHelper {
      * Clears Credential Manager cached state after signing out of Firebase Auth.
      */
     suspend fun clearCredentialState(context: Context) {
-        runCatching {
+        try {
             CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Best-effort cleanup; ignore when Credential Manager is unavailable.
         }
     }
 }

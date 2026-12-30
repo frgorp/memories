@@ -636,4 +636,85 @@ class SyncMergeEngineTest {
         assertTrue(cloudCopy.messages.all { it.localAudioPath == null })
         assertFalse(FirestoreCodec.containsForbiddenCloudKey(FirestoreCodec.toFirestoreMap(cloudCopy)))
     }
+
+    @Test
+    fun mergeConversationsRespectsDeletionTombstonesAndAllowsNewerRecreationToWin() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val voice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-stale", AppSettings())
+        val deleteMs = java.time.Instant.parse("2026-12-30T10:00:00Z").toEpochMilli()
+
+        val staleRemote = Conversation(
+            id = "conv-stale",
+            title = "Deleted locally",
+            creator = marcus,
+            work = meditations,
+            lockedVoiceProfile = voice,
+            createdAtEpochMs = deleteMs - 60_000L,
+            updatedAtEpochMs = deleteMs - 10_000L,
+            updatedAtIso = "2026-12-30T09:59:50Z",
+        )
+        val equalTimestampRemote = staleRemote.copy(
+            id = "conv-equal",
+            updatedAtEpochMs = deleteMs,
+            updatedAtIso = "2026-12-30T10:00:00Z",
+        )
+        val recreatedRemote = staleRemote.copy(
+            id = "conv-recreated",
+            title = "Re-created after delete",
+            createdAtEpochMs = deleteMs + 5_000L,
+            updatedAtEpochMs = deleteMs + 5_000L,
+            updatedAtIso = "2026-12-30T10:00:05Z",
+        )
+
+        val result = SyncMergeEngine.mergeConversations(
+            local = emptyList(),
+            remote = listOf(staleRemote, equalTimestampRemote, recreatedRemote),
+            deletedTombstones = mapOf(
+                "conv-stale" to deleteMs,
+                "conv-equal" to deleteMs,
+                "conv-recreated" to deleteMs,
+            ),
+        )
+
+        assertEquals(listOf("conv-recreated"), result.mergedLocal.map { it.id })
+        assertEquals(setOf("conv-stale", "conv-equal"), result.conversationIdsToDeleteRemotely.toSet())
+        assertEquals(setOf("conv-recreated"), result.tombstonesToClear)
+        assertTrue(result.conversationsToPush.isEmpty())
+        assertTrue(result.localChanged)
+    }
+
+    @Test
+    fun mergeSavedReferencesRespectsDeletionTombstonesAndAllowsNewerRecreationToWin() {
+        val deleteMs = java.time.Instant.parse("2026-12-30T10:00:00Z").toEpochMilli()
+        val staleRef = SavedReference(
+            id = "ref-stale",
+            creatorId = "marcus-aurelius",
+            creatorName = "Marcus Aurelius",
+            workType = WorkType.BOOK,
+            reference = ContextReference(workType = WorkType.BOOK, workTitle = "Meditations"),
+            savedAtEpochMs = deleteMs - 30_000L,
+            updatedAtIso = "2026-12-30T09:59:30Z",
+        )
+        val recreatedRef = staleRef.copy(
+            id = "ref-recreated",
+            savedAtEpochMs = deleteMs + 10_000L,
+            updatedAtIso = "2026-12-30T10:00:10Z",
+        )
+
+        val result = SyncMergeEngine.mergeSavedReferencesDetailed(
+            local = emptyList(),
+            remote = listOf(staleRef, recreatedRef),
+            deletedTombstones = mapOf(
+                "ref-stale" to deleteMs,
+                "ref-recreated" to deleteMs,
+            ),
+        )
+
+        assertEquals(listOf("ref-recreated"), result.merged.map { it.id })
+        assertEquals(listOf("ref-stale"), result.referenceIdsToDeleteRemotely)
+        assertEquals(setOf("ref-recreated"), result.tombstonesToClear)
+        assertTrue(result.referencesToPush.isEmpty())
+        assertTrue(result.localChanged)
+    }
 }

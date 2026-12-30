@@ -391,6 +391,148 @@ class FirebaseCloudSyncServiceTest {
         assertTrue(secondSync.getOrThrow().perBookLanguageOverrides.isEmpty())
     }
 
+    @Test
+    fun offlineDeletePropagatesRemoteDeleteAndNeverResurrectsWhileNewerRecreationWins() = runTest {
+        val dir = tempFolder.newFolder("store-tombstone-sync")
+        var currentTime = Instant.parse("2026-12-30T08:00:00Z")
+        val backend = FakeCloudSyncBackend()
+        val settingsRepo = FakeSettingsRepository(
+            initial = AppSettings(firebaseSyncEnabled = true),
+            defaultFirebaseConfig = validConfig,
+            clock = { currentTime },
+        )
+        val convRepo1 = LocalConversationRepository(storageDir = dir, clock = { currentTime })
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val voiceDel = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-del", AppSettings())
+        val voiceKeep = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-keep", AppSettings())
+
+        val convDel = convRepo1.createConversation(marcus, meditations, voiceDel, conversationId = "conv-del")
+        convRepo1.createConversation(marcus, meditations, voiceKeep, conversationId = "conv-keep")
+
+        val refDel = SavedReference(
+            id = "ref-del",
+            creatorId = marcus.id,
+            creatorName = marcus.name,
+            workType = WorkType.BOOK,
+            reference = ContextReference(workType = WorkType.BOOK, workTitle = "Meditations", sectionOrScene = "Book I"),
+            savedAtEpochMs = currentTime.toEpochMilli(),
+            updatedAtIso = currentTime.toString(),
+        )
+        val refKeep = refDel.copy(id = "ref-keep")
+        convRepo1.saveReference(refDel)
+        convRepo1.saveReference(refKeep)
+
+        val service1 = FirebaseCloudSyncService(
+            backend = backend,
+            settingsRepository = settingsRepo,
+            conversationRepository = convRepo1,
+            initialConfig = validConfig,
+            clock = { currentTime },
+        )
+        assertTrue(service1.signInWithGoogleIdToken("valid-google-id-token").isSuccess)
+        assertTrue(service1.syncAll().isSuccess)
+        assertEquals(setOf("conv-del", "conv-keep"), backend.remoteConversations["uid-google-1"]?.keys)
+        assertEquals(setOf("ref-del", "ref-keep"), backend.remoteReferences["uid-google-1"]?.keys)
+
+        // User goes offline and deletes conv-del + ref-del locally at T+5m
+        currentTime = Instant.parse("2026-12-30T08:05:00Z")
+        convRepo1.deleteConversation("conv-del")
+        convRepo1.deleteSavedReference("ref-del")
+        assertEquals(listOf("conv-keep"), convRepo1.conversations.value.map { it.id })
+        assertEquals(listOf("ref-keep"), convRepo1.savedReferences.value.map { it.id })
+
+        // Simulate app restart before coming back online (tombstones reloaded from tombstones.json)
+        val convRepo2 = LocalConversationRepository(storageDir = dir, clock = { currentTime })
+        val service2 = FirebaseCloudSyncService(
+            backend = backend,
+            settingsRepository = settingsRepo,
+            conversationRepository = convRepo2,
+            initialConfig = validConfig,
+            clock = { currentTime },
+        )
+
+        // Come back online and sync: remote deletes fire and deleted records NEVER resurrect!
+        currentTime = Instant.parse("2026-12-30T08:06:00Z")
+        assertTrue(service2.syncAll().isSuccess)
+        assertEquals(listOf("conv-del"), backend.deletedConversationIds)
+        assertEquals(listOf("ref-del"), backend.deletedReferenceIds)
+        assertEquals(setOf("conv-keep"), backend.remoteConversations["uid-google-1"]?.keys)
+        assertEquals(setOf("ref-keep"), backend.remoteReferences["uid-google-1"]?.keys)
+        assertEquals(listOf("conv-keep"), convRepo2.conversations.value.map { it.id })
+        assertEquals(listOf("ref-keep"), convRepo2.savedReferences.value.map { it.id })
+
+        // Even if a stale remote snapshot re-introduces the pre-deletion versions, tombstone blocks resurrection
+        backend.remoteConversations["uid-google-1"]!!["conv-del"] = FirestoreCodec.toFirestoreMap(convDel)
+        backend.remoteReferences["uid-google-1"]!!["ref-del"] = FirestoreCodec.toFirestoreMap(refDel)
+        currentTime = Instant.parse("2026-12-30T08:07:00Z")
+        assertTrue(service2.syncAll().isSuccess)
+        assertEquals(listOf("conv-keep"), convRepo2.conversations.value.map { it.id })
+        assertEquals(listOf("ref-keep"), convRepo2.savedReferences.value.map { it.id })
+        assertEquals(setOf("conv-keep"), backend.remoteConversations["uid-google-1"]?.keys)
+        assertEquals(setOf("ref-keep"), backend.remoteReferences["uid-google-1"]?.keys)
+
+        // Newer re-creation on another device (> tombstone 08:05:00Z) wins and clears tombstones
+        val recreatedAt = Instant.parse("2026-12-30T08:10:00Z")
+        val recreatedConv = convDel.copy(
+            title = "Re-created Meditations",
+            createdAtEpochMs = recreatedAt.toEpochMilli(),
+            updatedAtEpochMs = recreatedAt.toEpochMilli(),
+            updatedAtIso = recreatedAt.toString(),
+        )
+        val recreatedRef = refDel.copy(
+            savedAtEpochMs = recreatedAt.toEpochMilli(),
+            updatedAtIso = recreatedAt.toString(),
+        )
+        backend.remoteConversations["uid-google-1"]!!["conv-del"] = FirestoreCodec.toFirestoreMap(recreatedConv)
+        backend.remoteReferences["uid-google-1"]!!["ref-del"] = FirestoreCodec.toFirestoreMap(recreatedRef)
+
+        currentTime = Instant.parse("2026-12-30T08:11:00Z")
+        assertTrue(service2.syncAll().isSuccess)
+        assertEquals(setOf("conv-del", "conv-keep"), convRepo2.conversations.value.map { it.id }.toSet())
+        assertEquals(setOf("ref-del", "ref-keep"), convRepo2.savedReferences.value.map { it.id }.toSet())
+        assertTrue(convRepo2.deletedConversationTombstones().isEmpty())
+        assertTrue(convRepo2.deletedReferenceTombstones().isEmpty())
+    }
+
+    @Test
+    fun closeUnregistersAuthStateListenerAndSignOutClearsCredentialStateNonFatally() = runTest {
+        val backend = FakeCloudSyncBackend()
+        val settingsRepo = FakeSettingsRepository(AppSettings(), validConfig)
+        val convRepo = LocalConversationRepository(tempFolder.newFolder("store-close-signout"))
+        var credentialClearCalls = 0
+        var shouldFailCredentialClear = false
+
+        val service = FirebaseCloudSyncService(
+            backend = backend,
+            settingsRepository = settingsRepo,
+            conversationRepository = convRepo,
+            initialConfig = validConfig,
+            clearCredentialStateAction = {
+                credentialClearCalls += 1
+                if (shouldFailCredentialClear) {
+                    throw IllegalStateException("Credential Manager unavailable in JVM test")
+                }
+            },
+        )
+
+        assertTrue(service.signInWithGoogleIdToken("valid-google-id-token").isSuccess)
+        assertNotNull(service.authUser.value)
+
+        // signOut invokes Credential Manager clear best-effort even if it throws
+        shouldFailCredentialClear = true
+        service.signOut()
+        assertEquals(1, credentialClearCalls)
+        assertNull(service.authUser.value)
+        assertEquals(SyncStatus.SignedOut, service.syncStatus.value)
+
+        // close() detaches auth state listener cleanly so later emissions are ignored
+        service.close()
+        assertEquals(1, backend.closeCount)
+        backend.emitExternalAuthUser(AuthUser(uid = "uid-after-close", providerId = AuthUser.GOOGLE_PROVIDER_ID))
+        assertNull(service.authUser.value)
+    }
+
     private class FakeCloudSyncBackend : CloudSyncBackend {
         private var activeConfig: FirebaseConfig = FirebaseConfig()
         private var authListener: ((AuthUser?) -> Unit)? = null
@@ -399,6 +541,9 @@ class FirebaseCloudSyncServiceTest {
         var failNextFetchWith: Exception? = null
         var nextSignInProviderId: String = AuthUser.GOOGLE_PROVIDER_ID
         var signOutCount: Int = 0
+        var closeCount: Int = 0
+        val deletedConversationIds = mutableListOf<String>()
+        val deletedReferenceIds = mutableListOf<String>()
         val remotePreferences = mutableMapOf<String, Map<String, Any?>>()
         val remoteConversations = mutableMapOf<String, MutableMap<String, Map<String, Any?>>>()
         val remoteReferences = mutableMapOf<String, MutableMap<String, Map<String, Any?>>>()
@@ -442,6 +587,11 @@ class FirebaseCloudSyncServiceTest {
             authListener?.invoke(null)
         }
 
+        override fun close() {
+            closeCount += 1
+            authListener = null
+        }
+
         override suspend fun fetchPreferences(uid: String): Map<String, Any?>? {
             failNextFetchWith?.let { err ->
                 failNextFetchWith = null
@@ -473,6 +623,11 @@ class FirebaseCloudSyncServiceTest {
             }
         }
 
+        override suspend fun deleteConversation(uid: String, conversationId: String) {
+            deletedConversationIds += conversationId
+            remoteConversations[uid]?.remove(conversationId)
+        }
+
         override suspend fun fetchReferences(uid: String): List<Map<String, Any?>> =
             remoteReferences[uid]?.values?.toList().orEmpty()
 
@@ -485,6 +640,11 @@ class FirebaseCloudSyncServiceTest {
                 require(!FirestoreCodec.containsForbiddenCloudKey(data))
                 bucket[id] = data
             }
+        }
+
+        override suspend fun deleteReference(uid: String, referenceId: String) {
+            deletedReferenceIds += referenceId
+            remoteReferences[uid]?.remove(referenceId)
         }
     }
 

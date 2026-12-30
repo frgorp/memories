@@ -35,6 +35,8 @@ data class ConversationMergeResult(
     val sanitizedForCloud: List<Conversation>,
     val conversationsToPush: List<Conversation>,
     val localChanged: Boolean,
+    val conversationIdsToDeleteRemotely: List<String> = emptyList(),
+    val tombstonesToClear: Set<String> = emptySet(),
 )
 
 /**
@@ -44,6 +46,8 @@ data class SavedReferenceMergeResult(
     val merged: List<SavedReference>,
     val referencesToPush: List<SavedReference>,
     val localChanged: Boolean,
+    val referenceIdsToDeleteRemotely: List<String> = emptyList(),
+    val tombstonesToClear: Set<String> = emptySet(),
 )
 
 /**
@@ -382,7 +386,9 @@ object SyncMergeEngine {
 
     /**
      * Merges local and remote conversations deterministically by `id`:
-     * - Unions conversations by ID
+     * - Unions conversations by ID while honoring [deletedTombstones] (`id -> deletedEpochMs`):
+     *   stale remote records (`<= tombstoneMs`) never resurrect and are scheduled for remote deletion,
+     *   while strictly newer re-creations (`> tombstoneMs`) win and mark the tombstone for clearing.
      * - Deduplicates & chronologically merges messages by ID
      * - Preserves locked [VoiceProfile] invariants (base prebuiltVoiceName, seed, accentDirective, ttsModel)
      * - Restores device-local [ChatMessage.localAudioPath] via [Conversation.restoreLocalAudioPathsFrom]
@@ -391,6 +397,7 @@ object SyncMergeEngine {
     fun mergeConversations(
         local: List<Conversation>,
         remote: List<Conversation>,
+        deletedTombstones: Map<String, Long> = emptyMap(),
     ): ConversationMergeResult {
         val localById = local.associateBy { it.id }
         val sanitizedRemote = remote.map { it.sanitizedForCloud() }
@@ -401,15 +408,48 @@ object SyncMergeEngine {
         }
 
         val mergedList = ArrayList<Conversation>(allIds.size)
+        val idsToDeleteRemotely = ArrayList<String>()
+        val tombstonesToClear = LinkedHashSet<String>()
+
         for (id in allIds) {
             val localConv = localById[id]
             val remoteConv = remoteById[id]
-            val merged = when {
-                localConv != null && remoteConv != null -> mergeSingleConversation(localConv, remoteConv)
-                localConv != null -> localConv
-                else -> remoteConv!!
+            val tombstoneMs = deletedTombstones[id]
+
+            if (tombstoneMs != null) {
+                val localNewer = localConv != null &&
+                    effectiveConversationUpdatedEpochMs(localConv) > tombstoneMs
+                val remoteNewer = remoteConv != null &&
+                    effectiveConversationUpdatedEpochMs(remoteConv) > tombstoneMs
+
+                when {
+                    localNewer && remoteNewer -> {
+                        tombstonesToClear += id
+                        mergedList += mergeSingleConversation(localConv!!, remoteConv!!)
+                            .restoreLocalAudioPathsFrom(localConv)
+                    }
+                    localNewer -> {
+                        tombstonesToClear += id
+                        mergedList += localConv!!
+                    }
+                    remoteNewer -> {
+                        tombstonesToClear += id
+                        mergedList += remoteConv!!.restoreLocalAudioPathsFrom(localConv)
+                    }
+                    else -> {
+                        if (remoteConv != null) {
+                            idsToDeleteRemotely += id
+                        }
+                    }
+                }
+            } else {
+                val merged = when {
+                    localConv != null && remoteConv != null -> mergeSingleConversation(localConv, remoteConv)
+                    localConv != null -> localConv
+                    else -> remoteConv!!
+                }
+                mergedList += merged.restoreLocalAudioPathsFrom(localConv)
             }
-            mergedList += merged.restoreLocalAudioPathsFrom(localConv)
         }
 
         val sortedLocal = mergedList.sortedWith(
@@ -431,24 +471,29 @@ object SyncMergeEngine {
             sanitizedForCloud = sanitizedCloud,
             conversationsToPush = toPush,
             localChanged = localChanged,
+            conversationIdsToDeleteRemotely = idsToDeleteRemotely,
+            tombstonesToClear = tombstonesToClear,
         )
     }
 
     /**
-     * Merges local and remote [SavedReference] lists by `id`, keeping the newer record per ID
-     * and sorting newest-first by [SavedReference.savedAtEpochMs].
+     * Merges local and remote [SavedReference] lists by `id`, keeping the newer record per ID,
+     * honoring [deletedTombstones], and sorting newest-first by [effectiveReferenceUpdatedEpochMs].
      */
     fun mergeSavedReferences(
         local: List<SavedReference>,
         remote: List<SavedReference>,
-    ): List<SavedReference> = mergeSavedReferencesDetailed(local, remote).merged
+        deletedTombstones: Map<String, Long> = emptyMap(),
+    ): List<SavedReference> = mergeSavedReferencesDetailed(local, remote, deletedTombstones).merged
 
     /**
-     * Detailed saved reference merge that also computes which records need to be pushed to Firestore.
+     * Detailed saved reference merge that computes records to push, stale remote IDs to delete
+     * (per [deletedTombstones]), and tombstones superseded by newer re-creations.
      */
     fun mergeSavedReferencesDetailed(
         local: List<SavedReference>,
         remote: List<SavedReference>,
+        deletedTombstones: Map<String, Long> = emptyMap(),
     ): SavedReferenceMergeResult {
         val localById = local.associateBy { it.id }
         val remoteById = remote.associateBy { it.id }
@@ -458,15 +503,45 @@ object SyncMergeEngine {
         }
 
         val mergedList = ArrayList<SavedReference>(allIds.size)
+        val idsToDeleteRemotely = ArrayList<String>()
+        val tombstonesToClear = LinkedHashSet<String>()
+
         for (id in allIds) {
             val l = localById[id]
             val r = remoteById[id]
-            val winner = when {
-                l != null && r != null -> pickNewerReference(l, r)
-                l != null -> l
-                else -> r!!
+            val tombstoneMs = deletedTombstones[id]
+
+            if (tombstoneMs != null) {
+                val localNewer = l != null && effectiveReferenceUpdatedEpochMs(l) > tombstoneMs
+                val remoteNewer = r != null && effectiveReferenceUpdatedEpochMs(r) > tombstoneMs
+
+                when {
+                    localNewer && remoteNewer -> {
+                        tombstonesToClear += id
+                        mergedList += pickNewerReference(l!!, r!!)
+                    }
+                    localNewer -> {
+                        tombstonesToClear += id
+                        mergedList += l!!
+                    }
+                    remoteNewer -> {
+                        tombstonesToClear += id
+                        mergedList += r!!
+                    }
+                    else -> {
+                        if (r != null) {
+                            idsToDeleteRemotely += id
+                        }
+                    }
+                }
+            } else {
+                val winner = when {
+                    l != null && r != null -> pickNewerReference(l, r)
+                    l != null -> l
+                    else -> r!!
+                }
+                mergedList += winner
             }
-            mergedList += winner
         }
 
         val sorted = mergedList.sortedWith(
@@ -484,6 +559,8 @@ object SyncMergeEngine {
             merged = sorted,
             referencesToPush = toPush,
             localChanged = sorted != local,
+            referenceIdsToDeleteRemotely = idsToDeleteRemotely,
+            tombstonesToClear = tombstonesToClear,
         )
     }
 
@@ -658,6 +735,19 @@ object SyncMergeEngine {
             compareBy<ChatMessage> { it.createdAtEpochMs }
                 .thenBy { orderIndex[it.id] ?: Int.MAX_VALUE }
                 .thenBy { it.id },
+        )
+    }
+
+    /**
+     * Resolves the canonical epoch millisecond LWW timestamp for a [Conversation] using
+     * `updatedAtIso` when valid, alongside `updatedAtEpochMs` and `createdAtEpochMs`.
+     */
+    fun effectiveConversationUpdatedEpochMs(conversation: Conversation): Long {
+        val parsedIso = parseRawInstantMillis(conversation.updatedAtIso)
+        return maxOf(
+            parsedIso ?: 0L,
+            conversation.updatedAtEpochMs,
+            conversation.createdAtEpochMs,
         )
     }
 
