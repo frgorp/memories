@@ -9,6 +9,7 @@ import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.GeminiModels
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.ResolvedResponseLanguage
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.WorkContext
@@ -76,6 +77,7 @@ class GeminiCreatorChatService(
         work = work,
         strictPrimarySourceMode = strictPrimarySourceMode,
         speakerPerspective = SpeakerPerspective.CREATOR,
+        resolvedLanguage = null,
     )
 
     override fun buildSystemPrompt(
@@ -83,11 +85,26 @@ class GeminiCreatorChatService(
         work: WorkContext,
         strictPrimarySourceMode: Boolean,
         speakerPerspective: SpeakerPerspective,
+    ): String = buildSystemPrompt(
+        creator = creator,
+        work = work,
+        strictPrimarySourceMode = strictPrimarySourceMode,
+        speakerPerspective = speakerPerspective,
+        resolvedLanguage = null,
+    )
+
+    override fun buildSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean,
+        speakerPerspective: SpeakerPerspective,
+        resolvedLanguage: ResolvedResponseLanguage?,
     ): String = promptBuilder.buildSystemPrompt(
         creator = creator,
         work = work,
         strictPrimarySourceMode = strictPrimarySourceMode,
         speakerPerspective = speakerPerspective,
+        resolvedLanguage = resolvedLanguage,
     )
 
     override suspend fun generateCreatorReply(
@@ -105,6 +122,7 @@ class GeminiCreatorChatService(
         chatModel = chatModel,
         strictPrimarySourceMode = strictPrimarySourceMode,
         speakerPerspective = conversation.activeSpeakerPerspective,
+        resolvedLanguage = null,
     )
 
     override suspend fun generateCreatorReply(
@@ -115,6 +133,26 @@ class GeminiCreatorChatService(
         chatModel: String,
         strictPrimarySourceMode: Boolean,
         speakerPerspective: SpeakerPerspective,
+    ): Result<CreatorReply> = generateCreatorReply(
+        conversation = conversation,
+        userMessage = userMessage,
+        contextReference = contextReference,
+        apiKey = apiKey,
+        chatModel = chatModel,
+        strictPrimarySourceMode = strictPrimarySourceMode,
+        speakerPerspective = speakerPerspective,
+        resolvedLanguage = null,
+    )
+
+    override suspend fun generateCreatorReply(
+        conversation: Conversation,
+        userMessage: String,
+        contextReference: ContextReference?,
+        apiKey: String,
+        chatModel: String,
+        strictPrimarySourceMode: Boolean,
+        speakerPerspective: SpeakerPerspective,
+        resolvedLanguage: ResolvedResponseLanguage?,
     ): Result<CreatorReply> {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
@@ -148,6 +186,7 @@ class GeminiCreatorChatService(
             work = conversation.work,
             strictPrimarySourceMode = strictPrimarySourceMode,
             speakerPerspective = effectivePerspective,
+            resolvedLanguage = resolvedLanguage,
         )
 
         val requestBodyJson = buildRequestJson(
@@ -169,7 +208,7 @@ class GeminiCreatorChatService(
             logger.log(
                 GeminiLogger.Level.DEBUG,
                 TAG,
-                "Sending Gemini chat request model=$effectiveModel workType=${conversation.work.workType} perspective=$effectivePerspective historyTurns=${conversation.messages.size}",
+                "Sending Gemini chat request model=$effectiveModel workType=${conversation.work.workType} perspective=$effectivePerspective lang=${resolvedLanguage?.bcp47LanguageCode ?: "default"} langMode=${resolvedLanguage?.mode?.name ?: "DEFAULT"} historyTurns=${conversation.messages.size}",
             )
 
             val response = GeminiHttpSupport.executePostJsonWithRetry(

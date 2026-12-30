@@ -11,6 +11,7 @@ import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
@@ -337,5 +338,59 @@ class FirestoreCodecTest {
         assertEquals(SpeakerPerspective.TRANSLATOR, decoded.messages.single().speakerPerspective)
         assertEquals("Gregory Hays", decoded.messages.single().speakerDisplayName)
         assertNull(decoded.messages.single().localAudioPath)
+    }
+
+    @Test
+    fun languageSettingsAndConversationOverrideRoundTripWithZeroPiiAndBackwardsCompatDefaults() {
+        val syncable = SyncableSettings(
+            defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            preferredExplanationLanguageCode = "zh-CN",
+            perBookLanguageOverrides = mapOf(
+                "isbn:9780140455489" to ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                "work:rashomon::akira-kurosawa" to ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            ),
+            settingUpdatedAt = mapOf(
+                SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE to "2026-12-30T01:00:00Z",
+                SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE to "2026-12-30T01:01:00Z",
+                SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES to "2026-12-30T01:02:00Z",
+            ),
+            settingsUpdatedAt = "2026-12-30T01:02:00Z",
+        )
+
+        val encodedSettings = FirestoreCodec.toFirestoreMap(syncable)
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(encodedSettings))
+        val decodedSettings = FirestoreCodec.fromFirestoreSettingsMap(encodedSettings)
+        assertEquals(syncable, decodedSettings)
+
+        // Legacy Firestore settings doc omitting language fields decodes with clean defaults
+        val legacyDecoded = FirestoreCodec.fromFirestoreSettingsMap(
+            mapOf("chatModel" to GeminiModels.DEFAULT_CHAT_MODEL),
+        )
+        assertEquals(ResponseLanguageMode.EXPLANATION_LANGUAGE, legacyDecoded.defaultResponseLanguageMode)
+        assertEquals("en-US", legacyDecoded.preferredExplanationLanguageCode)
+        assertTrue(legacyDecoded.perBookLanguageOverrides.isEmpty())
+
+        // Conversation responseLanguageOverride round-trips cleanly
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val voice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-cloud", AppSettings())
+        val conv = Conversation(
+            id = "conv-luxun-cloud",
+            title = "Lu Xun — The Real Story of Ah-Q",
+            creator = luXun,
+            work = ahQ,
+            lockedVoiceProfile = voice,
+            createdAtEpochMs = 1_700_000_000_000L,
+            updatedAtEpochMs = 1_700_000_000_000L,
+            updatedAtIso = "2026-12-30T01:05:00Z",
+            responseLanguageOverride = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+        )
+
+        val encodedConv = FirestoreCodec.toFirestoreMap(conv)
+        assertFalse(FirestoreCodec.containsForbiddenCloudKey(encodedConv))
+        assertEquals("NATIVE_WORK_LANGUAGE", encodedConv["responseLanguageOverride"])
+        val decodedConv = FirestoreCodec.fromFirestoreConversationMap(encodedConv)
+        assertNotNull(decodedConv)
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, decodedConv!!.responseLanguageOverride)
     }
 }

@@ -1,8 +1,13 @@
 package com.frgorp.memories.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -70,6 +76,9 @@ import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.LanguageCatalog
+import com.frgorp.memories.model.LanguageOption
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.ui.MemoriesUiState
 import com.frgorp.memories.ui.components.SyncStatusPill
@@ -102,6 +111,9 @@ fun SettingsScreenContent(
     onDismissAuthError: () -> Unit,
     onDismissInfoMessage: () -> Unit,
     modifier: Modifier = Modifier,
+    onSelectDefaultResponseLanguageMode: (ResponseLanguageMode) -> Unit = {},
+    onSelectPreferredExplanationLanguage: (String) -> Unit = {},
+    onClearBookLanguageOverrides: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     val extended = MemoriesTheme.extendedColors
@@ -375,7 +387,228 @@ fun SettingsScreenContent(
                 }
             }
 
-            // Card 2: Voice & Accent Defaults (for New Conversations)
+            // Card 2: Response Language (Global Default + Per-Book Overrides)
+            item(key = "response_language_card") {
+                val selectedExplanation = remember(settings.preferredExplanationLanguageCode) {
+                    LanguageCatalog.byCode(settings.preferredExplanationLanguageCode)
+                }
+                val isExplanationMode = settings.defaultResponseLanguageMode == ResponseLanguageMode.EXPLANATION_LANGUAGE
+                val overrideCount = settings.perBookLanguageOverrides.size
+                val headerPillText = if (isExplanationMode) {
+                    "${selectedExplanation.compactBadge} · Explain"
+                } else {
+                    "Native"
+                }
+
+                SettingsCard(
+                    icon = Icons.Outlined.Translate,
+                    title = "Response Language",
+                    subtitle = "Global default · Override anytime per book or film",
+                    headerTrailing = {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = extended.translatorContainer,
+                            border = BorderStroke(0.75.dp, extended.translatorBorder),
+                        ) {
+                            AnimatedContent(
+                                targetState = headerPillText,
+                                transitionSpec = {
+                                    fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                                        fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                                },
+                                label = "SettingsLanguageHeaderPill",
+                            ) { label ->
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extended.onTranslatorContainer,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "DEFAULT RESPONSE MODE",
+                        style = MemoriesTextStyles.archivalOverline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val explainSelected = isExplanationMode
+                        FilterChip(
+                            selected = explainSelected,
+                            onClick = {
+                                if (!explainSelected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectDefaultResponseLanguageMode(ResponseLanguageMode.EXPLANATION_LANGUAGE)
+                                }
+                            },
+                            label = { Text("Explain in My Language", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = extended.translatorContainer,
+                                selectedLabelColor = extended.onTranslatorContainer,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = explainSelected,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = extended.translatorBorder,
+                                selectedBorderWidth = 0.85.dp,
+                            ),
+                            modifier = Modifier.height(32.dp),
+                        )
+
+                        val nativeSelected = !isExplanationMode
+                        FilterChip(
+                            selected = nativeSelected,
+                            onClick = {
+                                if (!nativeSelected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectDefaultResponseLanguageMode(ResponseLanguageMode.NATIVE_WORK_LANGUAGE)
+                                }
+                            },
+                            label = { Text("Native Book / Film Language", style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = extended.translatorContainer,
+                                selectedLabelColor = extended.onTranslatorContainer,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = nativeSelected,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = extended.translatorBorder,
+                                selectedBorderWidth = 0.85.dp,
+                            ),
+                            modifier = Modifier.height(32.dp),
+                        )
+                    }
+
+                    AnimatedContent(
+                        targetState = Pair(settings.defaultResponseLanguageMode, selectedExplanation.displayName),
+                        transitionSpec = {
+                            fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                                fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                        },
+                        label = "ResponseLanguageModeDescription",
+                    ) { (mode, langName) ->
+                        val description = if (mode == ResponseLanguageMode.EXPLANATION_LANGUAGE) {
+                            "Reading a Chinese book? Explain in $langName while quoting key original terms, or switch to native Mandarin anytime—globally or per book."
+                        } else {
+                            "Authors, directors, and translators respond directly in each work's native language with natural Gemini TTS speech—you can still override any book to $langName explanations."
+                        }
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = isExplanationMode,
+                        enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                        exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "MY EXPLANATION LANGUAGE",
+                                style = MemoriesTextStyles.archivalOverline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                LanguageCatalog.explanationLanguages.forEach { option ->
+                                    val selected = LanguageCatalog.samePrimaryLanguage(
+                                        selectedExplanation.bcp47Code,
+                                        option.bcp47Code,
+                                    )
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            if (!selected) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectPreferredExplanationLanguage(option.bcp47Code)
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                text = formatExplanationChipLabel(option),
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = selected,
+                                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                            selectedBorderColor = extended.bookBorder,
+                                            selectedBorderWidth = 0.85.dp,
+                                        ),
+                                        modifier = Modifier.height(30.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = overrideCount > 0,
+                        enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                        exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (overrideCount == 1) {
+                                        "1 per-book override saved"
+                                    } else {
+                                        "$overrideCount per-book overrides saved"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onClearBookLanguageOverrides()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Text(
+                                        text = "Reset book overrides",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 3: Voice & Accent Defaults (for New Conversations)
             item(key = "voice_card") {
                 SettingsCard(
                     icon = Icons.Outlined.RecordVoiceOver,
@@ -851,6 +1084,16 @@ fun SettingsScreenContent(
             }
         }
     }
+}
+
+private fun formatExplanationChipLabel(option: LanguageOption): String = when (option.bcp47Code) {
+    "en-US" -> "English"
+    "zh-CN" -> "中文 · Mandarin"
+    "ja-JP" -> "日本語"
+    "ko-KR" -> "한국어"
+    "ru-RU" -> "Русский"
+    "el-GR" -> "Ελληνικά"
+    else -> option.nativeName
 }
 
 private fun formatFirebaseConfigSummary(config: FirebaseConfig): String {

@@ -110,10 +110,14 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
+import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.ResolvedResponseLanguage
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SpeechAudioState
@@ -122,7 +126,9 @@ import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.components.AiExtrapolationBanner
 import com.frgorp.memories.ui.components.AnimatedVoiceWaveform
+import com.frgorp.memories.ui.components.BookLanguageDialog
 import com.frgorp.memories.ui.components.IsbnBadge
+import com.frgorp.memories.ui.components.ResponseLanguagePill
 import com.frgorp.memories.ui.components.VoiceProfileDetailDialog
 import com.frgorp.memories.ui.components.WorkTypeBadge
 import com.frgorp.memories.ui.components.archivalMarginRule
@@ -165,12 +171,31 @@ fun ChatScreenContent(
     onDismissInfoMessage: () -> Unit,
     modifier: Modifier = Modifier,
     isDesigningVoice: Boolean = false,
+    settings: AppSettings = AppSettings(),
     onSelectSpeakerPerspective: (SpeakerPerspective) -> Unit = {},
     onAskPerspectiveAboutPassage: (SpeakerPerspective) -> Unit = {},
+    onSelectBookLanguageOverride: (ResponseLanguageMode?) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var showVoiceDialog by remember { mutableStateOf(false) }
     var showReferenceDialog by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
+
+    val resolvedLanguage = remember(
+        conversation.work,
+        conversation.creator,
+        settings,
+        conversation.responseLanguageOverride,
+    ) {
+        LanguageCatalog.resolveResponseLanguage(
+            work = conversation.work,
+            creator = conversation.creator,
+            settings = settings,
+            conversationOverride = conversation.responseLanguageOverride,
+        )
+    }
+    val effectiveLanguageOverride = conversation.responseLanguageOverride
+        ?: settings.perBookLanguageOverrides[conversation.work.disambiguationKey]
 
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
@@ -316,6 +341,7 @@ fun ChatScreenContent(
                 if (conversation.supportsTranslatorPerspective) {
                     SideBySideSpeakerSwitcher(
                         conversation = conversation,
+                        resolvedLanguage = resolvedLanguage,
                         onSelectPerspective = { perspective ->
                             if (perspective != conversation.activeSpeakerPerspective) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -323,6 +349,7 @@ fun ChatScreenContent(
                             onSelectSpeakerPerspective(perspective)
                         },
                         onInspectVoices = { showVoiceDialog = true },
+                        onOpenLanguageDialog = { showLanguageDialog = true },
                     )
                 } else {
                     Surface(
@@ -334,9 +361,9 @@ fun ChatScreenContent(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Lock,
@@ -366,6 +393,11 @@ fun ChatScreenContent(
                             if (conversation.work.formattedIsbn.isNotBlank()) {
                                 IsbnBadge(isbn = conversation.work.isbn)
                             }
+                            ResponseLanguagePill(
+                                resolvedLanguage = resolvedLanguage,
+                                workType = conversation.work.workType,
+                                onClick = { showLanguageDialog = true },
+                            )
                             Icon(
                                 imageVector = Icons.Outlined.Info,
                                 contentDescription = "Inspect locked voice profile",
@@ -822,6 +854,17 @@ fun ChatScreenContent(
             },
         )
     }
+
+    if (showLanguageDialog) {
+        BookLanguageDialog(
+            work = conversation.work,
+            creator = conversation.creator,
+            settings = settings,
+            currentOverride = effectiveLanguageOverride,
+            onSelectOverride = onSelectBookLanguageOverride,
+            onDismiss = { showLanguageDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -930,8 +973,10 @@ private fun MicActionButton(
 @Composable
 private fun SideBySideSpeakerSwitcher(
     conversation: Conversation,
+    resolvedLanguage: ResolvedResponseLanguage,
     onSelectPerspective: (SpeakerPerspective) -> Unit,
     onInspectVoices: () -> Unit,
+    onOpenLanguageDialog: () -> Unit,
 ) {
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
@@ -1164,6 +1209,42 @@ private fun SideBySideSpeakerSwitcher(
                     )
                 }
                 Spacer(modifier = Modifier.width(34.dp))
+            }
+
+            // Compact Response Language strip (tappable pill opens BookLanguageDialog)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val languageSummary = when {
+                    resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE -> {
+                        val nativeSuffix = resolvedLanguage.targetNativeName
+                            .takeIf { it.isNotBlank() && !it.equals(resolvedLanguage.targetLanguageName, ignoreCase = true) }
+                            ?.let { " ($it)" }
+                            .orEmpty()
+                        "Answering in ${resolvedLanguage.targetLanguageName}$nativeSuffix"
+                    }
+                    resolvedLanguage.isCrossLanguage ->
+                        "Explaining in ${resolvedLanguage.targetLanguageName} · Quotes original $origLang"
+                    else ->
+                        "Replying in ${resolvedLanguage.targetLanguageName}"
+                }
+                Text(
+                    text = languageSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                ResponseLanguagePill(
+                    resolvedLanguage = resolvedLanguage,
+                    workType = conversation.work.workType,
+                    onClick = onOpenLanguageDialog,
+                )
             }
         }
     }
@@ -2651,6 +2732,11 @@ private fun formatDuration(durationMs: Long, progressFraction: Float): String {
 }
 
 private fun buildStarterPrompts(conversation: Conversation): List<String> = when (conversation.creator.id) {
+    "lu-xun" -> listOf(
+        "In 'The Real Story of Ah-Q', what are you exposing through Ah-Q's 'spiritual victory' (精神胜利法)?",
+        "In your Preface to Call to Arms (呐喊), why did you leave the 'iron house' metaphor unresolved?",
+        "Why did you choose spare vernacular Chinese (白话) over classical prose for 'Diary of a Madman'?",
+    )
     "marcus-aurelius" -> listOf(
         "In Book IV, what do you mean when you advise retreating into the 'little territory of oneself'?",
         "Why do you return so often to impermanence while writing on the Danubian frontier?",

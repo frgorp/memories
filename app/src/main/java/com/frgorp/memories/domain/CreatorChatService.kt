@@ -4,6 +4,7 @@ import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.ResolvedResponseLanguage
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.WorkContext
@@ -54,6 +55,25 @@ interface CreatorChatService {
         strictPrimarySourceMode = strictPrimarySourceMode,
     )
 
+    suspend fun generateCreatorReply(
+        conversation: Conversation,
+        userMessage: String,
+        contextReference: ContextReference? = null,
+        apiKey: String,
+        chatModel: String = GeminiModels.DEFAULT_CHAT_MODEL,
+        strictPrimarySourceMode: Boolean = true,
+        speakerPerspective: SpeakerPerspective = conversation.activeSpeakerPerspective,
+        resolvedLanguage: ResolvedResponseLanguage?,
+    ): Result<CreatorReply> = generateCreatorReply(
+        conversation = conversation,
+        userMessage = userMessage,
+        contextReference = contextReference,
+        apiKey = apiKey,
+        chatModel = chatModel,
+        strictPrimarySourceMode = strictPrimarySourceMode,
+        speakerPerspective = speakerPerspective,
+    )
+
     fun buildSystemPrompt(
         creator: CreatorPersona,
         work: WorkContext,
@@ -69,6 +89,19 @@ interface CreatorChatService {
         creator = creator,
         work = work,
         strictPrimarySourceMode = strictPrimarySourceMode,
+    )
+
+    fun buildSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean = true,
+        speakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
+        resolvedLanguage: ResolvedResponseLanguage?,
+    ): String = buildSystemPrompt(
+        creator = creator,
+        work = work,
+        strictPrimarySourceMode = strictPrimarySourceMode,
+        speakerPerspective = speakerPerspective,
     )
 }
 

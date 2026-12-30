@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.frgorp.memories.model.AccentIntensity
@@ -34,12 +35,14 @@ import com.frgorp.memories.model.GeminiModels
 import com.frgorp.memories.model.IsbnBookMetadata
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SpeechAudioState
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.WorkType
+import com.frgorp.memories.ui.components.BookLanguageDialog
 import com.frgorp.memories.ui.components.CustomWorkDialog
 import com.frgorp.memories.ui.components.IsbnScannerSheetContent
 import com.frgorp.memories.ui.components.IsbnScannerUiState
@@ -428,7 +431,7 @@ class UiMotionAndPolishTest {
                     onApplyFirebaseOverride = {},
                     onDismissAuthError = {},
                     onDismissInfoMessage = {},
-                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 1),
+                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 2),
                 )
             }
         }
@@ -652,7 +655,7 @@ class UiMotionAndPolishTest {
                             onApplyFirebaseOverride = {},
                             onDismissAuthError = {},
                             onDismissInfoMessage = {},
-                            listState = rememberLazyListState(initialFirstVisibleItemIndex = 1),
+                            listState = rememberLazyListState(initialFirstVisibleItemIndex = 2),
                             modifier = Modifier.padding(padding),
                         )
                     }
@@ -673,6 +676,314 @@ class UiMotionAndPolishTest {
         composeTestRule.onNodeWithText("Signed in with Google").assertIsDisplayed()
         composeTestRule.onNodeWithText("Project: memories-archive-prod · Google Sign-In ready").assertIsDisplayed()
         recordPreviewIfRequested("final_dark_04_settings.png")
+    }
+
+    @Test
+    fun settingsResponseLanguageCardRendersModesLanguagesAndResetOverridesInLightAndDark() {
+        var darkTheme by mutableStateOf(false)
+        var settings by mutableStateOf(
+            AppSettings(
+                defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                preferredExplanationLanguageCode = "en-US",
+                perBookLanguageOverrides = mapOf("isbn:9780140455489" to ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+            ),
+        )
+        var resetCalled = false
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = darkTheme, reducedMotion = true) {
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    bottomBar = {
+                        MemoriesBottomBar(
+                            destination = MemoriesDestination.Settings,
+                            onSelectLibrary = {},
+                            onSelectSettings = {},
+                        )
+                    },
+                ) { padding ->
+                    SettingsScreenContent(
+                        state = MemoriesUiState(
+                            destination = MemoriesDestination.Settings,
+                            settings = settings,
+                        ),
+                        onSaveApiKey = {},
+                        onSelectChatModel = {},
+                        onSelectTtsModel = {},
+                        onToggleStrictPrimarySource = {},
+                        onToggleShowCitations = {},
+                        onToggleAutoSpeak = {},
+                        onSelectAccentPolicy = {},
+                        onSelectAccentIntensity = {},
+                        onTogglePromptedVoiceDesign = {},
+                        onSignInWithGoogle = {},
+                        onSyncNow = {},
+                        onSignOut = {},
+                        onApplyFirebaseOverride = {},
+                        onDismissAuthError = {},
+                        onDismissInfoMessage = {},
+                        onSelectDefaultResponseLanguageMode = { mode ->
+                            settings = settings.copy(defaultResponseLanguageMode = mode)
+                        },
+                        onSelectPreferredExplanationLanguage = { code ->
+                            settings = settings.copy(preferredExplanationLanguageCode = code)
+                        },
+                        onClearBookLanguageOverrides = {
+                            resetCalled = true
+                            settings = settings.copy(perBookLanguageOverrides = emptyMap())
+                        },
+                        listState = rememberLazyListState(initialFirstVisibleItemIndex = 1),
+                        modifier = Modifier.padding(padding),
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Response Language").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Explain in My Language").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Native Book / Film Language").assertIsDisplayed()
+        composeTestRule.onNodeWithText("中文 · Mandarin").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 per-book override saved").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Reset book overrides").assertIsDisplayed()
+        recordPreviewIfRequested("preview_settings_response_language_light.png")
+
+        // Verify dark theme rendering under reducedMotion
+        darkTheme = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Response Language").assertIsDisplayed()
+        recordPreviewIfRequested("preview_settings_response_language_dark.png")
+
+        // Select explanation language and switch to Native mode, then reset overrides
+        composeTestRule.onNodeWithText("中文 · Mandarin").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("zh-CN", settings.preferredExplanationLanguageCode)
+
+        composeTestRule.onNodeWithText("Native Book / Film Language").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, settings.defaultResponseLanguageMode)
+
+        composeTestRule.onNodeWithText("Reset book overrides").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(resetCalled)
+        assertTrue(settings.perBookLanguageOverrides.isEmpty())
+    }
+
+    @Test
+    fun bookLanguageDialogAndChatPillSwitchBetweenGlobalExplainAndNativeInLightAndDark() {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.first()
+        val settings = AppSettings()
+        val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun", settings)
+        val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(ahQ, authorVoice, settings, "conv-luxun")!!
+        var currentOverride by mutableStateOf<ResponseLanguageMode?>(null)
+        var darkTheme by mutableStateOf(false)
+
+        val baseConv = Conversation(
+            id = "conv-luxun",
+            title = "Lu Xun — ${ahQ.title}",
+            creator = luXun,
+            work = ahQ,
+            lockedVoiceProfile = authorVoice,
+            lockedTranslatorVoiceProfile = translatorVoice,
+            activeSpeakerPerspective = SpeakerPerspective.CREATOR,
+            messages = listOf(
+                ChatMessage(
+                    id = "lx-1",
+                    role = MessageRole.USER,
+                    text = "What does Ah-Q's 'spiritual victory' mean in the original Chinese?",
+                    createdAtEpochMs = 1_000L,
+                ),
+                ChatMessage(
+                    id = "lx-2",
+                    role = MessageRole.CREATOR,
+                    text = "In the story I called it jīngshén shènglì fǎ (精神胜利法)—turning every real humiliation into an imaginary triumph so one never has to face the wound itself.",
+                    createdAtEpochMs = 2_000L,
+                    citations = listOf(
+                        SourceCitation(
+                            workTitle = "Call to Arms (呐喊)",
+                            location = "The Real Story of Ah-Q · Ch. 2",
+                            note = "Ah-Q mutters 'It's as if I were beaten by my son' after being slapped.",
+                            sourceType = PrimarySourceType.ORIGINAL_LANGUAGE_TEXT,
+                        ),
+                    ),
+                    reasoningNote = "Explained in English while quoting original Mandarin terminology from Call to Arms.",
+                    voiceSignature = authorVoice.signature(),
+                    speakerPerspective = SpeakerPerspective.CREATOR,
+                    speakerDisplayName = "Lu Xun",
+                ),
+            ),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 2_000L,
+            updatedAtIso = "2026-12-30T00:00:00Z",
+        )
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = darkTheme, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = baseConv.copy(responseLanguageOverride = currentOverride),
+                    composerText = "",
+                    isGeneratingReply = false,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Idle,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    settings = settings.copy(
+                        perBookLanguageOverrides = currentOverride?.let { mapOf(ahQ.disambiguationKey to it) } ?: emptyMap(),
+                    ),
+                    onSelectBookLanguageOverride = { currentOverride = it },
+                )
+            }
+        }
+
+        // Default global pill shows EN · Global
+        composeTestRule.onNodeWithText("EN · Global").assertIsDisplayed()
+        composeTestRule.onNodeWithText("EN · Global").performClick()
+        composeTestRule.waitForIdle()
+
+        // BookLanguageDialog opens cleanly in Light mode
+        composeTestRule.onNodeWithText("Response Language").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Native language: Mandarin Chinese (中文)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Follow Global Default").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Explain in English").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Answer in Mandarin Chinese (中文)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Locked voice identity stays consistent across language switches.").assertIsDisplayed()
+        recordPreviewIfRequested("preview_book_language_dialog_light.png")
+
+        // Select Native Mandarin Chinese
+        composeTestRule.onNodeWithText("Answer in Mandarin Chinese (中文)").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, currentOverride)
+
+        // Verify dark theme dialog preview with Native selected
+        darkTheme = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Response Language").assertIsDisplayed()
+        recordPreviewIfRequested("preview_book_language_dialog_dark.png")
+
+        // Close dialog and verify Language Pill updated to 中文 · Native
+        composeTestRule.onNodeWithText("Done").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("中文 · Native").assertIsDisplayed()
+        darkTheme = false
+        composeTestRule.waitForIdle()
+        recordPreviewIfRequested("preview_chat_luxun_native_zh.png")
+    }
+
+    @Test
+    fun bookLanguageDialogStandaloneRendersClassicalFallbackCleanly() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val work = marcus.defaultWorks.first()
+        var chosen: ResponseLanguageMode? = ResponseLanguageMode.EXPLANATION_LANGUAGE
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                BookLanguageDialog(
+                    work = work,
+                    creator = marcus,
+                    settings = AppSettings(),
+                    currentOverride = chosen,
+                    onSelectOverride = { chosen = it },
+                    onDismiss = {},
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("Answer in Koine Greek").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Follow Global Default").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(null, chosen)
+    }
+
+    @Test
+    fun customWorkDialogAllowsSelectingPerBookResponseLanguageOverride() {
+        var submitted: CustomWorkRequest? = null
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                CustomWorkDialog(
+                    settings = AppSettings(),
+                    onDismiss = {},
+                    onCreate = { submitted = it },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Book Title *").performTextInput("To Live")
+        composeTestRule.onNodeWithText("Author Name *").performTextInput("Yu Hua")
+        composeTestRule.onNodeWithText("Native").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Begin Dialogue").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, submitted?.responseLanguageOverride)
+    }
+
+    @Test
+    fun libraryShowsPerBookLanguageOverrideBadgeAndLuXunCuratedEntry() {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.first()
+        val settings = AppSettings(
+            perBookLanguageOverrides = mapOf(ahQ.disambiguationKey to ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+        )
+        val conv = Conversation(
+            id = "lib-luxun",
+            title = "Lu Xun — ${ahQ.title}",
+            creator = luXun,
+            work = ahQ,
+            lockedVoiceProfile = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "lib-luxun", settings),
+            lockedTranslatorVoiceProfile = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
+                ahQ,
+                CuratedCatalog.resolveVoiceProfileForConversation(luXun, "lib-luxun", settings),
+                settings,
+                "lib-luxun",
+            ),
+            responseLanguageOverride = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            messages = emptyList(),
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T00:00:00Z",
+        )
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                LibraryScreenContent(
+                    state = MemoriesUiState(
+                        libraryFilter = LibraryFilter.ALL,
+                        conversations = listOf(conv),
+                        settings = settings,
+                    ),
+                    onSelectFilter = {},
+                    onOpenConversation = {},
+                    onDeleteConversation = {},
+                    onStartCuratedConversation = { _, _ -> },
+                    onCreateCustomConversation = {},
+                    onDeleteSavedReference = {},
+                    onOpenAiDisclosure = {},
+                )
+            }
+        }
+
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Lu Xun", substring = true)
+                .fetchSemanticsNodes().isNotEmpty(),
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("中文 · Native")
+                .fetchSemanticsNodes().isNotEmpty(),
+        )
     }
 
     private fun buildMarcusPreviewConversation(activePerspective: SpeakerPerspective): Conversation {

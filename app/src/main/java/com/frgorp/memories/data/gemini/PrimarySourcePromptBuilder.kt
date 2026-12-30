@@ -3,6 +3,8 @@ package com.frgorp.memories.data.gemini
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.ResolvedResponseLanguage
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
@@ -19,6 +21,7 @@ class PrimarySourcePromptBuilder {
         work: WorkContext,
         strictPrimarySourceMode: Boolean = true,
         speakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
+        resolvedLanguage: ResolvedResponseLanguage? = null,
     ): String {
         val effectivePerspective = if (
             speakerPerspective == SpeakerPerspective.TRANSLATOR && work.isTranslation
@@ -33,6 +36,7 @@ class PrimarySourcePromptBuilder {
                 creator = creator,
                 work = work,
                 strictPrimarySourceMode = strictPrimarySourceMode,
+                resolvedLanguage = resolvedLanguage,
             )
         }
 
@@ -40,6 +44,7 @@ class PrimarySourcePromptBuilder {
             creator = creator,
             work = work,
             strictPrimarySourceMode = strictPrimarySourceMode,
+            resolvedLanguage = resolvedLanguage,
         )
     }
 
@@ -47,6 +52,7 @@ class PrimarySourcePromptBuilder {
         creator: CreatorPersona,
         work: WorkContext,
         strictPrimarySourceMode: Boolean,
+        resolvedLanguage: ResolvedResponseLanguage? = null,
     ): String {
         val medium = work.workType
         val sourcesBlock = if (creator.primarySources.isNotEmpty()) {
@@ -166,6 +172,11 @@ class PrimarySourcePromptBuilder {
         }
 
         val allowedSourceTypes = PrimarySourceType.entries.joinToString(", ") { it.name }
+        val responseLanguageSection = buildResponseLanguageSection(
+            resolvedLanguage = resolvedLanguage,
+            work = work,
+            speakerPerspective = SpeakerPerspective.CREATOR,
+        )
 
         return buildString {
             appendLine("You are speaking in the first-person voice of ${creator.name}, ${medium.creatorRoleLabel} of \"${work.title}\".")
@@ -203,6 +214,10 @@ class PrimarySourcePromptBuilder {
             appendLine(mediumGroundingRules)
             appendLine()
             appendLine(strictnessSection)
+            if (responseLanguageSection != null) {
+                appendLine()
+                appendLine(responseLanguageSection)
+            }
             appendLine()
             appendLine("OUTPUT FORMAT (STRICT JSON):")
             appendLine("Return a single JSON object matching the requested schema with:")
@@ -217,6 +232,7 @@ class PrimarySourcePromptBuilder {
         creator: CreatorPersona,
         work: WorkContext,
         strictPrimarySourceMode: Boolean,
+        resolvedLanguage: ResolvedResponseLanguage? = null,
     ): String {
         val translatorName = work.translatorName.trim()
         val originalLang = resolveOriginalLanguage(creator, work)
@@ -300,6 +316,11 @@ class PrimarySourcePromptBuilder {
         }
 
         val allowedSourceTypes = PrimarySourceType.entries.joinToString(", ") { it.name }
+        val responseLanguageSection = buildResponseLanguageSection(
+            resolvedLanguage = resolvedLanguage,
+            work = work,
+            speakerPerspective = SpeakerPerspective.TRANSLATOR,
+        )
 
         return buildString {
             appendLine("You are speaking in the first-person voice of $translatorName, translator of $editionScopeLabel of \"${work.title}\" by ${creator.name}.")
@@ -339,6 +360,10 @@ class PrimarySourcePromptBuilder {
             appendLine(creator.historicalConstraints)
             appendLine()
             appendLine(strictnessSection)
+            if (responseLanguageSection != null) {
+                appendLine()
+                appendLine(responseLanguageSection)
+            }
             appendLine()
             appendLine("OUTPUT FORMAT (STRICT JSON):")
             appendLine("Return a single JSON object matching the requested schema with:")
@@ -412,6 +437,77 @@ class PrimarySourcePromptBuilder {
                 append(cleanQuestion)
             }
         }.trim()
+    }
+
+    private fun buildResponseLanguageSection(
+        resolvedLanguage: ResolvedResponseLanguage?,
+        work: WorkContext,
+        speakerPerspective: SpeakerPerspective,
+    ): String? {
+        if (resolvedLanguage == null) return null
+
+        val audienceLabel = if (work.workType == WorkType.BOOK) "reader" else "viewer"
+        val targetDisplay = if (resolvedLanguage.targetNativeName.equals(resolvedLanguage.targetLanguageName, ignoreCase = true)) {
+            resolvedLanguage.targetLanguageName
+        } else {
+            "${resolvedLanguage.targetLanguageName} (${resolvedLanguage.targetNativeName})"
+        }
+        val editionDetails = buildEditionDetails(work)
+        val translatorEditionScope = if (editionDetails.isNotEmpty()) {
+            "${work.translatorName.trim()}'s edition ($editionDetails)"
+        } else {
+            "${work.translatorName.trim()}'s translation"
+        }
+        val isTranslator = speakerPerspective == SpeakerPerspective.TRANSLATOR && work.isTranslation
+
+        return when {
+            resolvedLanguage.mode == ResponseLanguageMode.EXPLANATION_LANGUAGE && resolvedLanguage.isCrossLanguage ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (CROSS-LANGUAGE EXPLANATION):")
+                    appendLine("1. Write BOTH `replyText` and `spokenText` clearly, idiomatically, and naturally in $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}), even though \"${work.title}\" was originally composed in ${resolvedLanguage.workNativeLanguageName}. The $audienceLabel specifically requested an explanation in ${resolvedLanguage.targetLanguageName} for comprehension.")
+                    appendLine("2. In `replyText`, when illuminating an important nuance, metaphor, or idiom, you MAY briefly cite original ${resolvedLanguage.workNativeLanguageName} words or characters (with brief transliteration such as pinyin or romaji where helpful) followed immediately by a clear explanation in ${resolvedLanguage.targetLanguageName}.")
+                    appendLine("3. In `spokenText`, keep the prose smooth, natural, and effortlessly speakable in ${resolvedLanguage.targetLanguageName}—avoid dense untranslated foreign blocks, parenthetical romanization clutter, or abrupt script switches.")
+                    if (isTranslator) {
+                        appendLine("4. Translator Edition Scope: Even while explaining in $targetDisplay, remain strictly scoped to YOUR OWN edition ($translatorEditionScope) and never speak on behalf of other translators or ISBN editions.")
+                    }
+                    append("Keep JSON field names (`replyText`, `spokenText`, `citations`, `extrapolationNote`) and `sourceType` enum values strictly in English ASCII per schema while fully upholding primary-source fidelity, historical constraints, and NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY.")
+                }.trimEnd()
+
+            resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE && resolvedLanguage.isClassicalFallback ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE — CLASSICAL LANGUAGE ADAPTATION):")
+                    appendLine("1. \"${work.title}\" was originally composed in ${resolvedLanguage.workNativeLanguageName}. Write BOTH `replyText` and `spokenText` in clear, dignified modern $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}) so both $audienceLabel comprehension and Gemini TTS pronunciation remain authentic and natural.")
+                    appendLine("2. In `replyText`, quote and illuminate key original ${resolvedLanguage.workNativeLanguageName} terms and phrasing where meaningful, explaining their exact sense in clear scholarly ${resolvedLanguage.targetLanguageName}.")
+                    appendLine("3. In `spokenText`, keep the prose smooth, dignified, and naturally speakable in ${resolvedLanguage.targetLanguageName} (no markdown, URLs, or bracketed citations).")
+                    if (isTranslator) {
+                        appendLine("4. Translator Edition Scope: Even while responding in $targetDisplay, remain strictly scoped to YOUR OWN edition ($translatorEditionScope) and explain how your edition rendered the original ${resolvedLanguage.workNativeLanguageName} text without speaking for other translators.")
+                    }
+                    append("Keep JSON field names (`replyText`, `spokenText`, `citations`, `extrapolationNote`) and `sourceType` enum values strictly in English ASCII per schema while writing prose in ${resolvedLanguage.targetLanguageName} and strictly upholding primary-source fidelity and NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY.")
+                }.trimEnd()
+
+            resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE):")
+                    appendLine("1. Write BOTH `replyText` and `spokenText` naturally, idiomatically, and completely in the work's native language: $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}).")
+                    appendLine("2. Maintain an authentic, dignified literary or directorial register in ${resolvedLanguage.targetLanguageName} consistent with the speaker's era; do not switch back to English explanations unless briefly quoting a specific English translation phrase the $audienceLabel asked about.")
+                    appendLine("3. Ensure `spokenText` is clean, natural spoken ${resolvedLanguage.targetLanguageName} prose ready for Gemini TTS (${resolvedLanguage.bcp47LanguageCode}) with zero markdown, URLs, or bracketed citations.")
+                    if (isTranslator) {
+                        appendLine("4. Translator Edition Scope: Even while answering natively in $targetDisplay, remain strictly scoped to YOUR OWN edition ($translatorEditionScope) and discuss your own edition's translation choices against the original ${resolvedLanguage.workNativeLanguageName} text without speaking for other translators.")
+                    }
+                    append("Keep JSON field names (`replyText`, `spokenText`, `citations`, `extrapolationNote`) and `sourceType` enum values strictly in English ASCII per schema while writing prose and human-readable notes in ${resolvedLanguage.targetLanguageName}, strictly upholding primary-source fidelity and NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY.")
+                }.trimEnd()
+
+            else ->
+                buildString {
+                    appendLine("RESPONSE LANGUAGE POLICY (EXPLANATION LANGUAGE):")
+                    appendLine("1. Write BOTH `replyText` and `spokenText` clearly and naturally in $targetDisplay (BCP-47: ${resolvedLanguage.bcp47LanguageCode}).")
+                    appendLine("2. Ensure `spokenText` is clean plain prose in ${resolvedLanguage.targetLanguageName} ready for Gemini TTS (${resolvedLanguage.bcp47LanguageCode}) with zero markdown, URLs, or bracketed citations.")
+                    if (isTranslator) {
+                        appendLine("3. Translator Edition Scope: Remain strictly scoped to YOUR OWN edition ($translatorEditionScope) and never speak on behalf of other translators or ISBN editions.")
+                    }
+                    append("Keep JSON field names (`replyText`, `spokenText`, `citations`, `extrapolationNote`) and `sourceType` enum values strictly in English ASCII per schema while upholding primary-source fidelity and NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY.")
+                }.trimEnd()
+        }
     }
 
     private fun resolveOriginalLanguage(creator: CreatorPersona, work: WorkContext): String =

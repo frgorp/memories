@@ -12,10 +12,12 @@ import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
 import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.SyncableSettings
 import com.frgorp.memories.model.WorkType
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -325,6 +327,70 @@ class FirebaseCloudSyncServiceTest {
         assertFalse(normalized.redactedSummary().contains("fake-api-key"))
     }
 
+    @Test
+    fun clearingPerBookLanguageOverrideReplacesPreferencesFieldAtomicallyWithoutResurrection() = runTest {
+        val bookKey = "isbn:9780140455489"
+        val backend = FakeCloudSyncBackend()
+        // Pre-seed an unknown future sibling field to verify top-level mergeFields preserves it
+        // while still atomically replacing top-level map fields like `perBookLanguageOverrides`.
+        backend.remotePreferences["uid-google-1"] = linkedMapOf(
+            "futureAppFlag" to true,
+            "perBookLanguageOverrides" to mapOf(bookKey to ResponseLanguageMode.NATIVE_WORK_LANGUAGE.name),
+            "settingUpdatedAt" to mapOf(
+                SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES to "2026-12-30T01:00:00Z",
+            ),
+            "settingsUpdatedAt" to "2026-12-30T01:00:00Z",
+        )
+
+        var currentTime = Instant.parse("2026-12-30T01:05:00Z")
+        val settingsRepo = FakeSettingsRepository(
+            initial = AppSettings(
+                perBookLanguageOverrides = mapOf(bookKey to ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+                settingUpdatedAt = mapOf(
+                    SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES to "2026-12-30T01:00:00Z",
+                ),
+                settingsUpdatedAt = "2026-12-30T01:00:00Z",
+            ),
+            defaultFirebaseConfig = validConfig,
+            clock = { currentTime },
+        )
+        val convRepo = LocalConversationRepository(tempFolder.newFolder("store-override-clear"))
+        val service = FirebaseCloudSyncService(
+            backend = backend,
+            settingsRepository = settingsRepo,
+            conversationRepository = convRepo,
+            initialConfig = validConfig,
+            clock = { currentTime },
+        )
+
+        assertTrue(service.signInWithGoogleIdToken("valid-google-id-token").isSuccess)
+
+        // Verify AndroidFirebaseBackend writes preferences with top-level SetOptions.mergeFields
+        // (NOT recursive SetOptions.merge(), which causes cleared map keys to resurrect).
+        val samplePayload = FirestoreCodec.toFirestoreMap(settingsRepo.settings.value.toSyncableSettings())
+        val writeOptions = AndroidFirebaseBackend.preferencesWriteOptions(samplePayload)
+        assertEquals(SetOptions.mergeFields(samplePayload.keys.toList()), writeOptions)
+        assertFalse(writeOptions == SetOptions.merge())
+
+        // Clear the per-book override locally and sync to cloud
+        currentTime = Instant.parse("2026-12-30T01:10:00Z")
+        settingsRepo.setBookLanguageOverride(bookKey, null)
+        assertTrue(settingsRepo.settings.value.perBookLanguageOverrides.isEmpty())
+
+        val firstSync = service.syncSettings(settingsRepo.settings.value)
+        assertTrue(firstSync.isSuccess)
+        val remoteDocAfterClear = backend.remotePreferences["uid-google-1"]!!
+        assertEquals(true, remoteDocAfterClear["futureAppFlag"])
+        assertEquals(emptyMap<String, String>(), remoteDocAfterClear["perBookLanguageOverrides"])
+
+        // Subsequent sync must NOT resurrect the cleared per-book override
+        currentTime = Instant.parse("2026-12-30T01:15:00Z")
+        val secondSync = service.syncSettings(settingsRepo.settings.value)
+        assertTrue(secondSync.isSuccess)
+        assertTrue(settingsRepo.settings.value.perBookLanguageOverrides.isEmpty())
+        assertTrue(secondSync.getOrThrow().perBookLanguageOverrides.isEmpty())
+    }
+
     private class FakeCloudSyncBackend : CloudSyncBackend {
         private var activeConfig: FirebaseConfig = FirebaseConfig()
         private var authListener: ((AuthUser?) -> Unit)? = null
@@ -386,7 +452,11 @@ class FirebaseCloudSyncServiceTest {
 
         override suspend fun upsertPreferences(uid: String, data: Map<String, Any?>) {
             require(!FirestoreCodec.containsForbiddenCloudKey(data))
-            remotePreferences[uid] = data
+            // Mirror top-level SetOptions.mergeFields(data.keys) semantics: replace each provided
+            // top-level key atomically (no deep merge of nested maps) while preserving unknown sibling keys.
+            val merged = LinkedHashMap<String, Any?>(remotePreferences[uid].orEmpty())
+            merged.putAll(data)
+            remotePreferences[uid] = merged
         }
 
         override suspend fun fetchConversations(uid: String): List<Map<String, Any?>> =
@@ -421,6 +491,7 @@ class FirebaseCloudSyncServiceTest {
     private class FakeSettingsRepository(
         initial: AppSettings,
         private val defaultFirebaseConfig: FirebaseConfig,
+        private val clock: (() -> Instant)? = null,
     ) : SettingsRepository {
         private val _settings = MutableStateFlow(initial)
         override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -429,7 +500,13 @@ class FirebaseCloudSyncServiceTest {
         override val effectiveFirebaseConfig: StateFlow<FirebaseConfig> = _effectiveConfig.asStateFlow()
 
         override suspend fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings {
-            val next = transform(_settings.value)
+            val prev = _settings.value
+            val transformed = transform(prev)
+            val next = if (clock != null) {
+                SyncMergeEngine.stampUpdatedSettings(prev, transformed, clock.invoke().toString())
+            } else {
+                transformed
+            }
             _settings.value = next
             return next
         }

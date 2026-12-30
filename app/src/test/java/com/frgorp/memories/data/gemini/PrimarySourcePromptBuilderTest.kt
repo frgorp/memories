@@ -1,8 +1,11 @@
 package com.frgorp.memories.data.gemini
 
+import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.CuratedCatalog
+import com.frgorp.memories.model.LanguageCatalog
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkContext
@@ -435,5 +438,95 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(clean.contains("Remember this passage from Book IV."))
         assertTrue(clean.contains("<short pause>"))
         assertTrue(clean.contains("calm clarity."))
+    }
+
+    @Test
+    fun crossLanguageExplanationPromptForChineseBookExplainsInEnglishAndCitesOriginalTerms() {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val resolvedEnglish = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(
+                defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                preferredExplanationLanguageCode = "en-US",
+            ),
+        )
+
+        val prompt = builder.buildSystemPrompt(
+            creator = luXun,
+            work = ahQ,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.CREATOR,
+            resolvedLanguage = resolvedEnglish,
+        )
+
+        assertTrue(prompt.contains("RESPONSE LANGUAGE POLICY (CROSS-LANGUAGE EXPLANATION)"))
+        assertTrue(prompt.contains("English"))
+        assertTrue(prompt.contains("en-US"))
+        assertTrue(prompt.contains("Mandarin Chinese"))
+        assertTrue(prompt.contains("pinyin"))
+        assertTrue(prompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
+        assertTrue(prompt.contains("BOOK & AUTHOR PRIMARY-SOURCE RULES"))
+    }
+
+    @Test
+    fun nativeWorkLanguagePromptForChineseBookAnswersInMandarinAndPreservesTranslatorSingleIsbnScope() {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val resolvedMandarin = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(
+                defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            ),
+        )
+
+        val authorNativePrompt = builder.buildSystemPrompt(
+            creator = luXun,
+            work = ahQ,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.CREATOR,
+            resolvedLanguage = resolvedMandarin,
+        )
+        assertTrue(authorNativePrompt.contains("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE)"))
+        assertTrue(authorNativePrompt.contains("Mandarin Chinese (中文)"))
+        assertTrue(authorNativePrompt.contains("zh-CN"))
+        assertTrue(authorNativePrompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
+
+        val translatorNativePrompt = builder.buildSystemPrompt(
+            creator = luXun,
+            work = ahQ,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.TRANSLATOR,
+            resolvedLanguage = resolvedMandarin,
+        )
+        assertTrue(translatorNativePrompt.contains("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE)"))
+        assertTrue(translatorNativePrompt.contains("Julia Lovell"))
+        assertTrue(translatorNativePrompt.contains(ahQ.formattedIsbn))
+        assertTrue(translatorNativePrompt.contains("STRICT SINGLE-EDITION / ISBN SCOPE"))
+        assertTrue(translatorNativePrompt.contains("Translator Edition Scope"))
+    }
+
+    @Test
+    fun classicalNativeFallbackPromptAdaptsKoineGreekAndLatinCleanly() {
+        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val resolvedGreek = LanguageCatalog.resolveResponseLanguage(
+            work = meditations,
+            creator = marcus,
+            settings = AppSettings(defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+        )
+
+        val prompt = builder.buildSystemPrompt(
+            creator = marcus,
+            work = meditations,
+            resolvedLanguage = resolvedGreek,
+        )
+        assertTrue(prompt.contains("CLASSICAL LANGUAGE ADAPTATION"))
+        assertTrue(prompt.contains("Koine Greek"))
+        assertTrue(prompt.contains("Greek (Ελληνικά)"))
+        assertTrue(prompt.contains("el-GR"))
+        assertTrue(prompt.contains("NO INVENTED INTERPRETATIONS & INTENTIONAL AMBIGUITY"))
     }
 }

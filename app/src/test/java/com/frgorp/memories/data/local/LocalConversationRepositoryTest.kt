@@ -5,6 +5,7 @@ import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.WorkType
 import kotlinx.coroutines.flow.first
@@ -263,5 +264,44 @@ class LocalConversationRepositoryTest {
 
         val reloaded = LocalConversationRepository(storageDir = dir, clock = { now })
         assertEquals(updated, reloaded.savedReferences.value.single())
+    }
+
+    @Test
+    fun updateResponseLanguageOverridePersistsAndClearsAcrossRestart() = runTest {
+        val dir = tempFolder.newFolder("memories_conv_lang_override")
+        var now = Instant.parse("2026-12-30T01:00:00Z")
+        val repo = LocalConversationRepository(storageDir = dir, clock = { now })
+
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-lang", AppSettings())
+
+        repo.createConversation(
+            creator = luXun,
+            work = ahQ,
+            lockedVoiceProfile = lockedVoice,
+            conversationId = "conv-luxun-lang",
+        )
+        assertNull(repo.conversations.value.single().responseLanguageOverride)
+
+        now = Instant.parse("2026-12-30T01:05:00Z")
+        repo.updateResponseLanguageOverride("conv-luxun-lang", ResponseLanguageMode.NATIVE_WORK_LANGUAGE)
+        assertEquals(
+            ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            repo.conversations.value.single().responseLanguageOverride,
+        )
+
+        val reloaded1 = LocalConversationRepository(storageDir = dir, clock = { now })
+        assertEquals(
+            ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            reloaded1.conversations.value.single().responseLanguageOverride,
+        )
+
+        now = Instant.parse("2026-12-30T01:10:00Z")
+        reloaded1.updateResponseLanguageOverride("conv-luxun-lang", null)
+        assertNull(reloaded1.conversations.value.single().responseLanguageOverride)
+
+        val reloaded2 = LocalConversationRepository(storageDir = dir, clock = { now })
+        assertNull(reloaded2.conversations.value.single().responseLanguageOverride)
     }
 }

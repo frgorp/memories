@@ -10,6 +10,7 @@ import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
 import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SyncableSettings
@@ -442,5 +443,80 @@ class SyncMergeEngineTest {
         assertEquals(SpeakerPerspective.TRANSLATOR, merged.activeSpeakerPerspective)
         assertEquals("/cache/m1.wav", merged.messages.single().localAudioPath)
         assertEquals("Gregory Hays", merged.messages.single().speakerDisplayName)
+    }
+
+    @Test
+    fun mergeSettingsResolvesLanguageModesAndPerBookOverridesWithClockDriftGuard() {
+        val local = AppSettings(
+            geminiApiKey = "AIza-SECRET-LOCAL",
+            defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+            preferredExplanationLanguageCode = "en-US",
+            perBookLanguageOverrides = mapOf(
+                "isbn:9780140455489" to ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            ),
+            settingUpdatedAt = mapOf(
+                SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE to "2026-12-29T11:50:00Z", // older than remote
+                SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE to "2026-12-29T11:58:00Z", // newer than remote
+                SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES to "2026-12-29T11:55:00Z", // remote is future-drifted -> local wins
+            ),
+            settingsUpdatedAt = "2026-12-29T11:58:00Z",
+        )
+        val remote = SyncableSettings(
+            defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            preferredExplanationLanguageCode = "fr-FR",
+            perBookLanguageOverrides = mapOf(
+                "isbn:9780140455489" to ResponseLanguageMode.EXPLANATION_LANGUAGE,
+            ),
+            settingUpdatedAt = mapOf(
+                SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE to "2026-12-29T11:59:00Z", // valid newer -> remote wins
+                SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE to "2026-12-29T11:40:00Z", // older -> local wins
+                SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES to "2026-12-29T12:15:00Z", // +15m drift -> rejected!
+            ),
+            settingsUpdatedAt = "2026-12-29T12:15:00Z",
+        )
+
+        val result = SyncMergeEngine.mergeSettings(local, remote, nowIso)
+
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, result.mergedLocal.defaultResponseLanguageMode)
+        assertEquals("en-US", result.mergedLocal.preferredExplanationLanguageCode)
+        assertEquals(
+            mapOf("isbn:9780140455489" to ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+            result.mergedLocal.perBookLanguageOverrides,
+        )
+        assertEquals("AIza-SECRET-LOCAL", result.mergedLocal.geminiApiKey)
+        assertTrue(SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE in result.remoteWinningKeys)
+        assertTrue(SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE in result.localWinningKeys)
+        assertTrue(SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES in result.localWinningKeys)
+        assertTrue(result.shouldPushToRemote)
+    }
+
+    @Test
+    fun mergeConversationsMergesResponseLanguageOverrideByRecencyWhileLockingVoice() {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-merge", AppSettings())
+
+        val localConv = Conversation(
+            id = "conv-luxun-merge",
+            title = "Lu Xun — Ah-Q",
+            creator = luXun,
+            work = ahQ,
+            lockedVoiceProfile = lockedVoice,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-29T11:00:00Z",
+            responseLanguageOverride = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+        )
+        val remoteNewer = localConv.copy(
+            lockedVoiceProfile = lockedVoice.copy(prebuiltVoiceName = "Fenrir", voiceSeed = 12345),
+            updatedAtEpochMs = 2_000L,
+            updatedAtIso = "2026-12-29T11:10:00Z",
+            responseLanguageOverride = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+        )
+
+        val merged = SyncMergeEngine.mergeConversations(listOf(localConv), listOf(remoteNewer)).mergedLocal.single()
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, merged.responseLanguageOverride)
+        assertEquals(lockedVoice.prebuiltVoiceName, merged.lockedVoiceProfile.prebuiltVoiceName)
+        assertEquals(lockedVoice.voiceSeed, merged.lockedVoiceProfile.voiceSeed)
     }
 }

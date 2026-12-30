@@ -4,6 +4,7 @@ import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.VoiceProfile
@@ -89,6 +90,14 @@ interface ConversationRepository {
     suspend fun updateActiveSpeakerPerspective(
         conversationId: String,
         perspective: SpeakerPerspective,
+    ) = Unit
+
+    /**
+     * Persists or clears (`null`) a conversation-level response language override.
+     */
+    suspend fun updateResponseLanguageOverride(
+        conversationId: String,
+        mode: ResponseLanguageMode?,
     ) = Unit
 
     suspend fun deleteConversation(conversationId: String)

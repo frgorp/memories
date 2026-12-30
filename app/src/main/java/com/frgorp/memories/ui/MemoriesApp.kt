@@ -294,8 +294,16 @@ fun MemoriesApp(
                                 onDismissInfoMessage = viewModel::dismissInfoMessage,
                                 modifier = Modifier.fillMaxSize(),
                                 isDesigningVoice = uiState.isDesigningVoice,
+                                settings = uiState.settings,
                                 onSelectSpeakerPerspective = viewModel::selectSpeakerPerspective,
                                 onAskPerspectiveAboutPassage = viewModel::askPerspectiveAboutCurrentPassage,
+                                onSelectBookLanguageOverride = { mode ->
+                                    viewModel.setBookResponseLanguageOverride(
+                                        work = activeConversation.work,
+                                        conversationId = activeConversation.id,
+                                        mode = mode,
+                                    )
+                                },
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize())
@@ -320,6 +328,9 @@ fun MemoriesApp(
                             onApplyFirebaseOverride = viewModel::updateFirebaseConfigOverride,
                             onDismissAuthError = viewModel::dismissAuthError,
                             onDismissInfoMessage = viewModel::dismissInfoMessage,
+                            onSelectDefaultResponseLanguageMode = viewModel::updateDefaultResponseLanguageMode,
+                            onSelectPreferredExplanationLanguage = viewModel::updatePreferredExplanationLanguage,
+                            onClearBookLanguageOverrides = viewModel::clearAllBookLanguageOverrides,
                             modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
                         )
                     }

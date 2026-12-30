@@ -37,7 +37,7 @@ object IsbnUtils {
 
     private val PREFIX_REGEX = Regex("(?i)^isbn(?:-?(?:10|13))?[:\\s]*")
     private val SEPARATOR_REGEX = Regex("[\\s-]+")
-    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+    private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
     private val PURE_BARCODE_CHARS_REGEX = Regex("^[0-9Xx\\s-]+$")
     private val EXPLICIT_ISBN_LABEL_REGEX = Regex(
         "(?i)(?:urn:isbn:|\\bisbn(?:[- ]?(?:10|13))?\\s*[:=/]\\s*)([0-9][0-9\\s-]{8,16}[0-9Xx])(?![0-9A-Za-z])",
@@ -174,7 +174,7 @@ object IsbnUtils {
     }
 
     private fun normalizeKeySegment(value: String): String = value
-        .lowercase(Locale.US)
+        .lowercase(Locale.ROOT)
         .replace(NON_ALNUM_REGEX, "-")
         .trim('-')
 }

@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -16,8 +17,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
@@ -91,12 +95,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.AuthUser
+import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.GeminiVoiceCatalog
 import com.frgorp.memories.model.IsbnUtils
+import com.frgorp.memories.model.LanguageCatalog
+import com.frgorp.memories.model.ResolvedResponseLanguage
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.VoiceGender
 import com.frgorp.memories.model.VoiceProfile
+import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.CustomWorkRequest
 import com.frgorp.memories.ui.IsbnLookupUiState
@@ -105,6 +114,7 @@ import com.frgorp.memories.ui.theme.LocalReducedMotion
 import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
 import com.frgorp.memories.ui.theme.MemoriesTheme
+import com.frgorp.memories.ui.theme.archivalPressScale
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -802,6 +812,7 @@ fun CustomWorkDialog(
     var initialSection by remember { mutableStateOf("") }
     var initialPosition by remember { mutableStateOf("") }
     var initialExcerpt by remember { mutableStateOf("") }
+    var responseLanguageOverride by remember { mutableStateOf<ResponseLanguageMode?>(null) }
     var showStartingReference by remember { mutableStateOf(false) }
     var showIsbnScanner by remember { mutableStateOf(false) }
     var lastAppliedLookupKey by remember { mutableStateOf<String?>(null) }
@@ -1221,6 +1232,87 @@ fun CustomWorkDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                val preferredExplanationOption = remember(settings.preferredExplanationLanguageCode) {
+                    LanguageCatalog.byCode(settings.preferredExplanationLanguageCode)
+                }
+                Text(
+                    text = "RESPONSE LANGUAGE (THIS ${workType.displayName.uppercase()})",
+                    style = MemoriesTextStyles.archivalOverline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val globalSelected = responseLanguageOverride == null
+                    FilterChip(
+                        selected = globalSelected,
+                        onClick = {
+                            if (!globalSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            responseLanguageOverride = null
+                        },
+                        label = { Text("Global", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = globalSelected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = MaterialTheme.colorScheme.outline,
+                            selectedBorderWidth = 0.85.dp,
+                        ),
+                    )
+                    val explainSelected = responseLanguageOverride == ResponseLanguageMode.EXPLANATION_LANGUAGE
+                    FilterChip(
+                        selected = explainSelected,
+                        onClick = {
+                            if (!explainSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            responseLanguageOverride = ResponseLanguageMode.EXPLANATION_LANGUAGE
+                        },
+                        label = {
+                            Text(
+                                text = "Explain (${preferredExplanationOption.compactBadge})",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = extended.translatorContainer,
+                            selectedLabelColor = extended.onTranslatorContainer,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = explainSelected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = extended.translatorBorder,
+                            selectedBorderWidth = 0.85.dp,
+                        ),
+                    )
+                    val nativeSelected = responseLanguageOverride == ResponseLanguageMode.NATIVE_WORK_LANGUAGE
+                    FilterChip(
+                        selected = nativeSelected,
+                        onClick = {
+                            if (!nativeSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            responseLanguageOverride = ResponseLanguageMode.NATIVE_WORK_LANGUAGE
+                        },
+                        label = { Text("Native", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = extended.translatorContainer,
+                            selectedLabelColor = extended.onTranslatorContainer,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = nativeSelected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant,
+                            selectedBorderColor = extended.translatorBorder,
+                            selectedBorderWidth = 0.85.dp,
+                        ),
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                 Text(
                     text = "VOICE LOCK (LOCKED FOR CONVERSATION)",
                     style = MemoriesTextStyles.archivalOverline,
@@ -1410,6 +1502,7 @@ fun CustomWorkDialog(
                             initialSectionOrScene = initialSection,
                             initialPageOrTimestamp = initialPosition,
                             initialExcerptOrPlotline = initialExcerpt,
+                            responseLanguageOverride = responseLanguageOverride,
                         ),
                     )
                 },
@@ -1724,5 +1817,473 @@ fun PrimarySourceTagRow(
                 )
             }
         }
+    }
+}
+
+/**
+ * Compact, crisp, tappable response-language pill for ChatScreen top bar / locked-voice strip
+ * (e.g., `EN · Global`, `中文 · Native`, or `EN · Book`).
+ */
+@Composable
+fun ResponseLanguagePill(
+    resolvedLanguage: ResolvedResponseLanguage,
+    workType: WorkType,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
+    val pillLabel = formatResponseLanguagePillLabel(resolvedLanguage, workType)
+    val isOverride = resolvedLanguage.isBookOverride
+    val isNative = resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE
+    val highlighted = isOverride || isNative
+
+    val containerColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            extended.translatorContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "LanguagePillContainer",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            extended.translatorBorder
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "LanguagePillBorder",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            extended.onTranslatorContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "LanguagePillContent",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (highlighted) {
+            extended.translatorAccent
+        } else {
+            extended.voiceBrass
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "LanguagePillIcon",
+    )
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = BorderStroke(0.75.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Translate,
+                contentDescription = "Response language",
+                tint = iconTint,
+                modifier = Modifier.size(12.dp),
+            )
+            AnimatedContent(
+                targetState = pillLabel,
+                transitionSpec = {
+                    fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                        fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                },
+                label = "ResponseLanguagePillSwap",
+            ) { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Subtle per-book override badge shown on Library cards when a book or conversation has a custom
+ * per-book response language override (e.g., `中文 · Native` or `EN · Explain`).
+ */
+@Composable
+fun PerBookLanguageBadge(
+    resolvedLanguage: ResolvedResponseLanguage,
+    modifier: Modifier = Modifier,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val label = if (resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE) {
+        "${resolvedLanguage.compactBadge} · Native"
+    } else {
+        "${resolvedLanguage.compactBadge} · Explain"
+    }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = extended.translatorContainer,
+        border = BorderStroke(0.75.dp, extended.translatorBorder),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Translate,
+                contentDescription = null,
+                tint = extended.translatorAccent,
+                modifier = Modifier.size(11.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = extended.onTranslatorContainer,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+/**
+ * Refined archival dialog for choosing a per-book / per-film response language override
+ * (Follow Global Default, Explain in [Language], or Answer in Native Language) without disturbing
+ * the conversation's locked voice identity.
+ */
+@Composable
+fun BookLanguageDialog(
+    work: WorkContext,
+    creator: CreatorPersona,
+    settings: AppSettings,
+    currentOverride: ResponseLanguageMode?,
+    onSelectOverride: (ResponseLanguageMode?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val haptic = LocalHapticFeedback.current
+
+    val nativeOption = remember(work, creator) {
+        LanguageCatalog.resolveWorkNativeLanguage(work, creator)
+    }
+    val explanationOption = remember(settings.preferredExplanationLanguageCode) {
+        LanguageCatalog.byCode(settings.preferredExplanationLanguageCode)
+    }
+    val globalResolved = remember(work, creator, settings) {
+        LanguageCatalog.resolveResponseLanguage(
+            work = work,
+            creator = creator,
+            settings = settings.copy(perBookLanguageOverrides = emptyMap()),
+            conversationOverride = null,
+        )
+    }
+    val nativeResolved = remember(work, creator, settings) {
+        LanguageCatalog.resolveResponseLanguage(
+            work = work,
+            creator = creator,
+            settings = settings,
+            conversationOverride = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+        )
+    }
+    val explainResolved = remember(work, creator, settings) {
+        LanguageCatalog.resolveResponseLanguage(
+            work = work,
+            creator = creator,
+            settings = settings,
+            conversationOverride = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+        )
+    }
+
+    val nativeHeaderLabel = if (nativeResolved.isClassicalFallback) {
+        "${nativeResolved.workNativeLanguageName} (${nativeOption.displayWithNative} TTS)"
+    } else {
+        nativeOption.displayWithNative
+    }
+
+    val globalResolutionSummary = if (globalResolved.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE) {
+        "Global resolves to ${globalResolved.targetLanguageName} (${globalResolved.compactBadge})"
+    } else {
+        "Global explains in ${explanationOption.displayName} (${explanationOption.compactBadge})"
+    }
+
+    val explainSubtitle = if (explainResolved.isCrossLanguage) {
+        "Cross-language explanation · quotes key original terms"
+    } else {
+        "Clear ${explanationOption.displayName} explanation & spoken audio"
+    }
+
+    val nativeTitle = if (nativeResolved.isClassicalFallback) {
+        "Answer in ${nativeResolved.workNativeLanguageName}"
+    } else {
+        "Answer in ${nativeOption.displayWithNative}"
+    }
+    val nativeSubtitle = if (nativeResolved.isClassicalFallback) {
+        "Native work language · speaks via Gemini TTS (${nativeOption.displayWithNative})"
+    } else {
+        "Native work language · speaks natively via Gemini TTS"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.Translate,
+                contentDescription = null,
+                tint = extended.translatorAccent,
+            )
+        },
+        title = {
+            Text(
+                text = "Response Language",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = work.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Native language: $nativeHeaderLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Global setting: ${settings.defaultResponseLanguageMode.displayName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extended.translatorAccent,
+                        )
+                    }
+                }
+
+                LanguageChoiceOptionCard(
+                    title = "Follow Global Default",
+                    subtitle = globalResolutionSummary,
+                    badge = "${globalResolved.compactBadge} · Global",
+                    selected = currentOverride == null,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectOverride(null)
+                    },
+                )
+
+                LanguageChoiceOptionCard(
+                    title = "Explain in ${explanationOption.displayName}",
+                    subtitle = explainSubtitle,
+                    badge = "${explanationOption.compactBadge} · Explain",
+                    selected = currentOverride == ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectOverride(ResponseLanguageMode.EXPLANATION_LANGUAGE)
+                    },
+                )
+
+                LanguageChoiceOptionCard(
+                    title = nativeTitle,
+                    subtitle = nativeSubtitle,
+                    badge = "${nativeOption.compactBadge} · Native",
+                    selected = currentOverride == ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectOverride(ResponseLanguageMode.NATIVE_WORK_LANGUAGE)
+                    },
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = extended.voiceBrassContainer,
+                    border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = extended.voiceBrass,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Locked voice identity stays consistent across language switches.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extended.onVoiceBrassContainer,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        },
+    )
+}
+
+@Composable
+private fun LanguageChoiceOptionCard(
+    title: String,
+    subtitle: String,
+    badge: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            extended.translatorContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "LanguageOptionContainer",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            extended.translatorAccent
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "LanguageOptionBorder",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (selected) 1.35.dp else 0.75.dp,
+        animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+        label = "LanguageOptionStroke",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (selected) {
+            extended.onTranslatorContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+        label = "LanguageOptionTitle",
+    )
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .archivalPressScale(interactionSource)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(borderWidth, borderColor),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = titleColor,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(0.75.dp, if (selected) extended.translatorBorder else MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) extended.translatorAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = extended.translatorAccent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+internal fun formatResponseLanguagePillLabel(
+    resolvedLanguage: ResolvedResponseLanguage,
+    workType: WorkType,
+): String {
+    val badge = resolvedLanguage.compactBadge
+    return when {
+        resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE -> "$badge · Native"
+        resolvedLanguage.isBookOverride -> {
+            val scope = if (workType == WorkType.BOOK) "Book" else "Film"
+            "$badge · $scope"
+        }
+        else -> "$badge · Global"
     }
 }

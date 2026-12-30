@@ -7,8 +7,10 @@ import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.WorkType
 import kotlinx.coroutines.test.runTest
@@ -739,5 +741,109 @@ class GeminiCreatorChatServiceTest {
                     .contains("null ONLY when the answer is directly settled by primary sources"),
             )
         }
+    }
+
+    @Test
+    fun generateCreatorReplySupportsCrossLanguageEnglishAndNativeMandarinChineseForLuXun() = runTest {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-chat", AppSettings())
+        val conv = Conversation(
+            id = "conv-luxun-chat",
+            title = "Lu Xun — The Real Story of Ah-Q",
+            creator = luXun,
+            work = ahQ,
+            lockedVoiceProfile = lockedVoice,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T01:00:00Z",
+        )
+
+        // 1. Cross-language English explanation for Mandarin Chinese book
+        val englishResolved = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(
+                defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                preferredExplanationLanguageCode = "en-US",
+            ),
+        )
+        val englishStructured = """
+            {
+              "replyText": "In Call to Arms, Ah-Q's 'spiritual victory' (精神胜利法, jīngshén shènglì fǎ) exposes how humiliation is turned into self-deceiving triumph.",
+              "spokenText": "In Call to Arms, Ah-Q's spiritual victory exposes how humiliation is turned into self-deceiving triumph.",
+              "citations": [
+                {
+                  "sourceTitle": "Call to Arms (呐喊)",
+                  "sectionOrMoment": "The Real Story of Ah-Q",
+                  "relevanceNote": "Depicts Ah-Q reframing defeats as moral victories",
+                  "sourceType": "ORIGINAL_LANGUAGE_TEXT"
+                }
+              ],
+              "extrapolationNote": null
+            }
+        """.trimIndent()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":${JsonPrimitive(englishStructured)}}]}}]}""",
+            ),
+        )
+
+        val enResult = createService().generateCreatorReply(
+            conversation = conv,
+            userMessage = "What does spiritual victory mean in Ah-Q?",
+            apiKey = "AIzaSyLUXUN_CHAT_KEY",
+            resolvedLanguage = englishResolved,
+        )
+        assertTrue(enResult.isSuccess)
+        assertTrue(enResult.getOrThrow().replyText.contains("精神胜利法"))
+
+        val req1Json = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val sysPrompt1 = req1Json["systemInstruction"]!!.jsonObject["parts"]!!
+            .jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(sysPrompt1.contains("RESPONSE LANGUAGE POLICY (CROSS-LANGUAGE EXPLANATION)"))
+        assertTrue(sysPrompt1.contains("en-US"))
+
+        // 2. Native Mandarin Chinese response
+        val mandarinResolved = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+        )
+        val mandarinStructured = """
+            {
+              "replyText": "在《呐喊》的《阿Q正传》里，所谓精神胜利法，正是人在屈辱面前借自我安慰来麻痹自己的写照。",
+              "spokenText": "在呐喊的阿Q正传里，所谓精神胜利法，正是人在屈辱面前借自我安慰来麻痹自己的写照。",
+              "citations": [
+                {
+                  "sourceTitle": "呐喊 · 阿Q正传",
+                  "sectionOrMoment": "优胜纪略",
+                  "relevanceNote": "原文呈现阿Q以精神胜利自我解脱的情节",
+                  "sourceType": "ORIGINAL_LANGUAGE_TEXT"
+                }
+              ],
+              "extrapolationNote": null
+            }
+        """.trimIndent()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"parts":[{"text":${JsonPrimitive(mandarinStructured)}}]}}]}""",
+            ),
+        )
+
+        val zhResult = createService().generateCreatorReply(
+            conversation = conv,
+            userMessage = "阿Q的精神胜利法是什么意思？",
+            apiKey = "AIzaSyLUXUN_CHAT_KEY",
+            resolvedLanguage = mandarinResolved,
+        )
+        assertTrue(zhResult.isSuccess)
+        assertTrue(zhResult.getOrThrow().replyText.contains("精神胜利法"))
+
+        val req2Json = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val sysPrompt2 = req2Json["systemInstruction"]!!.jsonObject["parts"]!!
+            .jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(sysPrompt2.contains("RESPONSE LANGUAGE POLICY (NATIVE WORK LANGUAGE)"))
+        assertTrue(sysPrompt2.contains("zh-CN"))
     }
 }

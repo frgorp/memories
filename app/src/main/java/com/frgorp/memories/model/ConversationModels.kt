@@ -54,6 +54,7 @@ data class Conversation(
     val isArchived: Boolean = false,
     val lockedTranslatorVoiceProfile: VoiceProfile? = null,
     val activeSpeakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
+    val responseLanguageOverride: ResponseLanguageMode? = null,
 ) {
     val supportsTranslatorPerspective: Boolean
         get() = work.isTranslation && lockedTranslatorVoiceProfile != null

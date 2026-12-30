@@ -5,6 +5,7 @@ import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SyncableSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -193,6 +194,79 @@ class DataStoreSettingsRepositoryTest {
         } finally {
             scope.cancel()
             scope.coroutineContext.job.join()
+        }
+    }
+
+    @Test
+    fun persistsGlobalAndPerBookResponseLanguageOverridesAndStampsUtcTimestamps() = runTest {
+        val storeFile = File(tempFolder.newFolder("ds-language"), "memories_settings.preferences_pb")
+        var currentTime = Instant.parse("2026-12-30T01:00:00Z")
+
+        val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore1 = PreferenceDataStoreFactory.create(scope = scope1) { storeFile }
+        val repo1 = DataStoreSettingsRepository(
+            dataStore = dataStore1,
+            scope = scope1,
+            clock = { currentTime },
+        )
+        repo1.awaitLoaded()
+
+        repo1.updateSettings {
+            it.copy(
+                defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+                preferredExplanationLanguageCode = "es-ES",
+            )
+        }
+        assertEquals(
+            "2026-12-30T01:00:00Z",
+            repo1.settings.value.settingUpdatedAt[SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE],
+        )
+        assertEquals(
+            "2026-12-30T01:00:00Z",
+            repo1.settings.value.settingUpdatedAt[SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE],
+        )
+
+        currentTime = Instant.parse("2026-12-30T01:05:00Z")
+        repo1.setBookLanguageOverride("isbn:9780140455489", ResponseLanguageMode.EXPLANATION_LANGUAGE)
+        assertEquals(
+            ResponseLanguageMode.EXPLANATION_LANGUAGE,
+            repo1.settings.value.perBookLanguageOverrides["isbn:9780140455489"],
+        )
+        assertEquals(
+            "2026-12-30T01:05:00Z",
+            repo1.settings.value.settingUpdatedAt[SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES],
+        )
+
+        scope1.cancel()
+        scope1.coroutineContext.job.join()
+
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val dataStore2 = PreferenceDataStoreFactory.create(scope = scope2) { storeFile }
+            val repo2 = DataStoreSettingsRepository(
+                dataStore = dataStore2,
+                scope = scope2,
+                clock = { currentTime },
+            )
+            val reloaded = repo2.awaitLoaded()
+            assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, reloaded.defaultResponseLanguageMode)
+            assertEquals("es-ES", reloaded.preferredExplanationLanguageCode)
+            assertEquals(
+                mapOf("isbn:9780140455489" to ResponseLanguageMode.EXPLANATION_LANGUAGE),
+                reloaded.perBookLanguageOverrides,
+            )
+
+            // Passing null clears the per-book override back to Global and stamps the updated timestamp
+            currentTime = Instant.parse("2026-12-30T01:10:00Z")
+            val cleared = repo2.setBookLanguageOverride("isbn:9780140455489", null)
+            assertTrue(cleared.perBookLanguageOverrides.isEmpty())
+            assertEquals(
+                "2026-12-30T01:10:00Z",
+                cleared.settingUpdatedAt[SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES],
+            )
+        } finally {
+            scope2.cancel()
+            scope2.coroutineContext.job.join()
         }
     }
 }

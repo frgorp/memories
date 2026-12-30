@@ -15,6 +15,8 @@ import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.LanguageCatalog
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SyncableSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -145,6 +147,24 @@ class DataStoreSettingsRepository(
         }
     }
 
+    override suspend fun setBookLanguageOverride(
+        workKey: String,
+        mode: ResponseLanguageMode?,
+    ): AppSettings = updateSettings { current ->
+        val normalizedKey = workKey.trim()
+        if (normalizedKey.isEmpty()) {
+            current
+        } else {
+            val nextOverrides = LinkedHashMap(current.perBookLanguageOverrides)
+            if (mode == null) {
+                nextOverrides.remove(normalizedKey)
+            } else {
+                nextOverrides[normalizedKey] = mode
+            }
+            current.copy(perBookLanguageOverrides = nextOverrides)
+        }
+    }
+
     override suspend fun mergeCloudSettings(cloudSettings: SyncableSettings): AppSettings {
         var merged = _settings.value
         dataStore.edit { prefs ->
@@ -202,6 +222,17 @@ class DataStoreSettingsRepository(
         val timestamps = prefs[Keys.SETTING_UPDATED_AT_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
             .orEmpty()
+        val bookLanguageOverrides = prefs[Keys.PER_BOOK_LANGUAGE_OVERRIDES_JSON]
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+            ?.entries
+            ?.mapNotNull { (k, v) ->
+                val cleanKey = k.trim()
+                val parsedMode = enumValues<ResponseLanguageMode>()
+                    .firstOrNull { it.name.equals(v.trim(), ignoreCase = true) }
+                if (cleanKey.isNotEmpty() && parsedMode != null) cleanKey to parsedMode else null
+            }
+            ?.toMap(LinkedHashMap())
+            .orEmpty()
         val firebaseOverride = prefs[Keys.FIREBASE_CONFIG_OVERRIDE_JSON]
             ?.let { raw -> runCatching { json.decodeFromString<FirebaseConfig>(raw) }.getOrNull() }
             ?.let(::normalizeFirebaseOverride)
@@ -220,6 +251,15 @@ class DataStoreSettingsRepository(
             strictPrimarySourceMode = prefs[Keys.STRICT_PRIMARY_SOURCE_MODE]
                 ?: defaults.strictPrimarySourceMode,
             speechLocale = prefs[Keys.SPEECH_LOCALE] ?: defaults.speechLocale,
+            defaultResponseLanguageMode = parseEnum(
+                prefs[Keys.DEFAULT_RESPONSE_LANGUAGE_MODE],
+                defaults.defaultResponseLanguageMode,
+            ),
+            preferredExplanationLanguageCode = prefs[Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE]
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: LanguageCatalog.DEFAULT_EXPLANATION_LANGUAGE_CODE,
+            perBookLanguageOverrides = bookLanguageOverrides,
             firebaseSyncEnabled = prefs[Keys.FIREBASE_SYNC_ENABLED]
                 ?: defaults.firebaseSyncEnabled,
             settingUpdatedAt = timestamps,
@@ -239,6 +279,28 @@ class DataStoreSettingsRepository(
         prefs[Keys.SHOW_PRIMARY_SOURCE_CITATIONS] = settings.showPrimarySourceCitations
         prefs[Keys.STRICT_PRIMARY_SOURCE_MODE] = settings.strictPrimarySourceMode
         prefs[Keys.SPEECH_LOCALE] = settings.speechLocale
+        prefs[Keys.DEFAULT_RESPONSE_LANGUAGE_MODE] = settings.defaultResponseLanguageMode.name
+        prefs[Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE] = settings.preferredExplanationLanguageCode
+            .trim()
+            .ifEmpty { LanguageCatalog.DEFAULT_EXPLANATION_LANGUAGE_CODE }
+
+        if (settings.perBookLanguageOverrides.isEmpty()) {
+            prefs.remove(Keys.PER_BOOK_LANGUAGE_OVERRIDES_JSON)
+        } else {
+            val serializedOverrides = LinkedHashMap<String, String>(settings.perBookLanguageOverrides.size)
+            for ((k, v) in settings.perBookLanguageOverrides) {
+                val cleanKey = k.trim()
+                if (cleanKey.isNotEmpty()) {
+                    serializedOverrides[cleanKey] = v.name
+                }
+            }
+            if (serializedOverrides.isEmpty()) {
+                prefs.remove(Keys.PER_BOOK_LANGUAGE_OVERRIDES_JSON)
+            } else {
+                prefs[Keys.PER_BOOK_LANGUAGE_OVERRIDES_JSON] = json.encodeToString(serializedOverrides)
+            }
+        }
+
         prefs[Keys.FIREBASE_SYNC_ENABLED] = settings.firebaseSyncEnabled
 
         if (settings.settingUpdatedAt.isEmpty()) {
@@ -296,6 +358,9 @@ class DataStoreSettingsRepository(
         val SHOW_PRIMARY_SOURCE_CITATIONS = booleanPreferencesKey("show_primary_source_citations")
         val STRICT_PRIMARY_SOURCE_MODE = booleanPreferencesKey("strict_primary_source_mode")
         val SPEECH_LOCALE = stringPreferencesKey("speech_locale")
+        val DEFAULT_RESPONSE_LANGUAGE_MODE = stringPreferencesKey("default_response_language_mode")
+        val PREFERRED_EXPLANATION_LANGUAGE_CODE = stringPreferencesKey("preferred_explanation_language_code")
+        val PER_BOOK_LANGUAGE_OVERRIDES_JSON = stringPreferencesKey("per_book_language_overrides_json")
         val FIREBASE_SYNC_ENABLED = booleanPreferencesKey("firebase_sync_enabled")
         val SETTING_UPDATED_AT_JSON = stringPreferencesKey("setting_updated_at_json")
         val SETTINGS_UPDATED_AT = stringPreferencesKey("settings_updated_at")

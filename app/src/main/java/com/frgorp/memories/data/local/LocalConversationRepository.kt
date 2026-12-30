@@ -7,6 +7,7 @@ import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.VoiceProfile
@@ -310,6 +311,34 @@ class LocalConversationRepository(
                             updatedAtIso = now.toString(),
                         )
                     }
+                }
+            }
+            if (changed) {
+                val sorted = updated.sortedByDescending { it.updatedAtEpochMs }
+                persistConversations(sorted)
+                _conversations.value = sorted
+            }
+        }
+    }
+
+    override suspend fun updateResponseLanguageOverride(
+        conversationId: String,
+        mode: ResponseLanguageMode?,
+    ) {
+        mutex.withLock {
+            val now = clock()
+            val nowMs = now.toEpochMilli()
+            var changed = false
+            val updated = _conversations.value.map { conv ->
+                if (conv.id != conversationId || conv.responseLanguageOverride == mode) {
+                    conv
+                } else {
+                    changed = true
+                    conv.copy(
+                        responseLanguageOverride = mode,
+                        updatedAtEpochMs = nowMs,
+                        updatedAtIso = now.toString(),
+                    )
                 }
             }
             if (changed) {

@@ -18,7 +18,10 @@ import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.GeminiModels
 import com.frgorp.memories.model.IsbnBookMetadata
 import com.frgorp.memories.model.IsbnUtils
+import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.MessageRole
+import com.frgorp.memories.model.ResolvedResponseLanguage
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SpeechAudioState
@@ -132,6 +135,7 @@ data class CustomWorkRequest(
     val initialSectionOrScene: String = "",
     val initialPageOrTimestamp: String = "",
     val initialExcerptOrPlotline: String = "",
+    val responseLanguageOverride: ResponseLanguageMode? = null,
 )
 
 private data class LocalTransientState(
@@ -585,6 +589,22 @@ class MemoriesViewModel(
                 title = "${creator.name} — ${work.title}",
                 conversationId = conversationId,
             )
+            val customLanguageOverride = request.responseLanguageOverride
+            if (customLanguageOverride != null) {
+                val updatedSettings = container.settingsRepository.setBookLanguageOverride(
+                    workKey = resolvedWork.disambiguationKey,
+                    mode = customLanguageOverride,
+                )
+                container.conversationRepository.updateResponseLanguageOverride(
+                    conversationId = conversation.id,
+                    mode = customLanguageOverride,
+                )
+                if (container.cloudSyncService.authUser.value != null && updatedSettings.firebaseSyncEnabled) {
+                    container.cloudSyncService.syncSettings(updatedSettings).onSuccess { merged ->
+                        container.settingsRepository.mergeCloudSettings(merged)
+                    }
+                }
+            }
             transient.update {
                 it.copy(
                     destination = MemoriesDestination.Chat(conversation.id),
@@ -813,6 +833,13 @@ class MemoriesViewModel(
                 )
             }
 
+            val resolvedLanguage = LanguageCatalog.resolveResponseLanguage(
+                work = conversationWithUserMsg.work,
+                creator = conversationWithUserMsg.creator,
+                settings = settings,
+                conversationOverride = conversationWithUserMsg.responseLanguageOverride,
+            )
+
             val replyResult = container.creatorChatService.generateCreatorReply(
                 conversation = conversationWithUserMsg,
                 userMessage = trimmed,
@@ -821,6 +848,7 @@ class MemoriesViewModel(
                 chatModel = settings.chatModel,
                 strictPrimarySourceMode = settings.strictPrimarySourceMode,
                 speakerPerspective = effectivePerspective,
+                resolvedLanguage = resolvedLanguage,
             )
 
             replyResult.fold(
@@ -845,7 +873,11 @@ class MemoriesViewModel(
                     transient.update { it.copy(isGeneratingReply = false, chatError = null) }
 
                     if (settings.autoSpeakReplies) {
-                        speakMessage(conversationId = conversationId, message = creatorMsg)
+                        speakMessage(
+                            conversationId = conversationId,
+                            message = creatorMsg,
+                            resolvedLanguageOverride = resolvedLanguage,
+                        )
                     }
                     triggerBackgroundConversationSync()
                 },
@@ -906,6 +938,7 @@ class MemoriesViewModel(
         conversationId: String,
         message: ChatMessage,
         forceRegenerate: Boolean = false,
+        resolvedLanguageOverride: ResolvedResponseLanguage? = null,
     ) {
         activeTtsJob?.cancel()
         container.audioPlayer.stop()
@@ -919,6 +952,16 @@ class MemoriesViewModel(
                 val isTranslatorSpeaker = message.speakerPerspective == SpeakerPerspective.TRANSLATOR &&
                     conversation.lockedTranslatorVoiceProfile != null
                 var voiceProfile = conversation.voiceProfileFor(message.speakerPerspective)
+                val resolvedLanguage = resolvedLanguageOverride ?: LanguageCatalog.resolveResponseLanguage(
+                    work = conversation.work,
+                    creator = conversation.creator,
+                    settings = settings,
+                    conversationOverride = conversation.responseLanguageOverride,
+                )
+                val samePrimaryLanguageAsProfile = LanguageCatalog.samePrimaryLanguage(
+                    resolvedLanguage.bcp47LanguageCode,
+                    voiceProfile.languageCode,
+                )
 
                 suspend fun persistVoiceDesign(designedId: String?, expiresAtIso: String?) {
                     if (isTranslatorSpeaker) {
@@ -962,6 +1005,7 @@ class MemoriesViewModel(
 
                 // Optional Gemini 3.8 Prompted Voice Design on first TTS turn (or when expired).
                 val shouldDesignVoice = settings.usePromptedVoiceDesign &&
+                    samePrimaryLanguageAsProfile &&
                     GeminiModels.isGemini38Tts(voiceProfile.ttsModel) &&
                     voiceProfile.accentPolicy != AccentPolicy.NEUTRAL &&
                     voiceProfile.accentIntensity != AccentIntensity.OFF &&
@@ -1003,6 +1047,7 @@ class MemoriesViewModel(
                     text = spokenText,
                     voiceProfile = voiceProfile,
                     apiKey = effectiveApiKey,
+                    resolvedLanguage = resolvedLanguage,
                 )
 
                 // Safe fallback: if synthesis fails with an active designedVoiceId (e.g. expired or 400/404),
@@ -1013,7 +1058,9 @@ class MemoriesViewModel(
                         failure !is MemoriesException.InvalidApiKey &&
                         failure !is MemoriesException.RateLimited
                     if (isInvalidDesignCandidate) {
-                        persistVoiceDesign(null, null)
+                        if (samePrimaryLanguageAsProfile) {
+                            persistVoiceDesign(null, null)
+                        }
                         voiceProfile = voiceProfile.copy(
                             designedVoiceId = null,
                             designedVoiceExpiresAtIso = null,
@@ -1022,6 +1069,7 @@ class MemoriesViewModel(
                             text = spokenText,
                             voiceProfile = voiceProfile,
                             apiKey = effectiveApiKey,
+                            resolvedLanguage = resolvedLanguage,
                         )
                     }
                 }
@@ -1029,14 +1077,17 @@ class MemoriesViewModel(
                 synthResult.fold(
                     onSuccess = { audio ->
                         // If GeminiTtsServiceImpl fell back internally from a dead/expired designedVoiceId
-                        // to the locked base prebuiltVoiceName, clear the stale designedVoiceId before
-                        // recording the message's voiceSignature so future turns don't retry a dead ID.
+                        // to the locked base prebuiltVoiceName on a matching-language turn, clear the stale
+                        // designedVoiceId before recording the message's voiceSignature. On cross-language
+                        // turns, keep any persisted designedVoiceId intact while recording the base signature.
                         if (
                             !voiceProfile.designedVoiceId.isNullOrBlank() &&
                             audio.voiceNameUsed.equals(voiceProfile.prebuiltVoiceName, ignoreCase = true) &&
                             !audio.voiceNameUsed.equals(voiceProfile.designedVoiceId, ignoreCase = true)
                         ) {
-                            persistVoiceDesign(null, null)
+                            if (samePrimaryLanguageAsProfile) {
+                                persistVoiceDesign(null, null)
+                            }
                             voiceProfile = voiceProfile.copy(
                                 designedVoiceId = null,
                                 designedVoiceExpiresAtIso = null,
@@ -1134,7 +1185,20 @@ class MemoriesViewModel(
         }
         container.audioPlayer.stop()
         transient.update { it.copy(localVoiceError = null) }
-        val locale = container.settingsRepository.settings.value.speechLocale.ifBlank { "en-US" }
+        val settings = container.settingsRepository.settings.value
+        val activeConv = (transient.value.destination as? MemoriesDestination.Chat)?.let { dest ->
+            container.conversationRepository.conversations.value.firstOrNull { it.id == dest.conversationId }
+        }
+        val locale = if (activeConv != null) {
+            LanguageCatalog.resolveResponseLanguage(
+                work = activeConv.work,
+                creator = activeConv.creator,
+                settings = settings,
+                conversationOverride = activeConv.responseLanguageOverride,
+            ).bcp47LanguageCode
+        } else {
+            LanguageCatalog.byCode(settings.preferredExplanationLanguageCode).bcp47Code
+        }.ifBlank { settings.speechLocale.ifBlank { "en-US" } }
         container.voiceRecognizer.startListening(locale)
     }
 
@@ -1222,6 +1286,87 @@ class MemoriesViewModel(
     fun updateUsePromptedVoiceDesign(enabled: Boolean) {
         updateSyncableSetting(SyncableSettings.Keys.USE_PROMPTED_VOICE_DESIGN) {
             it.copy(usePromptedVoiceDesign = enabled)
+        }
+    }
+
+    // --- Response Language (Global + Per-Book Override) ---
+
+    fun updateDefaultResponseLanguageMode(mode: ResponseLanguageMode) {
+        updateSyncableSetting(SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE) {
+            it.copy(defaultResponseLanguageMode = mode)
+        }
+    }
+
+    fun updatePreferredExplanationLanguage(bcp47Code: String) {
+        val normalized = LanguageCatalog.byCode(bcp47Code).bcp47Code
+        updateSyncableSetting(SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE) {
+            it.copy(preferredExplanationLanguageCode = normalized)
+        }
+    }
+
+    /**
+     * Persists or clears (`null` = Follow Global Default) a per-book / per-work response language
+     * override in both [SettingsRepository] (keyed by [WorkContext.disambiguationKey]) and, when
+     * active in a chat, [ConversationRepository], auto-syncing to Firebase when signed in.
+     */
+    fun setBookResponseLanguageOverride(
+        work: WorkContext,
+        conversationId: String? = null,
+        mode: ResponseLanguageMode?,
+    ) {
+        viewModelScope.launch {
+            val updatedSettings = container.settingsRepository.setBookLanguageOverride(
+                workKey = work.disambiguationKey,
+                mode = mode,
+            )
+            if (conversationId != null) {
+                container.conversationRepository.updateResponseLanguageOverride(
+                    conversationId = conversationId,
+                    mode = mode,
+                )
+            }
+            if (container.cloudSyncService.authUser.value != null && updatedSettings.firebaseSyncEnabled) {
+                container.cloudSyncService.syncSettings(updatedSettings).onSuccess { merged ->
+                    container.settingsRepository.mergeCloudSettings(merged)
+                }
+            }
+            if (conversationId != null) {
+                triggerBackgroundConversationSync()
+            }
+        }
+    }
+
+    /**
+     * Clears all saved per-book response language overrides and conversation-level overrides so
+     * every book and film follows the global Response Language setting.
+     */
+    fun clearAllBookLanguageOverrides() {
+        viewModelScope.launch {
+            val nowIso = Instant.now().toString()
+            val updatedSettings = container.settingsRepository.updateSettings { current ->
+                current.copy(
+                    perBookLanguageOverrides = emptyMap(),
+                    settingUpdatedAt = current.settingUpdatedAt +
+                        (SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES to nowIso),
+                    settingsUpdatedAt = nowIso,
+                )
+            }
+            val overriddenConversations = container.conversationRepository.conversations.value
+                .filter { it.responseLanguageOverride != null }
+            for (conv in overriddenConversations) {
+                container.conversationRepository.updateResponseLanguageOverride(conv.id, null)
+            }
+            transient.update {
+                it.copy(infoMessage = "Reset all per-book language overrides to global default.")
+            }
+            if (container.cloudSyncService.authUser.value != null && updatedSettings.firebaseSyncEnabled) {
+                container.cloudSyncService.syncSettings(updatedSettings).onSuccess { merged ->
+                    container.settingsRepository.mergeCloudSettings(merged)
+                }
+            }
+            if (overriddenConversations.isNotEmpty()) {
+                triggerBackgroundConversationSync()
+            }
         }
     }
 

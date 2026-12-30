@@ -64,6 +64,9 @@ data class SyncableSettings(
     val showPrimarySourceCitations: Boolean = true,
     val strictPrimarySourceMode: Boolean = true,
     val speechLocale: String = "en-US",
+    val defaultResponseLanguageMode: ResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+    val preferredExplanationLanguageCode: String = LanguageCatalog.DEFAULT_EXPLANATION_LANGUAGE_CODE,
+    val perBookLanguageOverrides: Map<String, ResponseLanguageMode> = emptyMap(),
     val firebaseSyncEnabled: Boolean = true,
     val settingUpdatedAt: Map<String, String> = emptyMap(),
     val settingsUpdatedAt: String? = null,
@@ -81,6 +84,9 @@ data class SyncableSettings(
         const val SHOW_PRIMARY_SOURCE_CITATIONS = "showPrimarySourceCitations"
         const val STRICT_PRIMARY_SOURCE_MODE = "strictPrimarySourceMode"
         const val SPEECH_LOCALE = "speechLocale"
+        const val DEFAULT_RESPONSE_LANGUAGE_MODE = "defaultResponseLanguageMode"
+        const val PREFERRED_EXPLANATION_LANGUAGE_CODE = "preferredExplanationLanguageCode"
+        const val PER_BOOK_LANGUAGE_OVERRIDES = "perBookLanguageOverrides"
         const val FIREBASE_SYNC_ENABLED = "firebaseSyncEnabled"
 
         val ALL: Set<String> = setOf(
@@ -93,6 +99,9 @@ data class SyncableSettings(
             SHOW_PRIMARY_SOURCE_CITATIONS,
             STRICT_PRIMARY_SOURCE_MODE,
             SPEECH_LOCALE,
+            DEFAULT_RESPONSE_LANGUAGE_MODE,
+            PREFERRED_EXPLANATION_LANGUAGE_CODE,
+            PER_BOOK_LANGUAGE_OVERRIDES,
             FIREBASE_SYNC_ENABLED,
         )
     }
@@ -116,6 +125,9 @@ data class AppSettings(
     val showPrimarySourceCitations: Boolean = true,
     val strictPrimarySourceMode: Boolean = true,
     val speechLocale: String = "en-US",
+    val defaultResponseLanguageMode: ResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+    val preferredExplanationLanguageCode: String = LanguageCatalog.DEFAULT_EXPLANATION_LANGUAGE_CODE,
+    val perBookLanguageOverrides: Map<String, ResponseLanguageMode> = emptyMap(),
     val firebaseSyncEnabled: Boolean = true,
     val settingUpdatedAt: Map<String, String> = emptyMap(),
     val settingsUpdatedAt: String? = null,
@@ -134,6 +146,9 @@ data class AppSettings(
         showPrimarySourceCitations = showPrimarySourceCitations,
         strictPrimarySourceMode = strictPrimarySourceMode,
         speechLocale = speechLocale,
+        defaultResponseLanguageMode = defaultResponseLanguageMode,
+        preferredExplanationLanguageCode = preferredExplanationLanguageCode,
+        perBookLanguageOverrides = perBookLanguageOverrides,
         firebaseSyncEnabled = firebaseSyncEnabled,
         settingUpdatedAt = settingUpdatedAt,
         settingsUpdatedAt = settingsUpdatedAt,
@@ -152,6 +167,9 @@ data class AppSettings(
         showPrimarySourceCitations = syncable.showPrimarySourceCitations,
         strictPrimarySourceMode = syncable.strictPrimarySourceMode,
         speechLocale = syncable.speechLocale,
+        defaultResponseLanguageMode = syncable.defaultResponseLanguageMode,
+        preferredExplanationLanguageCode = syncable.preferredExplanationLanguageCode,
+        perBookLanguageOverrides = syncable.perBookLanguageOverrides,
         firebaseSyncEnabled = syncable.firebaseSyncEnabled,
         settingUpdatedAt = syncable.settingUpdatedAt,
         settingsUpdatedAt = syncable.settingsUpdatedAt,

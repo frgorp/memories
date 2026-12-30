@@ -2,6 +2,7 @@ package com.frgorp.memories.domain
 
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SyncableSettings
 import kotlinx.coroutines.flow.StateFlow
 
@@ -22,6 +23,29 @@ interface SettingsRepository {
     suspend fun updateGeminiApiKey(apiKey: String)
 
     suspend fun updateFirebaseConfigOverride(config: FirebaseConfig?)
+
+    /**
+     * Sets or clears (when [mode] is `null`) a per-book/work response language override
+     * keyed by [com.frgorp.memories.model.WorkContext.disambiguationKey], automatically stamping
+     * [SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES] for LWW cloud sync.
+     */
+    suspend fun setBookLanguageOverride(
+        workKey: String,
+        mode: ResponseLanguageMode?,
+    ): AppSettings = updateSettings { current ->
+        val normalizedKey = workKey.trim()
+        if (normalizedKey.isEmpty()) {
+            current
+        } else {
+            val nextOverrides = LinkedHashMap(current.perBookLanguageOverrides)
+            if (mode == null) {
+                nextOverrides.remove(normalizedKey)
+            } else {
+                nextOverrides[normalizedKey] = mode
+            }
+            current.copy(perBookLanguageOverrides = nextOverrides)
+        }
+    }
 
     /**
      * Merges non-secret cloud settings into local preferences while strictly preserving

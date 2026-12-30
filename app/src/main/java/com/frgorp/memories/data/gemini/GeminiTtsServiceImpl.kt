@@ -8,6 +8,9 @@ import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.LanguageCatalog
+import com.frgorp.memories.model.ResolvedResponseLanguage
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SynthesizedAudio
 import com.frgorp.memories.model.VoiceProfile
 import kotlinx.coroutines.CoroutineDispatcher
@@ -45,12 +48,60 @@ class GeminiTtsServiceImpl(
      * Deterministically constructs the TTS acting/accent directive strictly from [voiceProfile].
      * Suppresses all regional accent coloring when [AccentPolicy.NEUTRAL] or [AccentIntensity.OFF].
      */
-    override fun buildStyleDirective(voiceProfile: VoiceProfile): String {
+    override fun buildStyleDirective(voiceProfile: VoiceProfile): String =
+        buildStyleDirective(voiceProfile = voiceProfile, resolvedLanguage = null)
+
+    /**
+     * Deterministically constructs the TTS acting/accent directive honoring [resolvedLanguage]:
+     * - Suppresses regional accent coloring when [AccentPolicy.NEUTRAL] or [AccentIntensity.OFF].
+     * - In [ResponseLanguageMode.NATIVE_WORK_LANGUAGE] for non-English works, uses natural dignified
+     *   native cadence matching the creator's timbre and pacing instead of a foreign-accent-in-English directive.
+     * - In cross-language [ResponseLanguageMode.EXPLANATION_LANGUAGE], preserves dignified historically
+     *   grounded accent coloring (honoring [AccentPolicy] and [AccentIntensity]).
+     */
+    override fun buildStyleDirective(
+        voiceProfile: VoiceProfile,
+        resolvedLanguage: ResolvedResponseLanguage?,
+    ): String {
         val rateNote = voiceProfile.speakingRateNote.trim().ifEmpty { "measured, thoughtful, unhurried" }
-        val locale = voiceProfile.languageCode.trim().ifEmpty { "en-US" }
+        val effectiveLanguageCode = resolveEffectiveLanguageCode(voiceProfile, resolvedLanguage)
+        val isTargetEnglish = LanguageCatalog.samePrimaryLanguage(effectiveLanguageCode, "en")
 
         if (isAccentSuppressed(voiceProfile)) {
-            return "Speak in clear, neutral standard English ($locale) with no regional accent coloring and no dialect inflection. Keep delivery $rateNote and consistent."
+            val langLabel = if (resolvedLanguage == null || isTargetEnglish) {
+                "English"
+            } else {
+                resolvedLanguage.targetLanguageName
+            }
+            return "Speak in clear, neutral standard $langLabel ($effectiveLanguageCode) with no regional accent coloring and no dialect inflection. Keep delivery $rateNote and consistent."
+        }
+
+        if (resolvedLanguage != null) {
+            if (resolvedLanguage.mode == ResponseLanguageMode.NATIVE_WORK_LANGUAGE && !isTargetEnglish) {
+                return if (resolvedLanguage.isClassicalFallback) {
+                    "Speak naturally and fluently in ${resolvedLanguage.targetLanguageName} ($effectiveLanguageCode) with a dignified, scholarly native cadence and clear pronunciation of classical ${resolvedLanguage.workNativeLanguageName} terms—never caricature. Maintain identical voice timbre and $rateNote pacing throughout."
+                } else {
+                    "Speak naturally and fluently in ${resolvedLanguage.targetLanguageName} ($effectiveLanguageCode) with a dignified, authentic native cadence and clear literary diction—never caricature. Maintain identical voice timbre and $rateNote pacing throughout."
+                }
+            }
+
+            if (resolvedLanguage.mode == ResponseLanguageMode.EXPLANATION_LANGUAGE && !isTargetEnglish) {
+                if (!resolvedLanguage.isCrossLanguage) {
+                    return "Speak naturally and fluently in ${resolvedLanguage.targetLanguageName} ($effectiveLanguageCode) with a dignified, authentic native cadence and clear diction—never caricature. Maintain identical voice timbre and $rateNote pacing throughout."
+                }
+                val crossStrength = when {
+                    voiceProfile.accentPolicy == AccentPolicy.SUBTLE_HINT ||
+                        voiceProfile.accentIntensity == AccentIntensity.SUBTLE ->
+                        "with a very subtle, dignified cadence reflecting the speaker's ${resolvedLanguage.workNativeLanguageName} literary voice, prioritizing effortless intelligibility"
+
+                    voiceProfile.accentIntensity == AccentIntensity.EXPRESSIVE ->
+                        "with a dignified, authentic cadence reflecting the speaker's ${resolvedLanguage.workNativeLanguageName} literary voice while remaining natural and completely intelligible"
+
+                    else ->
+                        "with a subtle, dignified, natural cadence reflecting the speaker's ${resolvedLanguage.workNativeLanguageName} literary voice, prioritizing clarity"
+                }
+                return "Speak in clear, fluent ${resolvedLanguage.targetLanguageName} ($effectiveLanguageCode) $crossStrength—never caricature. Maintain identical voice timbre and $rateNote pacing throughout."
+            }
         }
 
         val base = voiceProfile.accentDirective.trim().ifEmpty {
@@ -86,6 +137,18 @@ class GeminiTtsServiceImpl(
         text: String,
         voiceProfile: VoiceProfile,
         apiKey: String,
+    ): Result<SynthesizedAudio> = synthesizeSpeech(
+        text = text,
+        voiceProfile = voiceProfile,
+        apiKey = apiKey,
+        resolvedLanguage = null,
+    )
+
+    override suspend fun synthesizeSpeech(
+        text: String,
+        voiceProfile: VoiceProfile,
+        apiKey: String,
+        resolvedLanguage: ResolvedResponseLanguage?,
     ): Result<SynthesizedAudio> {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
@@ -103,13 +166,15 @@ class GeminiTtsServiceImpl(
         }
 
         val requestedModel = voiceProfile.ttsModel.trim().ifEmpty { GeminiModels.DEFAULT_TTS_MODEL }
-        val styleDirective = buildStyleDirective(voiceProfile)
+        val effectiveLanguageCode = resolveEffectiveLanguageCode(voiceProfile, resolvedLanguage)
+        val styleDirective = buildStyleDirective(voiceProfile, resolvedLanguage)
         val nowMs = clockEpochMs()
 
         val initialVoiceName = resolveVoiceNameForModel(
             voiceProfile = voiceProfile,
             model = requestedModel,
             nowEpochMs = nowMs,
+            effectiveLanguageCode = effectiveLanguageCode,
         )
 
         var activeModel = requestedModel
@@ -122,6 +187,7 @@ class GeminiTtsServiceImpl(
             spokenText = sanitizedText,
             styleDirective = styleDirective,
             voiceProfile = voiceProfile,
+            effectiveLanguageCode = effectiveLanguageCode,
             apiKey = trimmedKey,
         )
 
@@ -144,7 +210,7 @@ class GeminiTtsServiceImpl(
                 val shouldRetryLegacyWithoutLanguageCode = !is38Model &&
                     apiError != null &&
                     apiError.statusCode == 400 &&
-                    voiceProfile.languageCode.isNotBlank()
+                    effectiveLanguageCode.isNotBlank()
 
                 var intermediateResult: Result<SynthesizedAudio> = Result.failure(err)
                 if (shouldFallbackToPrebuilt) {
@@ -161,6 +227,7 @@ class GeminiTtsServiceImpl(
                         spokenText = sanitizedText,
                         styleDirective = styleDirective,
                         voiceProfile = voiceProfile,
+                        effectiveLanguageCode = effectiveLanguageCode,
                         apiKey = trimmedKey,
                     )
                 } else if (shouldRetryLegacyWithoutLanguageCode) {
@@ -175,6 +242,7 @@ class GeminiTtsServiceImpl(
                         spokenText = sanitizedText,
                         styleDirective = styleDirective,
                         voiceProfile = voiceProfile,
+                        effectiveLanguageCode = effectiveLanguageCode,
                         apiKey = trimmedKey,
                         includeLegacyLanguageCode = false,
                     )
@@ -202,7 +270,7 @@ class GeminiTtsServiceImpl(
                             logger.log(
                                 GeminiLogger.Level.WARN,
                                 TAG,
-                                "Failing over TTS from $requestedModel to $activeModel with locked voice=$activeVoiceName seed=${voiceProfile.voiceSeed}",
+                                "Failing over TTS from $requestedModel to $activeModel with locked voice=$activeVoiceName seed=${voiceProfile.voiceSeed} lang=$effectiveLanguageCode",
                             )
                             performSingleTtsRequest(
                                 model = activeModel,
@@ -210,6 +278,7 @@ class GeminiTtsServiceImpl(
                                 spokenText = sanitizedText,
                                 styleDirective = styleDirective,
                                 voiceProfile = voiceProfile,
+                                effectiveLanguageCode = effectiveLanguageCode,
                                 apiKey = trimmedKey,
                             )
                         } else {
@@ -344,10 +413,11 @@ class GeminiTtsServiceImpl(
         spokenText: String,
         styleDirective: String,
         voiceProfile: VoiceProfile,
+        effectiveLanguageCode: String = voiceProfile.languageCode.trim().ifEmpty { "en-US" },
         includeLegacyLanguageCode: Boolean = true,
     ): String {
         val is38 = GeminiModels.isGemini38Tts(model)
-        val languageCode = voiceProfile.languageCode.trim().ifEmpty { "en-US" }
+        val languageCode = effectiveLanguageCode.trim().ifEmpty { "en-US" }
 
         val payload = if (is38) {
             buildJsonObject {
@@ -472,6 +542,7 @@ class GeminiTtsServiceImpl(
         spokenText: String,
         styleDirective: String,
         voiceProfile: VoiceProfile,
+        effectiveLanguageCode: String,
         apiKey: String,
         includeLegacyLanguageCode: Boolean = true,
     ): Result<SynthesizedAudio> {
@@ -487,6 +558,7 @@ class GeminiTtsServiceImpl(
             spokenText = spokenText,
             styleDirective = styleDirective,
             voiceProfile = voiceProfile,
+            effectiveLanguageCode = effectiveLanguageCode,
             includeLegacyLanguageCode = includeLegacyLanguageCode,
         )
 
@@ -500,7 +572,7 @@ class GeminiTtsServiceImpl(
             logger.log(
                 GeminiLogger.Level.DEBUG,
                 TAG,
-                "Synthesizing TTS model=$model voice=$effectiveVoiceForModel seed=${voiceProfile.voiceSeed} lang=${voiceProfile.languageCode}",
+                "Synthesizing TTS model=$model voice=$effectiveVoiceForModel seed=${voiceProfile.voiceSeed} lang=$effectiveLanguageCode",
             )
 
             val response = GeminiHttpSupport.executePostJsonWithRetry(
@@ -600,15 +672,38 @@ class GeminiTtsServiceImpl(
         )
     }
 
+    internal fun resolveEffectiveLanguageCode(
+        voiceProfile: VoiceProfile,
+        resolvedLanguage: ResolvedResponseLanguage?,
+    ): String {
+        val profileLang = voiceProfile.languageCode.trim().ifEmpty { "en-US" }
+        if (resolvedLanguage == null) return profileLang
+        val targetLang = resolvedLanguage.bcp47LanguageCode.trim().ifEmpty { return profileLang }
+        // Preserve regional variant on locked profile (e.g. Jane Austen's en-GB) when target shares primary language.
+        return if (LanguageCatalog.samePrimaryLanguage(targetLang, profileLang)) {
+            profileLang
+        } else {
+            targetLang
+        }
+    }
+
     private fun resolveVoiceNameForModel(
         voiceProfile: VoiceProfile,
         model: String,
         nowEpochMs: Long,
+        effectiveLanguageCode: String,
     ): String {
         if (!GeminiModels.isGemini38Tts(model)) {
             return mapLegacyVoiceName(voiceProfile.effectiveVoiceName(nowEpochMs), voiceProfile.prebuiltVoiceName)
         }
         if (isAccentSuppressed(voiceProfile)) {
+            return voiceProfile.prebuiltVoiceName
+        }
+        // If a prompted designedVoiceId was created for a different language (e.g. en-US) than the
+        // current turn's effectiveLanguageCode (e.g. zh-CN), fall back cleanly to the locked
+        // prebuiltVoiceName (keeping the exact same voiceSeed) to avoid a language-mismatch 400.
+        val designedId = voiceProfile.designedVoiceId?.trim().orEmpty()
+        if (designedId.isNotEmpty() && !LanguageCatalog.samePrimaryLanguage(effectiveLanguageCode, voiceProfile.languageCode)) {
             return voiceProfile.prebuiltVoiceName
         }
         return voiceProfile.effectiveVoiceName(nowEpochMs)

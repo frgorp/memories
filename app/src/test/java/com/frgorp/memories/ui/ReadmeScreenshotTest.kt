@@ -166,6 +166,7 @@ class ReadmeScreenshotTest {
                     onStopAudio = {},
                     onDismissChatError = {},
                     onDismissInfoMessage = {},
+                    settings = defaultPreviewSettings(),
                 )
             }
         }
@@ -177,6 +178,7 @@ class ReadmeScreenshotTest {
         )
         composeTestRule.onNodeWithText("Author").assertIsDisplayed()
         composeTestRule.onNodeWithText("Tr. Gregory Hays", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("EN · Global").assertIsDisplayed()
         assertTrue(
             composeTestRule.onAllNodesWithText(IsbnUtils.formatIsbnDisplay("9780812968255"), substring = true)
                 .fetchSemanticsNodes().isNotEmpty(),
@@ -225,6 +227,7 @@ class ReadmeScreenshotTest {
                     onStopAudio = {},
                     onDismissChatError = {},
                     onDismissInfoMessage = {},
+                    settings = defaultPreviewSettings(),
                 )
             }
         }
@@ -235,6 +238,7 @@ class ReadmeScreenshotTest {
                 .fetchSemanticsNodes().isNotEmpty(),
         )
         composeTestRule.onNodeWithText("Locked Voice · Sadaltager", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("EN · Global").assertIsDisplayed()
         composeTestRule.onNodeWithText("PINNED SCENE", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Save Note").assertIsDisplayed()
         composeTestRule.onNodeWithText("Something Like an Autobiography", substring = true).assertIsDisplayed()
@@ -261,9 +265,9 @@ class ReadmeScreenshotTest {
 
         composeTestRule.setContent {
             MemoriesTheme(darkTheme = false, reducedMotion = true) {
-                // Start cleanly at the Voice & Accent Defaults card (index 1 under pinned Settings header)
-                // so Voice/Accent, Firebase Cloud Sync, and About Memories · AI Disclosure all fit cleanly.
-                val listState = rememberLazyListState(initialFirstVisibleItemIndex = 1)
+                // Start cleanly at the Voice & Accent Defaults card (index 2 under pinned Settings header,
+                // right below Response Language) so Voice/Accent, Firebase Cloud Sync, and About Memories · AI Disclosure all fit cleanly.
+                val listState = rememberLazyListState(initialFirstVisibleItemIndex = 2)
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {

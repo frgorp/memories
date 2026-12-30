@@ -61,7 +61,8 @@ internal interface CloudSyncBackend {
  * Production Android Firebase SDK backend powered by [FirebaseRuntimeManager].
  *
  * Firestore paths match [FirestorePaths] and `firestore.rules` 1:1:
- * - `users/{uid}/meta/preferences` (`SetOptions.merge()`, non-secret [SyncableSettings] only)
+ * - `users/{uid}/meta/preferences` (`SetOptions.mergeFields(...)`, non-secret [SyncableSettings] only,
+ *   replacing top-level maps like `perBookLanguageOverrides` atomically so cleared keys never resurrect)
  * - `users/{uid}/conversations/{conversationId}` (sanitized, chunked `WriteBatch <= 450`)
  * - `users/{uid}/references/{referenceId}` (chunked `WriteBatch <= 450`)
  *
@@ -156,7 +157,7 @@ internal class AndroidFirebaseBackend(
             .document(uid)
             .collection(FirestorePaths.META_SUBCOLLECTION)
             .document(FirestorePaths.PREFERENCES_DOC)
-            .set(data, SetOptions.merge())
+            .set(data, preferencesWriteOptions(data))
             .await()
     }
 
@@ -255,6 +256,16 @@ internal class AndroidFirebaseBackend(
             uid = uid,
             providerId = AuthUser.GOOGLE_PROVIDER_ID,
         )
+    }
+
+    companion object {
+        /**
+         * Uses top-level [SetOptions.mergeFields] rather than recursive [SetOptions.merge] so
+         * nested maps (`perBookLanguageOverrides`, `settingUpdatedAt`) are replaced atomically
+         * when keys are removed while still preserving unknown sibling fields.
+         */
+        internal fun preferencesWriteOptions(data: Map<String, Any?>): SetOptions =
+            SetOptions.mergeFields(data.keys.toList())
     }
 }
 

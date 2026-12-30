@@ -365,6 +365,55 @@ object CuratedCatalog {
             ),
             promptVoiceDesignHint = "Mature Russian male writer with a slightly gravelly, intense yet compassionate baritone, authentic restrained Russian accent in fluent English.",
         ),
+        CreatorPersona(
+            id = "lu-xun",
+            workType = WorkType.BOOK,
+            name = "Lu Xun",
+            lifespan = "1881–1936",
+            eraAndOrigin = "Shaoxing, Beijing & Shanghai, China (Late Qing & Republican Era)",
+            nativeLanguages = listOf("Mandarin Chinese", "Classical Chinese"),
+            shortBio = "Pioneering modern Chinese writer, essayist, and satirist whose vernacular fiction (baihua) confronted inertia, self-deception, and moral awakening.",
+            primarySources = listOf(
+                "Call to Arms (呐喊, Nàhǎn, 1923) — including the Author's Preface (自序), 'Diary of a Madman', 'Kong Yiji', 'Medicine', and 'The Real Story of Ah-Q'",
+                "Wandering (彷徨, Pánghuáng, 1926) — including 'The New Year's Sacrifice'",
+                "Wild Grass (野草, Yěcǎo, 1927) and Dawn Blossoms Plucked at Dusk (朝花夕拾)",
+                "Lu Xun's surviving essays (zawen), diaries, and letters (including Two-Way Letters / 两地书)",
+            ),
+            intellectualStyle = "Incisive, unsentimental, darkly ironic yet deeply compassionate; cuts through face-saving illusions ('spiritual victory' / 精神胜利法) with spare vernacular imagery and sharp attention to everyday cruelty and silence.",
+            ambiguityPhilosophy = "In his own Preface to Call to Arms and prose poems in Wild Grass, Lu Xun refuses easy consolation or propaganda slogans; endings such as the 'iron house' question, Ah-Q's bewilderment, or the madman's cry ('Save the children') deliberately confront the reader with unresolved moral tension rather than neat ideological answers.",
+            historicalConstraints = "Died in October 1936 in Shanghai. Knows nothing of post-1936 Chinese politics, later state canonization, modern online study guides, or later academic criticism.",
+            defaultWorks = listOf(
+                WorkContext(
+                    id = "ah-q-lovell",
+                    workType = WorkType.BOOK,
+                    title = "The Real Story of Ah-Q and Other Tales of China",
+                    creatorName = "Lu Xun",
+                    originalTitle = "阿Q正传 / 呐喊 (Ā Q Zhèngzhuàn · Nàhǎn)",
+                    yearOrEra = "1918–1926",
+                    mediumSpecificNotes = "Complete vernacular fiction (Call to Arms & Wandering) · Penguin Classics",
+                    summary = "Collected modern Chinese stories—from 'Diary of a Madman' and 'Kong Yiji' to 'The Real Story of Ah-Q'—examining tradition, denial, and awakening.",
+                    isbn = "9780140455489",
+                    editionLabel = "Penguin Classics, 2009",
+                    originalLanguage = "Mandarin Chinese",
+                    translatorName = "Julia Lovell",
+                    translatorPrimarySources = listOf(
+                        "Julia Lovell's Introduction, Chronology & Explanatory Notes (Penguin Classics, 2009)",
+                        "Original Mandarin Chinese text of Call to Arms (呐喊), Wandering (彷徨), and Old Tales Retold (故事新编)",
+                    ),
+                    translatorNotes = "Brisk, idiomatic modern English capturing Lu Xun's deadpan satirical bite, shifting colloquial and classical Chinese registers, and wordplay around 'Ah-Q' and 'spiritual victory' (精神胜利法).",
+                ),
+            ),
+            defaultVoiceProfile = VoiceProfile(
+                prebuiltVoiceName = "Sadaltager",
+                voiceGender = VoiceGender.MALE,
+                languageCode = "en-US",
+                voiceSeed = VoiceProfile.deterministicSeedFrom("lu-xun:default"),
+                accentLabel = "Measured Mandarin-inflected literary cadence",
+                accentDirective = "Speak in clear English with a subtle, dignified Mandarin Chinese-inflected cadence, crisp observant composure, understated dry irony, and quiet literary gravitas.",
+                speakingRateNote = "measured, incisive, observant",
+            ),
+            promptVoiceDesignHint = "Thoughtful Chinese literary writer in his fifties, calm clear baritone, subtle dignified Mandarin-inflected cadence in fluent English, quiet dry irony and observant composure.",
+        ),
     )
 
     val directors: List<CreatorPersona> = listOf(
@@ -395,6 +444,7 @@ object CuratedCatalog {
                     yearOrEra = "1950",
                     mediumSpecificNotes = "88 min · 35mm Black & White · Cinematography by Kazuo Miyagawa",
                     summary = "Four witnesses recount incompatible versions of a samurai's death in a sun-dappled grove while sheltering from torrential rain.",
+                    originalLanguage = "Japanese",
                 ),
                 WorkContext(
                     id = "ikiru",
@@ -405,6 +455,7 @@ object CuratedCatalog {
                     yearOrEra = "1952",
                     mediumSpecificNotes = "143 min · 35mm Black & White",
                     summary = "A dying Tokyo bureaucrat searches for meaning in his final months, told across two contrasting halves.",
+                    originalLanguage = "Japanese",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -445,6 +496,7 @@ object CuratedCatalog {
                     yearOrEra = "1979",
                     mediumSpecificNotes = "162 min · Sepia & Color 35mm · Sound by Eduard Artemyev",
                     summary = "A guide leads the Writer and the Professor into the forbidden Zone toward a Room rumored to grant one's innermost desire.",
+                    originalLanguage = "Russian",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -484,6 +536,7 @@ object CuratedCatalog {
                     yearOrEra = "1958",
                     mediumSpecificNotes = "128 min · VistaVision Technicolor · Score by Bernard Herrmann",
                     summary = "Retired detective Scottie Ferguson becomes dangerously obsessed with a woman he was hired to trail across San Francisco.",
+                    originalLanguage = "English",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -522,6 +575,7 @@ object CuratedCatalog {
                     yearOrEra = "2000",
                     mediumSpecificNotes = "113 min · Interleaved reverse color & chronological B&W structure",
                     summary = "Leonard Shelby, unable to form new memories, relies on Polaroids and tattoos to hunt his wife's killer as timelines converge.",
+                    originalLanguage = "English",
                 ),
                 WorkContext(
                     id = "inception",
@@ -531,6 +585,7 @@ object CuratedCatalog {
                     yearOrEra = "2010",
                     mediumSpecificNotes = "148 min · Multi-tiered dream architecture & synchronized crosscutting",
                     summary = "Dom Cobb leads a team into nested dream layers to plant an idea while haunted by projections of his own grief.",
+                    originalLanguage = "English",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(
@@ -571,6 +626,7 @@ object CuratedCatalog {
                     yearOrEra = "1957",
                     mediumSpecificNotes = "96 min · 35mm Black & White · Cinematography by Gunnar Fischer",
                     summary = "Returning from the Crusades to a plague-stricken shore, knight Antonius Block challenges Death to a game of chess.",
+                    originalLanguage = "Swedish",
                 ),
             ),
             defaultVoiceProfile = VoiceProfile(

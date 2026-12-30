@@ -9,6 +9,7 @@ import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.GeminiModels
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
@@ -69,6 +70,16 @@ object FirestoreCodec {
         map["showPrimarySourceCitations"] = settings.showPrimarySourceCitations
         map["strictPrimarySourceMode"] = settings.strictPrimarySourceMode
         map["speechLocale"] = settings.speechLocale
+        map["defaultResponseLanguageMode"] = settings.defaultResponseLanguageMode.name
+        map["preferredExplanationLanguageCode"] = settings.preferredExplanationLanguageCode
+        val encodedBookOverrides = LinkedHashMap<String, String>(settings.perBookLanguageOverrides.size)
+        for ((workKey, mode) in settings.perBookLanguageOverrides) {
+            val cleanKey = workKey.trim()
+            if (cleanKey.isNotEmpty()) {
+                encodedBookOverrides[cleanKey] = mode.name
+            }
+        }
+        map["perBookLanguageOverrides"] = encodedBookOverrides
         map["firebaseSyncEnabled"] = settings.firebaseSyncEnabled
         map["settingUpdatedAt"] = LinkedHashMap(
             settings.settingUpdatedAt.filterKeys { it in SyncableSettings.Keys.ALL },
@@ -91,6 +102,18 @@ object FirestoreCodec {
                 }
             }
         }
+        val rawOverrides = data["perBookLanguageOverrides"] as? Map<*, *>
+        val parsedBookOverrides = LinkedHashMap<String, ResponseLanguageMode>()
+        if (rawOverrides != null) {
+            for ((k, v) in rawOverrides) {
+                val cleanKey = (k as? String)?.trim().orEmpty()
+                val parsedMode = parseNullableEnum<ResponseLanguageMode>(v)
+                if (cleanKey.isNotEmpty() && parsedMode != null) {
+                    parsedBookOverrides[cleanKey] = parsedMode
+                }
+            }
+        }
+
         val overallTs = (data["settingsUpdatedAt"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             ?: (data["updatedAt"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -113,6 +136,15 @@ object FirestoreCodec {
                 defaults.strictPrimarySourceMode,
             ),
             speechLocale = data.stringOrDefault("speechLocale", defaults.speechLocale),
+            defaultResponseLanguageMode = parseEnum(
+                data["defaultResponseLanguageMode"],
+                defaults.defaultResponseLanguageMode,
+            ),
+            preferredExplanationLanguageCode = data
+                .stringOrDefault("preferredExplanationLanguageCode", defaults.preferredExplanationLanguageCode)
+                .trim()
+                .ifEmpty { defaults.preferredExplanationLanguageCode },
+            perBookLanguageOverrides = parsedBookOverrides,
             firebaseSyncEnabled = data.booleanOrDefault(
                 "firebaseSyncEnabled",
                 defaults.firebaseSyncEnabled,
@@ -136,6 +168,7 @@ object FirestoreCodec {
             "lockedVoiceProfile" to toFirestoreMap(sanitized.lockedVoiceProfile),
             "lockedTranslatorVoiceProfile" to sanitized.lockedTranslatorVoiceProfile?.let { toFirestoreMap(it) },
             "activeSpeakerPerspective" to sanitized.activeSpeakerPerspective.name,
+            "responseLanguageOverride" to sanitized.responseLanguageOverride?.name,
             "messages" to sanitized.messages.map { toFirestoreMap(it) },
             "createdAtEpochMs" to sanitized.createdAtEpochMs,
             "updatedAtEpochMs" to sanitized.updatedAtEpochMs,
@@ -178,6 +211,7 @@ object FirestoreCodec {
             isArchived = data.booleanOrDefault("isArchived", false),
             lockedTranslatorVoiceProfile = lockedTranslatorVoice,
             activeSpeakerPerspective = parseEnum(data["activeSpeakerPerspective"], SpeakerPerspective.CREATOR),
+            responseLanguageOverride = parseNullableEnum<ResponseLanguageMode>(data["responseLanguageOverride"]),
         )
     }
 
@@ -453,5 +487,10 @@ object FirestoreCodec {
     private inline fun <reified E : Enum<E>> parseEnum(raw: Any?, default: E): E {
         val name = (raw as? String)?.trim() ?: return default
         return enumValues<E>().firstOrNull { it.name.equals(name, ignoreCase = true) } ?: default
+    }
+
+    private inline fun <reified E : Enum<E>> parseNullableEnum(raw: Any?): E? {
+        val name = (raw as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return enumValues<E>().firstOrNull { it.name.equals(name, ignoreCase = true) }
     }
 }

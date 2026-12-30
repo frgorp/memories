@@ -23,8 +23,11 @@ import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.FirebaseConfig
 import com.frgorp.memories.model.IsbnBookMetadata
+import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.MessageRole
 import com.frgorp.memories.model.PrimarySourceType
+import com.frgorp.memories.model.ResolvedResponseLanguage
+import com.frgorp.memories.model.ResponseLanguageMode
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
@@ -572,6 +575,237 @@ class MemoriesViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun globalResponseLanguageSettingsPersistStampLwwAndResolveAcrossBooks() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-lang-global"))
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.updatePreferredExplanationLanguage("zh-CN")
+        advanceUntilIdle()
+        viewModel.updateDefaultResponseLanguageMode(ResponseLanguageMode.NATIVE_WORK_LANGUAGE)
+        advanceUntilIdle()
+
+        val settings = fakeContainer.fakeSettings.settings.value
+        assertEquals("zh-CN", settings.preferredExplanationLanguageCode)
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, settings.defaultResponseLanguageMode)
+        assertTrue(settings.settingUpdatedAt.containsKey(SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE))
+        assertTrue(settings.settingUpdatedAt.containsKey(SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE))
+        assertEquals(2, fakeContainer.fakeCloud.syncSettingsCalls)
+
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val resolved = LanguageCatalog.resolveResponseLanguage(luXun.defaultWorks.first(), luXun, settings)
+        assertEquals("zh-CN", resolved.bcp47LanguageCode)
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, resolved.mode)
+        assertFalse(resolved.isCrossLanguage)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun perBookLanguageOverrideOverridesGlobalInBothDirectionsForChatTtsAndVoiceInput() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeVoice.available = true
+        fakeContainer.fakeCloud.setSignedIn(AuthUser(uid = "uid-lang-book"))
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.first()
+        viewModel.startCuratedConversation(luXun, ahQ)
+        advanceUntilIdle()
+
+        val conv = viewModel.uiState.value.activeConversation!!
+        val lockedVoiceName = conv.lockedVoiceProfile.prebuiltVoiceName
+        val lockedVoiceSeed = conv.lockedVoiceProfile.voiceSeed
+
+        // Global = EXPLANATION_LANGUAGE (en-US) -> cross-language English explanation + en-US TTS & STT
+        viewModel.sendMessage("Why does Ah-Q invent 'spiritual victory'?")
+        advanceUntilIdle()
+        assertEquals("en-US", fakeContainer.fakeChat.lastResolvedLanguage?.bcp47LanguageCode)
+        assertTrue(fakeContainer.fakeChat.lastResolvedLanguage?.isCrossLanguage == true)
+        assertFalse(fakeContainer.fakeChat.lastResolvedLanguage?.isBookOverride == true)
+        assertEquals("en-US", fakeContainer.fakeTts.synthesizeLanguageCalls.last()?.bcp47LanguageCode)
+        assertEquals(lockedVoiceName, fakeContainer.fakeTts.synthesizeCalls.last().prebuiltVoiceName)
+        assertEquals(lockedVoiceSeed, fakeContainer.fakeTts.synthesizeCalls.last().voiceSeed)
+
+        viewModel.toggleVoiceListening(hasRecordPermission = true)
+        assertEquals("en-US", fakeContainer.fakeVoice.startedLocales.last())
+
+        // Per-book override -> NATIVE_WORK_LANGUAGE (Mandarin Chinese zh-CN) overrides Global English
+        viewModel.setBookResponseLanguageOverride(
+            work = conv.work,
+            conversationId = conv.id,
+            mode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+        )
+        advanceUntilIdle()
+
+        assertEquals(
+            ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            fakeContainer.fakeSettings.settings.value.perBookLanguageOverrides[conv.work.disambiguationKey],
+        )
+        assertEquals(
+            ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            viewModel.uiState.value.activeConversation?.responseLanguageOverride,
+        )
+        assertEquals(1, fakeContainer.fakeCloud.syncSettingsCalls)
+
+        viewModel.sendMessage("请谈谈阿Q的精神胜利法。")
+        advanceUntilIdle()
+        assertEquals("zh-CN", fakeContainer.fakeChat.lastResolvedLanguage?.bcp47LanguageCode)
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, fakeContainer.fakeChat.lastResolvedLanguage?.mode)
+        assertTrue(fakeContainer.fakeChat.lastResolvedLanguage?.isBookOverride == true)
+        assertFalse(fakeContainer.fakeChat.lastResolvedLanguage?.isCrossLanguage == true)
+        assertEquals("zh-CN", fakeContainer.fakeTts.synthesizeLanguageCalls.last()?.bcp47LanguageCode)
+        // Locked voice identity stays identical across language switches!
+        assertEquals(lockedVoiceName, fakeContainer.fakeTts.synthesizeCalls.last().prebuiltVoiceName)
+        assertEquals(lockedVoiceSeed, fakeContainer.fakeTts.synthesizeCalls.last().voiceSeed)
+
+        viewModel.toggleVoiceListening(hasRecordPermission = true)
+        assertEquals("zh-CN", fakeContainer.fakeVoice.startedLocales.last())
+
+        // Reverse direction: Global = NATIVE_WORK_LANGUAGE, per-book override = EXPLANATION_LANGUAGE (en-US)
+        viewModel.updateDefaultResponseLanguageMode(ResponseLanguageMode.NATIVE_WORK_LANGUAGE)
+        advanceUntilIdle()
+        viewModel.setBookResponseLanguageOverride(
+            work = conv.work,
+            conversationId = conv.id,
+            mode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+        )
+        advanceUntilIdle()
+
+        viewModel.sendMessage("Please explain this passage in English.")
+        advanceUntilIdle()
+        assertEquals("en-US", fakeContainer.fakeChat.lastResolvedLanguage?.bcp47LanguageCode)
+        assertEquals(ResponseLanguageMode.EXPLANATION_LANGUAGE, fakeContainer.fakeChat.lastResolvedLanguage?.mode)
+        assertTrue(fakeContainer.fakeChat.lastResolvedLanguage?.isCrossLanguage == true)
+        assertTrue(fakeContainer.fakeChat.lastResolvedLanguage?.isBookOverride == true)
+        assertEquals("en-US", fakeContainer.fakeTts.synthesizeLanguageCalls.last()?.bcp47LanguageCode)
+        assertEquals(lockedVoiceName, fakeContainer.fakeTts.synthesizeCalls.last().prebuiltVoiceName)
+        assertEquals(lockedVoiceSeed, fakeContainer.fakeTts.synthesizeCalls.last().voiceSeed)
+
+        viewModel.toggleVoiceListening(hasRecordPermission = true)
+        assertEquals("en-US", fakeContainer.fakeVoice.startedLocales.last())
+
+        // Clear per-book override -> follows Global (NATIVE_WORK_LANGUAGE -> zh-CN)
+        viewModel.setBookResponseLanguageOverride(
+            work = conv.work,
+            conversationId = conv.id,
+            mode = null,
+        )
+        advanceUntilIdle()
+        assertNull(fakeContainer.fakeSettings.settings.value.perBookLanguageOverrides[conv.work.disambiguationKey])
+        assertNull(viewModel.uiState.value.activeConversation?.responseLanguageOverride)
+
+        viewModel.sendMessage("回到全局语言设置。")
+        advanceUntilIdle()
+        assertEquals("zh-CN", fakeContainer.fakeChat.lastResolvedLanguage?.bcp47LanguageCode)
+        assertFalse(fakeContainer.fakeChat.lastResolvedLanguage?.isBookOverride == true)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun clearAllBookLanguageOverridesResetsSettingsAndActiveConversations() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        viewModel.startCuratedConversation(luXun, luXun.defaultWorks.first())
+        advanceUntilIdle()
+        val conv = viewModel.uiState.value.activeConversation!!
+
+        viewModel.setBookResponseLanguageOverride(conv.work, conv.id, ResponseLanguageMode.NATIVE_WORK_LANGUAGE)
+        advanceUntilIdle()
+        assertEquals(1, fakeContainer.fakeSettings.settings.value.perBookLanguageOverrides.size)
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, viewModel.uiState.value.activeConversation?.responseLanguageOverride)
+
+        viewModel.clearAllBookLanguageOverrides()
+        advanceUntilIdle()
+        assertTrue(fakeContainer.fakeSettings.settings.value.perBookLanguageOverrides.isEmpty())
+        assertNull(viewModel.uiState.value.activeConversation?.responseLanguageOverride)
+        assertTrue(viewModel.uiState.value.infoMessage?.contains("Reset all per-book language overrides") == true)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun customWorkCreationPersistsPerBookResponseLanguageOverrideImmediately() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.createCustomConversation(
+            CustomWorkRequest(
+                workType = WorkType.BOOK,
+                workTitle = "To Live",
+                creatorName = "Yu Hua",
+                originalLanguage = "Mandarin Chinese",
+                voiceGender = VoiceGender.MALE,
+                preferredVoiceName = "Sadaltager",
+                responseLanguageOverride = ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            ),
+        )
+        advanceUntilIdle()
+
+        val active = viewModel.uiState.value.activeConversation!!
+        assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, active.responseLanguageOverride)
+        assertEquals(
+            ResponseLanguageMode.NATIVE_WORK_LANGUAGE,
+            fakeContainer.fakeSettings.settings.value.perBookLanguageOverrides[active.work.disambiguationKey],
+        )
+
+        viewModel.sendMessage("福贵为什么总能活下去？")
+        advanceUntilIdle()
+        assertEquals("zh-CN", fakeContainer.fakeChat.lastResolvedLanguage?.bcp47LanguageCode)
+        assertEquals("zh-CN", fakeContainer.fakeTts.synthesizeLanguageCalls.last()?.bcp47LanguageCode)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun crossLanguageTurnPreservesEnglishDesignedVoiceIdWhenTtsFallsBackToLockedPrebuiltVoice() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeSettings.updateSettings {
+            it.copy(
+                usePromptedVoiceDesign = true,
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            )
+        }
+        val viewModel = MemoriesViewModel(fakeContainer, ioDispatcher = testDispatcher)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        viewModel.startCuratedConversation(luXun, luXun.defaultWorks.first())
+        advanceUntilIdle()
+
+        // Turn 1 (English explanation): designs prompted voice for en-US
+        viewModel.sendMessage("Explain the iron house metaphor.")
+        advanceUntilIdle()
+        val afterTurn1 = viewModel.uiState.value.activeConversation!!
+        assertEquals("voice_designed_123", afterTurn1.lockedVoiceProfile.designedVoiceId)
+
+        // Switch to Native Mandarin (zh-CN) & simulate service-level language-compatibility fallback to locked prebuilt voice
+        fakeContainer.fakeTts.simulateServiceLevelBaseVoiceFallback = true
+        viewModel.setBookResponseLanguageOverride(afterTurn1.work, afterTurn1.id, ResponseLanguageMode.NATIVE_WORK_LANGUAGE)
+        advanceUntilIdle()
+
+        viewModel.sendMessage("请用中文解释铁屋子。")
+        advanceUntilIdle()
+
+        val afterTurn2 = viewModel.uiState.value.activeConversation!!
+        // Persisted English designedVoiceId remains intact for future English turns!
+        assertEquals("voice_designed_123", afterTurn2.lockedVoiceProfile.designedVoiceId)
+        assertEquals("zh-CN", fakeContainer.fakeTts.synthesizeLanguageCalls.last()?.bcp47LanguageCode)
+        val zhMsg = afterTurn2.messages.last()
+        assertTrue(zhMsg.voiceSignature?.startsWith("voice=Sadaltager|base=Sadaltager|") == true)
+
+        collectJob.cancel()
+    }
 }
 
 private class FakeAppContainer : AppContainer {
@@ -609,6 +843,7 @@ private class FakeIsbnLookupService : IsbnLookupService {
 
 private class FakeCreatorChatService : CreatorChatService {
     var lastPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR
+    var lastResolvedLanguage: ResolvedResponseLanguage? = null
 
     override suspend fun generateCreatorReply(
         conversation: Conversation,
@@ -625,6 +860,7 @@ private class FakeCreatorChatService : CreatorChatService {
         chatModel = chatModel,
         strictPrimarySourceMode = strictPrimarySourceMode,
         speakerPerspective = conversation.activeSpeakerPerspective,
+        resolvedLanguage = null,
     )
 
     override suspend fun generateCreatorReply(
@@ -635,8 +871,29 @@ private class FakeCreatorChatService : CreatorChatService {
         chatModel: String,
         strictPrimarySourceMode: Boolean,
         speakerPerspective: SpeakerPerspective,
+    ): Result<CreatorReply> = generateCreatorReply(
+        conversation = conversation,
+        userMessage = userMessage,
+        contextReference = contextReference,
+        apiKey = apiKey,
+        chatModel = chatModel,
+        strictPrimarySourceMode = strictPrimarySourceMode,
+        speakerPerspective = speakerPerspective,
+        resolvedLanguage = null,
+    )
+
+    override suspend fun generateCreatorReply(
+        conversation: Conversation,
+        userMessage: String,
+        contextReference: ContextReference?,
+        apiKey: String,
+        chatModel: String,
+        strictPrimarySourceMode: Boolean,
+        speakerPerspective: SpeakerPerspective,
+        resolvedLanguage: ResolvedResponseLanguage?,
     ): Result<CreatorReply> {
         lastPerspective = speakerPerspective
+        lastResolvedLanguage = resolvedLanguage
         return Result.success(
             CreatorReply(
                 replyText = if (speakerPerspective == SpeakerPerspective.TRANSLATOR) {
@@ -669,6 +926,7 @@ private class FakeGeminiTtsService : GeminiTtsService {
     var designCalls = 0
     var lastDesignCreator: CreatorPersona? = null
     val synthesizeCalls = mutableListOf<VoiceProfile>()
+    val synthesizeLanguageCalls = mutableListOf<ResolvedResponseLanguage?>()
     var failWhenDesignedVoicePresent = false
     var simulateServiceLevelBaseVoiceFallback = false
     var nextAudioBytes: ByteArray = byteArrayOf(0, 1, 2, 3)
@@ -679,8 +937,21 @@ private class FakeGeminiTtsService : GeminiTtsService {
         text: String,
         voiceProfile: VoiceProfile,
         apiKey: String,
+    ): Result<SynthesizedAudio> = synthesizeSpeech(
+        text = text,
+        voiceProfile = voiceProfile,
+        apiKey = apiKey,
+        resolvedLanguage = null,
+    )
+
+    override suspend fun synthesizeSpeech(
+        text: String,
+        voiceProfile: VoiceProfile,
+        apiKey: String,
+        resolvedLanguage: ResolvedResponseLanguage?,
     ): Result<SynthesizedAudio> {
         synthesizeCalls.add(voiceProfile)
+        synthesizeLanguageCalls.add(resolvedLanguage)
         if (failWhenDesignedVoicePresent && !voiceProfile.designedVoiceId.isNullOrBlank()) {
             return Result.failure(MemoriesException.ApiError(404, "Designed voice not found"))
         }
@@ -748,8 +1019,12 @@ private class FakeAudioPlayer : AudioPlayer {
 private class FakeVoiceRecognizer : VoiceRecognizer {
     private val _state = MutableStateFlow<VoiceInputState>(VoiceInputState.Idle)
     override val state: StateFlow<VoiceInputState> = _state.asStateFlow()
-    override val isAvailable: Boolean = false
-    override fun startListening(localeTag: String) = Unit
+    var available: Boolean = false
+    val startedLocales = mutableListOf<String>()
+    override val isAvailable: Boolean get() = available
+    override fun startListening(localeTag: String) {
+        startedLocales.add(localeTag)
+    }
     override fun stopListening() = Unit
     override fun cancel() = Unit
     override fun release() = Unit
@@ -934,6 +1209,17 @@ private class FakeConversationRepository : ConversationRepository {
         _conversations.update { list ->
             list.map { c ->
                 if (c.id == conversationId) c.copy(activeSpeakerPerspective = perspective) else c
+            }
+        }
+    }
+
+    override suspend fun updateResponseLanguageOverride(
+        conversationId: String,
+        mode: ResponseLanguageMode?,
+    ) {
+        _conversations.update { list ->
+            list.map { c ->
+                if (c.id == conversationId) c.copy(responseLanguageOverride = mode) else c
             }
         }
     }

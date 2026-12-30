@@ -118,6 +118,15 @@ object SyncMergeEngine {
             changed += SyncableSettings.Keys.STRICT_PRIMARY_SOURCE_MODE
         }
         if (prev.speechLocale != next.speechLocale) changed += SyncableSettings.Keys.SPEECH_LOCALE
+        if (prev.defaultResponseLanguageMode != next.defaultResponseLanguageMode) {
+            changed += SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE
+        }
+        if (prev.preferredExplanationLanguageCode != next.preferredExplanationLanguageCode) {
+            changed += SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE
+        }
+        if (prev.perBookLanguageOverrides != next.perBookLanguageOverrides) {
+            changed += SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES
+        }
         if (prev.firebaseSyncEnabled != next.firebaseSyncEnabled) {
             changed += SyncableSettings.Keys.FIREBASE_SYNC_ENABLED
         }
@@ -300,6 +309,21 @@ object SyncMergeEngine {
             local.speechLocale,
             remote.speechLocale,
         )
+        val defaultResponseLanguageMode = resolveField(
+            SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE,
+            local.defaultResponseLanguageMode,
+            remote.defaultResponseLanguageMode,
+        )
+        val preferredExplanationLanguageCode = resolveField(
+            SyncableSettings.Keys.PREFERRED_EXPLANATION_LANGUAGE_CODE,
+            local.preferredExplanationLanguageCode,
+            remote.preferredExplanationLanguageCode,
+        )
+        val perBookLanguageOverrides = resolveField(
+            SyncableSettings.Keys.PER_BOOK_LANGUAGE_OVERRIDES,
+            local.perBookLanguageOverrides,
+            remote.perBookLanguageOverrides,
+        )
         val firebaseSyncEnabled = resolveField(
             SyncableSettings.Keys.FIREBASE_SYNC_ENABLED,
             local.firebaseSyncEnabled,
@@ -322,6 +346,9 @@ object SyncMergeEngine {
             showPrimarySourceCitations = showPrimarySourceCitations,
             strictPrimarySourceMode = strictPrimarySourceMode,
             speechLocale = speechLocale,
+            defaultResponseLanguageMode = defaultResponseLanguageMode,
+            preferredExplanationLanguageCode = preferredExplanationLanguageCode,
+            perBookLanguageOverrides = perBookLanguageOverrides,
             firebaseSyncEnabled = firebaseSyncEnabled,
             settingUpdatedAt = mergedFieldTs,
             settingsUpdatedAt = mergedOverallTs,

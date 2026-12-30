@@ -73,10 +73,12 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.IsbnUtils
+import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.SavedReference
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
@@ -90,6 +92,7 @@ import com.frgorp.memories.ui.components.IsbnBadge
 import com.frgorp.memories.ui.components.IsbnScannerSheet
 import com.frgorp.memories.ui.components.LockedVoiceChip
 import com.frgorp.memories.ui.components.NoteEditorDialog
+import com.frgorp.memories.ui.components.PerBookLanguageBadge
 import com.frgorp.memories.ui.components.PrimarySourceTagRow
 import com.frgorp.memories.ui.components.TranslatorBadge
 import com.frgorp.memories.ui.components.WorkTypeBadge
@@ -553,6 +556,7 @@ fun LibraryScreenContent(
                     ) { conversation ->
                         RecentConversationCard(
                             conversation = conversation,
+                            settings = state.settings,
                             onClick = { onOpenConversation(conversation.id) },
                             onDelete = { onDeleteConversation(conversation.id) },
                             modifier = Modifier
@@ -594,6 +598,7 @@ fun LibraryScreenContent(
                 IsbnEditionCard(
                     creator = entry.creator,
                     work = entry.work,
+                    settings = state.settings,
                     onClick = { onStartCuratedConversation(entry.creator, entry.work) },
                     modifier = Modifier.animateItem(),
                 )
@@ -619,6 +624,7 @@ fun LibraryScreenContent(
             ) { creator ->
                 CuratedCreatorCard(
                     creator = creator,
+                    settings = state.settings,
                     onStartWork = { work -> onStartCuratedConversation(creator, work) },
                     modifier = Modifier.animateItem(),
                 )
@@ -892,6 +898,7 @@ private fun SectionHeading(
 @Composable
 private fun RecentConversationCard(
     conversation: Conversation,
+    settings: AppSettings,
     onClick: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -900,6 +907,19 @@ private fun RecentConversationCard(
     val isBook = conversation.work.workType == WorkType.BOOK
     val accent = if (isBook) extended.bookAccent else extended.movieAccent
     val interactionSource = remember { MutableInteractionSource() }
+    val resolvedLanguage = remember(
+        conversation.work,
+        conversation.creator,
+        settings,
+        conversation.responseLanguageOverride,
+    ) {
+        LanguageCatalog.resolveResponseLanguage(
+            work = conversation.work,
+            creator = conversation.creator,
+            settings = settings,
+            conversationOverride = conversation.responseLanguageOverride,
+        )
+    }
     val lastMessage = conversation.messages.lastOrNull()
     val preview = when {
         lastMessage != null -> lastMessage.text
@@ -981,7 +1001,7 @@ private fun RecentConversationCard(
                     modifier = Modifier.weight(1f, fill = false),
                 )
             }
-            if (conversation.work.isTranslation || conversation.work.formattedIsbn.isNotBlank()) {
+            if (conversation.work.isTranslation || conversation.work.formattedIsbn.isNotBlank() || resolvedLanguage.isBookOverride) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -991,6 +1011,9 @@ private fun RecentConversationCard(
                     }
                     if (conversation.work.formattedIsbn.isNotBlank()) {
                         IsbnBadge(isbn = conversation.work.isbn)
+                    }
+                    if (resolvedLanguage.isBookOverride) {
+                        PerBookLanguageBadge(resolvedLanguage = resolvedLanguage)
                     }
                 }
             } else if (pinnedLocation.isNotEmpty() || conversation.work.yearOrEra.isNotBlank()) {
@@ -1036,6 +1059,7 @@ private fun RecentConversationCard(
 @Composable
 private fun CuratedCreatorCard(
     creator: CreatorPersona,
+    settings: AppSettings,
     onStartWork: (WorkContext) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1181,6 +1205,16 @@ private fun CuratedCreatorCard(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                     )
+                                }
+                                if (settings.perBookLanguageOverrides.containsKey(edition.disambiguationKey)) {
+                                    val editionLang = remember(edition, creator, settings) {
+                                        LanguageCatalog.resolveResponseLanguage(
+                                            work = edition,
+                                            creator = creator,
+                                            settings = settings,
+                                        )
+                                    }
+                                    PerBookLanguageBadge(resolvedLanguage = editionLang)
                                 }
                                 Icon(
                                     imageVector = Icons.Outlined.ChevronRight,
@@ -1382,11 +1416,19 @@ private fun SavedReferenceCard(
 private fun IsbnEditionCard(
     creator: CreatorPersona,
     work: WorkContext,
+    settings: AppSettings,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
     val interactionSource = remember { MutableInteractionSource() }
+    val workResolvedLang = remember(work, creator, settings) {
+        LanguageCatalog.resolveResponseLanguage(
+            work = work,
+            creator = creator,
+            settings = settings,
+        )
+    }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -1423,6 +1465,9 @@ private fun IsbnEditionCard(
                     }
                     if (work.isTranslation) {
                         TranslatorBadge(translatorName = work.translatorName)
+                    }
+                    if (workResolvedLang.isBookOverride) {
+                        PerBookLanguageBadge(resolvedLanguage = workResolvedLang)
                     }
                 }
                 LockedVoiceChip(voiceProfile = creator.defaultVoiceProfile)
@@ -1504,6 +1549,7 @@ private fun buildInterleavedCuratedCatalog(): List<CreatorPersona> {
     val preferredFirstIds = listOf(
         "marcus-aurelius",
         "akira-kurosawa",
+        "lu-xun",
         "andrei-tarkovsky",
         "jane-austen",
         "alfred-hitchcock",

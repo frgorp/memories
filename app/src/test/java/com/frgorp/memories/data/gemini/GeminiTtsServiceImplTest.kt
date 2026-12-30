@@ -7,6 +7,8 @@ import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.GeminiModels
+import com.frgorp.memories.model.LanguageCatalog
+import com.frgorp.memories.model.ResponseLanguageMode
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
@@ -548,5 +550,182 @@ class GeminiTtsServiceImplTest {
                 .jsonObject["voiceConfig"]!!.jsonObject["prebuiltVoiceConfig"]!!
                 .jsonObject["voiceName"]!!.jsonPrimitive.content,
         )
+    }
+
+    @Test
+    fun multilingualTtsPreservesLockedVoiceAndSeedAcrossEnglishExplanationAndNativeMandarin() = runTest {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = luXun,
+            conversationId = "conv-luxun-tts",
+            settings = AppSettings(
+                ttsModel = GeminiModels.DEFAULT_TTS_MODEL,
+                accentPolicy = AccentPolicy.HISTORICAL_AUTHENTIC,
+                accentIntensity = AccentIntensity.MODERATE,
+            ),
+        )
+        val service = createService()
+
+        // 1. Cross-language English explanation: keeps en-US, locked Sadaltager + seed, and dignified Mandarin-in-English accent directive
+        val englishExplanation = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(
+                defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE,
+                preferredExplanationLanguageCode = "en-US",
+            ),
+        )
+        enqueuePcmAudioResponse()
+        val enRes = service.synthesizeSpeech(
+            text = "Look closely at the Preface to Call to Arms.",
+            voiceProfile = lockedVoice,
+            apiKey = "AIzaSyMULTILANG_TTS_KEY",
+            resolvedLanguage = englishExplanation,
+        )
+        assertTrue(enRes.isSuccess)
+        val enReqBody = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val enStyle = enReqBody["contents"]!!.jsonArray[0].jsonObject["parts"]!!
+            .jsonArray[0].jsonObject["speechMetadata"]!!.jsonObject["style"]!!.jsonPrimitive.content
+        val enGen = enReqBody["generationConfig"]!!.jsonObject
+        val enSpeech = enGen["speechConfig"]!!.jsonObject
+        assertEquals("en-US", enSpeech["languageCode"]!!.jsonPrimitive.content)
+        assertEquals(lockedVoice.prebuiltVoiceName, enSpeech["voiceConfig"]!!.jsonObject["prebuiltVoiceConfig"]!!.jsonObject["voiceName"]!!.jsonPrimitive.content)
+        assertEquals(lockedVoice.voiceSeed, enGen["seed"]!!.jsonPrimitive.int)
+        assertTrue(enStyle.contains("Mandarin", ignoreCase = true))
+        assertTrue(enStyle.contains("English", ignoreCase = true))
+
+        // 2. Native Mandarin Chinese: switches speechConfig.languageCode to zh-CN while locking EXACT same voice & seed,
+        // and uses natural native Mandarin cadence WITHOUT injecting an English foreign-accent directive!
+        val nativeMandarin = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+        )
+        enqueuePcmAudioResponse()
+        val zhRes = service.synthesizeSpeech(
+            text = "在《呐喊》自序里，我谈到铁屋子里的沉睡与呐喊。",
+            voiceProfile = lockedVoice,
+            apiKey = "AIzaSyMULTILANG_TTS_KEY",
+            resolvedLanguage = nativeMandarin,
+        )
+        assertTrue(zhRes.isSuccess)
+        val zhAudio = zhRes.getOrThrow()
+        assertEquals(lockedVoice.prebuiltVoiceName, zhAudio.voiceNameUsed)
+        assertEquals(lockedVoice.voiceSeed, zhAudio.voiceSeedUsed)
+
+        val zhReqBody = json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        val zhPart0 = zhReqBody["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray[0].jsonObject
+        assertEquals("在《呐喊》自序里，我谈到铁屋子里的沉睡与呐喊。", zhPart0["text"]!!.jsonPrimitive.content)
+        val zhStyle = zhPart0["speechMetadata"]!!.jsonObject["style"]!!.jsonPrimitive.content
+        val zhGen = zhReqBody["generationConfig"]!!.jsonObject
+        val zhSpeech = zhGen["speechConfig"]!!.jsonObject
+
+        assertEquals("zh-CN", zhSpeech["languageCode"]!!.jsonPrimitive.content)
+        assertEquals(
+            lockedVoice.prebuiltVoiceName,
+            zhSpeech["voiceConfig"]!!.jsonObject["prebuiltVoiceConfig"]!!.jsonObject["voiceName"]!!.jsonPrimitive.content,
+        )
+        assertEquals(lockedVoice.voiceSeed, zhGen["seed"]!!.jsonPrimitive.int)
+        assertTrue(zhStyle.contains("Mandarin Chinese (zh-CN)"))
+        assertTrue(zhStyle.contains("native cadence", ignoreCase = true))
+        assertFalse(
+            "Native Mandarin speech must NOT inject a foreign-accent-in-English directive: $zhStyle",
+            zhStyle.contains("English", ignoreCase = true),
+        )
+    }
+
+    @Test
+    fun designedVoiceFallsBackToLockedPrebuiltVoiceWhenTurnLanguageDiffersFromDesignedLanguage() = runTest {
+        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val ahQ = luXun.defaultWorks.single()
+        val designedProfile = CuratedCatalog.resolveVoiceProfileForConversation(
+            creator = luXun,
+            conversationId = "conv-luxun-designed",
+            settings = AppSettings(ttsModel = GeminiModels.DEFAULT_TTS_MODEL),
+        ).copy(
+            languageCode = "en-US",
+            designedVoiceId = "voice_luxun_designed_en",
+            designedVoiceExpiresAtIso = "2099-01-01T00:00:00Z",
+        )
+        val service = createService()
+
+        // Turn 1: English explanation matches designedVoiceId language (en-US) -> uses designedVoiceId
+        val englishLang = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(defaultResponseLanguageMode = ResponseLanguageMode.EXPLANATION_LANGUAGE),
+        )
+        enqueuePcmAudioResponse()
+        val enRes = service.synthesizeSpeech("Iron house metaphor.", designedProfile, "AIzaSyDESIGN_LANG", englishLang)
+        assertTrue(enRes.isSuccess)
+        assertEquals("voice_luxun_designed_en", enRes.getOrThrow().voiceNameUsed)
+        val req1Speech = json.parseToJsonElement(server.takeRequest().body.readUtf8())
+            .jsonObject["generationConfig"]!!.jsonObject["speechConfig"]!!.jsonObject
+        assertEquals("en-US", req1Speech["languageCode"]!!.jsonPrimitive.content)
+        assertEquals(
+            "voice_luxun_designed_en",
+            req1Speech["voiceConfig"]!!.jsonObject["prebuiltVoiceConfig"]!!.jsonObject["voiceName"]!!.jsonPrimitive.content,
+        )
+
+        // Turn 2: Native Mandarin (zh-CN) differs from designed language (en-US) -> safely falls back
+        // to locked prebuiltVoiceName (Sadaltager) with identical voiceSeed rather than risking 400!
+        val mandarinLang = LanguageCatalog.resolveResponseLanguage(
+            work = ahQ,
+            creator = luXun,
+            settings = AppSettings(defaultResponseLanguageMode = ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
+        )
+        enqueuePcmAudioResponse()
+        val zhRes = service.synthesizeSpeech("铁屋子里的沉睡。", designedProfile, "AIzaSyDESIGN_LANG", mandarinLang)
+        assertTrue(zhRes.isSuccess)
+        assertEquals(designedProfile.prebuiltVoiceName, zhRes.getOrThrow().voiceNameUsed)
+        assertEquals(designedProfile.voiceSeed, zhRes.getOrThrow().voiceSeedUsed)
+        val req2Gen = json.parseToJsonElement(server.takeRequest().body.readUtf8())
+            .jsonObject["generationConfig"]!!.jsonObject
+        val req2Speech = req2Gen["speechConfig"]!!.jsonObject
+        assertEquals("zh-CN", req2Speech["languageCode"]!!.jsonPrimitive.content)
+        assertEquals(
+            designedProfile.prebuiltVoiceName,
+            req2Speech["voiceConfig"]!!.jsonObject["prebuiltVoiceConfig"]!!.jsonObject["voiceName"]!!.jsonPrimitive.content,
+        )
+        assertEquals(designedProfile.voiceSeed, req2Gen["seed"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun britishCreatorPreservesEnGbInEnglishAndSwitchesToZhCnForMandarinExplanation() = runTest {
+        val austen = CuratedCatalog.findById("jane-austen")!!
+        val pride = austen.defaultWorks.first()
+        val locked = CuratedCatalog.resolveVoiceProfileForConversation(austen, "conv-austen-lang", AppSettings())
+        val service = createService()
+
+        // English explanation preserves Jane Austen's en-GB profile
+        val enResolved = LanguageCatalog.resolveResponseLanguage(
+            work = pride,
+            creator = austen,
+            settings = AppSettings(preferredExplanationLanguageCode = "en-US"),
+        )
+        enqueuePcmAudioResponse()
+        service.synthesizeSpeech("First impressions often deceive.", locked, "AIzaSyAUSTEN", enResolved)
+        val req1Lang = json.parseToJsonElement(server.takeRequest().body.readUtf8())
+            .jsonObject["generationConfig"]!!.jsonObject["speechConfig"]!!.jsonObject["languageCode"]!!.jsonPrimitive.content
+        assertEquals("en-GB", req1Lang)
+
+        // Mandarin explanation switches speechConfig.languageCode to zh-CN while locking Gacrux + seed
+        val zhResolved = LanguageCatalog.resolveResponseLanguage(
+            work = pride,
+            creator = austen,
+            settings = AppSettings(preferredExplanationLanguageCode = "zh-CN"),
+        )
+        enqueuePcmAudioResponse()
+        val zhRes = service.synthesizeSpeech("第一印象常常令人误解。", locked, "AIzaSyAUSTEN", zhResolved)
+        assertTrue(zhRes.isSuccess)
+        val req2Gen = json.parseToJsonElement(server.takeRequest().body.readUtf8())
+            .jsonObject["generationConfig"]!!.jsonObject
+        assertEquals("zh-CN", req2Gen["speechConfig"]!!.jsonObject["languageCode"]!!.jsonPrimitive.content)
+        assertEquals(
+            "Gacrux",
+            req2Gen["speechConfig"]!!.jsonObject["voiceConfig"]!!.jsonObject["prebuiltVoiceConfig"]!!.jsonObject["voiceName"]!!.jsonPrimitive.content,
+        )
+        assertEquals(locked.voiceSeed, req2Gen["seed"]!!.jsonPrimitive.int)
     }
 }
