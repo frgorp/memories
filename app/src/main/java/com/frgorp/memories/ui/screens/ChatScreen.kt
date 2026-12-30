@@ -73,7 +73,6 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.Pause
@@ -515,16 +514,17 @@ fun ChatScreenContent(
                         onOpenLanguageDialog = { showLanguageDialog = true },
                     )
                 } else {
-                    val activeLockedVoice = conversation.voiceProfileFor(
-                        perspective = conversation.activeSpeakerPerspective,
-                        coAuthorName = conversation.effectiveActiveCoAuthorName,
-                    )
+                    val topEditionContext = buildList {
+                        conversation.work.yearOrEra.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                        conversation.work.originalLanguage.trim().takeIf { it.isNotEmpty() }?.let { add("Original $it") }
+                        conversation.work.editionLabel.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }.joinToString(" · ")
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clickable { showVoiceDialog = true },
-                        color = extended.voiceBrassContainer,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                     ) {
                         Row(
                             modifier = Modifier
@@ -533,24 +533,11 @@ fun ChatScreenContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = "Locked voice",
-                                tint = extended.voiceBrass,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = formatLockedVoicePrimary(activeLockedVoice),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = extended.onVoiceBrassContainer,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                            if (activeLockedVoice.accentLabel.isNotBlank()) {
+                            if (topEditionContext.isNotEmpty()) {
                                 Text(
-                                    text = "· ${activeLockedVoice.accentLabel}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-                                    color = extended.onVoiceBrassContainer.copy(alpha = 0.76f),
+                                    text = topEditionContext,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -580,7 +567,7 @@ fun ChatScreenContent(
                                         else ->
                                             "Inspect locked voice profile"
                                     },
-                                    tint = extended.voiceBrass,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
@@ -1538,8 +1525,7 @@ private fun SideBySideSpeakerSwitcher(
     val active = conversation.activeSpeakerPerspective
     val authorSelected = active == SpeakerPerspective.CREATOR
     val translatorSelected = active == SpeakerPerspective.TRANSLATOR
-    val authorVoice = conversation.lockedVoiceProfile
-    val translatorVoice = conversation.lockedTranslatorVoiceProfile ?: return
+    if (conversation.lockedTranslatorVoiceProfile == null) return
     val origLang = conversation.work.originalLanguage.ifBlank { "original" }
     val isbnShort = conversation.work.formattedIsbn.ifBlank { conversation.work.editionLabel }
 
@@ -1650,38 +1636,13 @@ private fun SideBySideSpeakerSwitcher(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "Author",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = authorLabelColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Lock,
-                                    contentDescription = null,
-                                    tint = extended.voiceBrass,
-                                    modifier = Modifier.size(10.dp),
-                                )
-                                Text(
-                                    text = authorVoice.prebuiltVoiceName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = extended.voiceBrass,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Author",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = authorLabelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = "Original $origLang",
                             style = MaterialTheme.typography.labelSmall,
@@ -1711,38 +1672,13 @@ private fun SideBySideSpeakerSwitcher(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "Tr. ${conversation.work.translatorName}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = translatorLabelColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Lock,
-                                    contentDescription = null,
-                                    tint = extended.voiceBrass,
-                                    modifier = Modifier.size(10.dp),
-                                )
-                                Text(
-                                    text = translatorVoice.prebuiltVoiceName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = extended.voiceBrass,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Tr. ${conversation.work.translatorName}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = translatorLabelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = if (isbnShort.isNotBlank()) "Translator · ISBN $isbnShort" else "Translator · This edition",
                             style = MaterialTheme.typography.labelSmall,
@@ -1800,7 +1736,6 @@ private fun EditionSpeakerSelectorStrip(
         val coAuthorName: String?,
         val title: String,
         val subtitle: String,
-        val voiceName: String,
         val accent: Color,
         val container: Color,
         val onContainer: Color,
@@ -1816,7 +1751,6 @@ private fun EditionSpeakerSelectorStrip(
                     coAuthorName = null,
                     title = "Author · ${shortHistoricalFigureName(conversation.creator.name)}",
                     subtitle = if (conversation.supportsTranslatorPerspective) "Original Author · $origLang" else "Original Author",
-                    voiceName = conversation.lockedVoiceProfile.prebuiltVoiceName,
                     accent = extended.bookAccent,
                     container = extended.bookContainer,
                     onContainer = extended.onBookContainer,
@@ -1824,7 +1758,6 @@ private fun EditionSpeakerSelectorStrip(
                 ),
             )
             conversation.work.coAuthorNames.forEach { coAuthor ->
-                val coVoice = conversation.voiceProfileForCoAuthor(coAuthor)
                 add(
                     EditionSpeakerTab(
                         id = "coauthor_$coAuthor",
@@ -1832,7 +1765,6 @@ private fun EditionSpeakerSelectorStrip(
                         coAuthorName = coAuthor,
                         title = "Co-Author · ${shortHistoricalFigureName(coAuthor)}",
                         subtitle = "Co-Author · Shared creator",
-                        voiceName = coVoice.prebuiltVoiceName,
                         accent = extended.bookAccent,
                         container = extended.bookContainer,
                         onContainer = extended.onBookContainer,
@@ -1841,7 +1773,6 @@ private fun EditionSpeakerSelectorStrip(
                 )
             }
             if (conversation.supportsTranslatorPerspective) {
-                val trVoice = conversation.lockedTranslatorVoiceProfile!!
                 add(
                     EditionSpeakerTab(
                         id = "translator",
@@ -1849,7 +1780,6 @@ private fun EditionSpeakerSelectorStrip(
                         coAuthorName = null,
                         title = "Tr. ${shortHistoricalFigureName(conversation.work.translatorName)}",
                         subtitle = if (isbnShort.isNotBlank()) "Translator · ISBN $isbnShort" else "Translator · This edition",
-                        voiceName = trVoice.prebuiltVoiceName,
                         accent = extended.translatorAccent,
                         container = extended.translatorContainer,
                         onContainer = extended.onTranslatorContainer,
@@ -1858,7 +1788,6 @@ private fun EditionSpeakerSelectorStrip(
                 )
             }
             if (conversation.supportsForewordPerspective) {
-                val fwVoice = conversation.lockedForewordVoiceProfile!!
                 val roleLabel = conversation.work.normalizedForewordRoleLabel
                 add(
                     EditionSpeakerTab(
@@ -1867,7 +1796,6 @@ private fun EditionSpeakerSelectorStrip(
                         coAuthorName = null,
                         title = "$roleLabel · ${shortHistoricalFigureName(conversation.work.forewordAuthorName)}",
                         subtitle = "$roleLabel Author · Framing essay",
-                        voiceName = fwVoice.prebuiltVoiceName,
                         accent = extended.movieAccent,
                         container = extended.movieContainer,
                         onContainer = extended.onMovieContainer,
@@ -1960,39 +1888,16 @@ private fun EditionSpeakerSelectorStrip(
                         border = BorderStroke(borderWidth, borderColor),
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Text(
-                                    text = tab.title,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = labelColor,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Lock,
-                                        contentDescription = null,
-                                        tint = extended.voiceBrass,
-                                        modifier = Modifier.size(10.dp),
-                                    )
-                                    Text(
-                                        text = tab.voiceName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = extended.voiceBrass,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
+                            Text(
+                                text = tab.title,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = labelColor,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                             Text(
                                 text = tab.subtitle,
                                 style = MaterialTheme.typography.labelSmall,
@@ -2917,11 +2822,11 @@ private fun InlineTtsAudioBar(
                         Text(
                             text = when {
                                 thisError != null -> thisError.message
-                                isThisSynthesizing && isDesigningVoice -> "Designing locked voice via Gemini…"
-                                isThisSynthesizing -> "Waiting on Gemini TTS · ${voiceProfile.prebuiltVoiceName}…"
-                                isThisPlaying -> "Speaking · ${voiceProfile.prebuiltVoiceName} (locked)"
-                                isThisPaused -> "Paused · ${voiceProfile.prebuiltVoiceName} (locked)"
-                                else -> "Listen · ${voiceProfile.prebuiltVoiceName} · Gemini TTS"
+                                isThisSynthesizing && isDesigningVoice -> "Preparing voice…"
+                                isThisSynthesizing -> "Preparing audio…"
+                                isThisPlaying -> "Speaking"
+                                isThisPaused -> "Paused"
+                                else -> "Listen"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (thisError != null) {
@@ -3230,30 +3135,18 @@ private fun ChatEmptyState(
                 )
                 if (isBookClub) {
                     Text(
-                        text = "Seated around ${conversation.work.title}—each thinker responds strictly from their own primary works and era in a distinct locked Gemini voice.",
+                        text = "Seated around ${conversation.work.title}—each thinker responds from their own primary works and era.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         conversation.clubParticipants.forEachIndexed { seatIdx, participant ->
                             val seatColors = bookClubSeatColors(seatIdx)
-                            val voice = conversation.voiceProfileForParticipant(participant.id)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "${participant.name} (${participant.lifespan})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = seatColors.accent,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = voice.prebuiltVoiceName,
-                                    style = MemoriesTextStyles.monoMetadata,
-                                    color = extended.voiceBrass,
-                                )
-                            }
+                            Text(
+                                text = "${participant.name} (${participant.lifespan})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = seatColors.accent,
+                            )
                         }
                     }
                 } else {
@@ -3474,7 +3367,6 @@ private fun BookClubTableRosterStrip(
     val activeId = conversation.activeClubSpeakerId
     val allSelected = activeId == null
     val activeParticipant = activeId?.let { conversation.participantById(it) }
-    val activeVoice = activeParticipant?.let { conversation.voiceProfileForParticipant(it.id) }
 
     val allBg by animateColorAsState(
         targetValue = if (allSelected) extended.voiceBrassContainer else MaterialTheme.colorScheme.surface,
@@ -3590,9 +3482,9 @@ private fun BookClubTableRosterStrip(
                         color = chipBg,
                         border = BorderStroke(chipStroke, chipBorder),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = compactRosterFigureName(participant.name),
@@ -3603,24 +3495,6 @@ private fun BookClubTableRosterStrip(
                                 maxLines = 1,
                                 softWrap = false,
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Lock,
-                                    contentDescription = null,
-                                    tint = extended.voiceBrass,
-                                    modifier = Modifier.size(10.dp),
-                                )
-                                Text(
-                                    text = voice.prebuiltVoiceName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = extended.voiceBrass,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
                         }
                     }
                 }
@@ -3632,8 +3506,8 @@ private fun BookClubTableRosterStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val routingSummary = if (activeParticipant != null && activeVoice != null) {
-                    "Directed to ${shortHistoricalFigureName(activeParticipant.name)} · ${activeVoice.prebuiltVoiceName}"
+                val routingSummary = if (activeParticipant != null) {
+                    "Directed to ${shortHistoricalFigureName(activeParticipant.name)}"
                 } else {
                     "All ${conversation.clubParticipants.size} seated figures reply"
                 }
@@ -3949,8 +3823,8 @@ private fun ComposerGeminiWaitingStrip(
     val label = when {
         isGeneratingReply && isBookClub -> "Waiting on Gemini · $speakerShortHint"
         isGeneratingReply -> "Waiting on Gemini… · $speakerShortHint"
-        isDesigningVoice -> "Designing locked voice via Gemini…"
-        else -> "Waiting on Gemini TTS…"
+        isDesigningVoice -> "Preparing voice…"
+        else -> "Preparing audio…"
     }
     var lastLabel by remember { mutableStateOf(label) }
     var lastWasChat by remember { mutableStateOf(isGeneratingReply) }
@@ -4194,15 +4068,6 @@ private fun ContextReferenceEditorDialog(
             }
         },
     )
-}
-
-private fun formatLockedVoicePrimary(profile: VoiceProfile): String {
-    val activeVoice = if (profile.designedVoiceId != null && !profile.isDesignedVoiceExpired()) {
-        "${profile.prebuiltVoiceName} (3.8 Design)"
-    } else {
-        profile.prebuiltVoiceName
-    }
-    return "Locked Voice · $activeVoice"
 }
 
 private fun formatDuration(durationMs: Long, progressFraction: Float): String {

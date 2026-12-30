@@ -416,7 +416,7 @@ fun BookClubScreenContent(
                             modifier = Modifier.semantics { heading() },
                         )
                         Text(
-                            text = "Seat 2–3 historical figures around any book or film. Each speaks strictly from their own primary sources in a distinct locked voice.",
+                            text = "Seat 2–3 historical figures around any book or film. Each speaks from their own primary sources in a distinct voice.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

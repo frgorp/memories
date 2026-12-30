@@ -10,6 +10,14 @@ An Android voice-and-text companion for talking directly with the **author of a 
 | :---: | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/01_library_books_movies.png" alt="Memories Archive screen showing clean user-owned vertical list of Books and Movies, top author/title-only search bar, Scan ISBN camera trigger, vivid blended right-edge cover/color previews, All/Books/Movies filter chips, and 3-tab bottom bar (Archive, Book Club, Settings)" width="195" /> | <img src="docs/screenshots/02_chat_book_author.png" alt="Book conversation with Marcus Aurelius showing the animated side-by-side Author (Charon, Original Koine Greek) and Translator (Gregory Hays, Iapetus, ISBN 978-0-8129-6825-5) switcher, tappable EN · Global Language Pill, pinned passage with Save Note, 5-bar waveform Gemini TTS player, primary-source citations, and extrapolation note" width="195" /> | <img src="docs/screenshots/05_book_club_roundtable.png" alt="Historical Figures Book Club roundtable on Meditations seating Marcus Aurelius (Charon), Seneca the Younger (Rasalgethi), and Fyodor Dostoevsky (Algenib), showing the Table Roster Strip, Play/Stop Table control, EN · Global Language Pill, pinned passage, distinct speaker cards with era subtitles and primary-source citations, and sequential multi-voice Table Audio queue strip with Next and Stop" width="195" /> | <img src="docs/screenshots/03_chat_movie_director.png" alt="Movie conversation with Akira Kurosawa about Rashomon showing locked Sadaltager voice bar with EN · Global Language Pill, pinned Grove Testimony scene with Save Note, 5-bar waveform TTS player, primary-source citations, and extrapolation note honoring intentional ambiguity" width="195" /> | <img src="docs/screenshots/04_settings_voice_firebase.png" alt="Memories Settings screen showing Voice and Accent defaults, optional Google-Sign-In-only Firebase Cloud Sync card with zero-PII summary, and the About Memories AI Disclosure card" width="195" /> |
 
+### Full Live Conversation Showcase · Niccolò Machiavelli (*The Prince*)
+
+A complete 10-message live Gemini dialogue with Niccolò Machiavelli on *The Prince* (Penguin Classics, ISBN `978-0-1404-4915-0`), showcasing the clean voice-free UI, primary-source citations (*The Prince*, *Discourses on Livy*, *Letter to Francesco Vettori*), honest ambiguity notes, bottom-docked Author / Translator / Foreword selector, and centered Hold-to-Speak voice dock:
+
+<p align="center">
+  <img src="docs/screenshots/machiavelli_the_prince_showcase.png" alt="Full 10-message live conversation with Niccolò Machiavelli about The Prince showing pinned Chapter XVII & XXV passage, concise primary-source-grounded replies with citations and extrapolation notes, bottom-docked Author/Translator/Foreword contributor selector, and centered Hold-to-Speak voice button" width="360" />
+</p>
+
 ## Key Features
 
 - **Clean, User-Owned Archive with Instant Visual Identification**:

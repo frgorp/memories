@@ -88,7 +88,6 @@ import com.frgorp.memories.ui.components.CompactTouchTarget
 import com.frgorp.memories.ui.components.CustomWorkDialog
 import com.frgorp.memories.ui.components.IsbnBadge
 import com.frgorp.memories.ui.components.IsbnScannerSheet
-import com.frgorp.memories.ui.components.LockedVoiceChip
 import com.frgorp.memories.ui.components.NoteEditorDialog
 import com.frgorp.memories.ui.components.PerBookLanguageBadge
 import com.frgorp.memories.ui.components.TranslatorBadge
@@ -1107,7 +1106,6 @@ private fun ArchiveWorkCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     WorkTypeBadge(workType = conversation.work.workType)
-                    LockedVoiceChip(voiceProfile = conversation.lockedVoiceProfile)
                 }
                 Column(
                     modifier = Modifier

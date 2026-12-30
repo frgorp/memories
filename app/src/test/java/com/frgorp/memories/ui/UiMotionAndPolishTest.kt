@@ -201,8 +201,7 @@ class UiMotionAndPolishTest {
         }
 
         composeTestRule.onNodeWithText("Ask Gregory Hays").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Waiting on Gemini TTS · Charon…").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Waiting on Gemini TTS…").assertIsDisplayed()
+        assertEquals(2, composeTestRule.onAllNodesWithText("Preparing audio…").fetchSemanticsNodes().size)
         composeTestRule.onNodeWithText("Listening… hold to keep speaking, release when done").assertIsDisplayed()
 
         // Tap citation pill to expand note smoothly
@@ -275,7 +274,7 @@ class UiMotionAndPolishTest {
             voiceName = baseConversation.lockedVoiceProfile.prebuiltVoiceName,
         )
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Designing locked voice via Gemini…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Preparing voice…").assertIsDisplayed()
     }
 
     @Test
@@ -419,11 +418,18 @@ class UiMotionAndPolishTest {
         }
 
         composeTestRule.onNodeWithText("Author").assertIsDisplayed()
-        composeTestRule.onNodeWithText(authorVoice.prebuiltVoiceName).assertIsDisplayed()
-        composeTestRule.onNodeWithText(translatorVoice.prebuiltVoiceName).assertIsDisplayed()
         assertTrue(
             composeTestRule.onAllNodesWithText("Tr. Richard Pevear", substring = true)
                 .fetchSemanticsNodes().isNotEmpty(),
+        )
+        // Voice names and "Locked Voice" labels must stay hidden from the main chat UI
+        assertTrue(
+            composeTestRule.onAllNodesWithText(authorVoice.prebuiltVoiceName)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Locked Voice", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
         )
     }
 
@@ -1141,15 +1147,14 @@ class UiMotionAndPolishTest {
             }
         }
 
-        // Verify Table Roster Strip + ALL 3 distinct locked voices + Queue Strip
+        // Verify Table Roster Strip + Queue Strip (without voice-name / lock-badge clutter)
         composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").assertIsDisplayed()
         composeTestRule.onNodeWithText("All at Table").assertIsDisplayed()
         composeTestRule.onNodeWithText("Marcus").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Charon").assertIsDisplayed()
         composeTestRule.onNodeWithText("Seneca").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Rasalgethi").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dostoevsky").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Algenib").assertIsDisplayed()
+        assertTrue(composeTestRule.onAllNodesWithText("Charon").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Rasalgethi").fetchSemanticsNodes().isEmpty())
         composeTestRule.onNodeWithText("Table Audio 1/3 · Marcus Aurelius").assertIsDisplayed()
         composeTestRule.onNodeWithText("Next").performClick()
         assertTrue(skipClicked)
@@ -1160,7 +1165,7 @@ class UiMotionAndPolishTest {
         composeTestRule.onNodeWithText("Seneca").performClick()
         composeTestRule.waitForIdle()
         assertEquals("seneca-the-younger", activeSpeakerId)
-        composeTestRule.onNodeWithText("Directed to Seneca · Rasalgethi").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Directed to Seneca").assertIsDisplayed()
 
         // Reset to All at Table & test BOTH WaitingOnGeminiCard & ComposerGeminiWaitingStrip Book Club hints
         activeSpeakerId = null

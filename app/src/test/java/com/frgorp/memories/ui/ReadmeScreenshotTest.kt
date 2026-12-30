@@ -193,7 +193,7 @@ class ReadmeScreenshotTest {
         )
         composeTestRule.onNodeWithText("PINNED PASSAGE", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Save Note").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Speaking · Charon (locked)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Speaking").assertIsDisplayed()
         composeTestRule.onNodeWithText("Gregory Hays · Translator", substring = true).assertIsDisplayed()
 
         recordIfRequested("../docs/screenshots/02_chat_book_author.png")
@@ -246,7 +246,6 @@ class ReadmeScreenshotTest {
             composeTestRule.onAllNodesWithText("Rashomon")
                 .fetchSemanticsNodes().isNotEmpty(),
         )
-        composeTestRule.onNodeWithText("Locked Voice · Sadaltager", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("EN · Global").assertIsDisplayed()
         composeTestRule.onNodeWithText("PINNED SCENE", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Save Note").assertIsDisplayed()
@@ -376,11 +375,8 @@ class ReadmeScreenshotTest {
         composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").assertIsDisplayed()
         composeTestRule.onNodeWithText("All at Table").assertIsDisplayed()
         composeTestRule.onNodeWithText("Marcus").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Charon").assertIsDisplayed()
         composeTestRule.onNodeWithText("Seneca").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Rasalgethi").assertIsDisplayed()
         composeTestRule.onNodeWithText("Dostoevsky").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Algenib").assertIsDisplayed()
         composeTestRule.onNodeWithText("Marcus Aurelius · Author").assertIsDisplayed()
         composeTestRule.onNodeWithText("Seneca the Younger · Author").assertIsDisplayed()
         composeTestRule.onNodeWithText("Table Audio 1/3 · Marcus Aurelius").assertIsDisplayed()
