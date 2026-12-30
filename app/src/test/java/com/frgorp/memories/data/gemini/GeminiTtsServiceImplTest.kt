@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.gemini
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.data.audio.PcmWavCodec
 import com.frgorp.memories.domain.MemoriesException
 import com.frgorp.memories.model.AccentIntensity
@@ -95,7 +96,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun gemini38TtsSendsExactSpeechMetadataStyleSeedAndWraps24kPcmToWav() = runTest {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val profile = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = marcus,
             conversationId = "conv-tts-38",
@@ -161,7 +162,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun maintainsStrictVoiceConsistencyAcrossMultipleTurns() = runTest {
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val locked = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = kurosawa,
             conversationId = "conv-kurosawa-steady",
@@ -208,7 +209,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun neutralPolicyAndOffIntensitySuppressRegionalAccentColoringAndSkipVoiceDesign() = runTest {
-        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val tarkovsky = TestFixtures.findById("andrei-tarkovsky")!!
         val service = createService()
 
         val neutralProfile = tarkovsky.defaultVoiceProfile.copy(
@@ -247,7 +248,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun legacyNon38TtsOmitsSpeechMetadataAndSeedPrependsStyleAndMapsDesignedVoiceToPrebuilt() = runTest {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val legacyProfile = marcus.defaultVoiceProfile.copy(
             ttsModel = "gemini-2.5-flash-preview-tts",
             designedVoiceId = "voice_designed_38_only",
@@ -284,7 +285,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun designedVoiceEndpointWorksAndFallsBackToPrebuiltOn400Or404() = runTest {
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val austen = TestFixtures.findById("jane-austen")!!
         val profile = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = austen,
             conversationId = "conv-austen-1",
@@ -363,7 +364,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun failsOverFromFlashLiteTtsToFlashTtsPreservingLockedVoiceAndSeed() = runTest {
-        val hitchcock = CuratedCatalog.findById("alfred-hitchcock")!!
+        val hitchcock = TestFixtures.findById("alfred-hitchcock")!!
         val locked = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = hitchcock,
             conversationId = "conv-vertigo-failover",
@@ -406,7 +407,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun designedVoice400FallbackAndExpiredDesignedVoiceUseLockedPrebuiltVoice() = runTest {
-        val bergman = CuratedCatalog.findById("ingmar-bergman")!!
+        val bergman = TestFixtures.findById("ingmar-bergman")!!
         val baseProfile = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = bergman,
             conversationId = "conv-bergman-1",
@@ -449,7 +450,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun styleDirectivesAreDeterministicAndDistinctAcrossAccentIntensities() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val service = createService()
 
         val subtle = marcus.defaultVoiceProfile.copy(
@@ -481,7 +482,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun failsOverFromFlashLiteTtsToFlashTtsOn429RateLimitPreservingVoiceAndSeed() = runTest {
-        val nolan = CuratedCatalog.findById("christopher-nolan")!!
+        val nolan = TestFixtures.findById("christopher-nolan")!!
         val locked = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = nolan,
             conversationId = "conv-memento-429",
@@ -517,7 +518,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun legacyNon38TtsRetriesOnceWithoutLanguageCodeOnHttp400() = runTest {
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val austen = TestFixtures.findById("jane-austen")!!
         val legacyProfile = austen.defaultVoiceProfile.copy(
             ttsModel = "gemini-2.5-flash-preview-tts",
             languageCode = "en-GB",
@@ -554,7 +555,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun multilingualTtsPreservesLockedVoiceAndSeedAcrossEnglishExplanationAndNativeMandarin() = runTest {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = luXun,
@@ -637,7 +638,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun designedVoiceFallsBackToLockedPrebuiltVoiceWhenTurnLanguageDiffersFromDesignedLanguage() = runTest {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val designedProfile = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = luXun,
@@ -693,7 +694,7 @@ class GeminiTtsServiceImplTest {
 
     @Test
     fun britishCreatorPreservesEnGbInEnglishAndSwitchesToZhCnForMandarinExplanation() = runTest {
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val austen = TestFixtures.findById("jane-austen")!!
         val pride = austen.defaultWorks.first()
         val locked = CuratedCatalog.resolveVoiceProfileForConversation(austen, "conv-austen-lang", AppSettings())
         val service = createService()

@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.gemini
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.domain.MemoriesException
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.ChatMessage
@@ -65,7 +66,7 @@ class GeminiCreatorChatServiceTest {
         )
 
     private fun sampleBookConversation(messages: List<ChatMessage> = emptyList()): Conversation {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val work = marcus.defaultWorks.first()
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-book-1", AppSettings())
         return Conversation(
@@ -82,7 +83,7 @@ class GeminiCreatorChatServiceTest {
     }
 
     private fun sampleMovieConversation(messages: List<ChatMessage> = emptyList()): Conversation {
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val work = kurosawa.defaultWorks.first()
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(kurosawa, "conv-movie-1", AppSettings())
         return Conversation(
@@ -540,7 +541,7 @@ class GeminiCreatorChatServiceTest {
 
     @Test
     fun generatesTranslatorScopedReplyWithSpeakerLabeledHistoryAndTranslatorCitationTypes() = runTest {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val haysEdition = marcus.defaultWorks.first { it.id == "meditations-hays" }
         val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-side-by-side", AppSettings())
         val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
@@ -749,7 +750,7 @@ class GeminiCreatorChatServiceTest {
 
     @Test
     fun generateCreatorReplySupportsCrossLanguageEnglishAndNativeMandarinChineseForLuXun() = runTest {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-chat", AppSettings())
         val conv = Conversation(
@@ -853,10 +854,10 @@ class GeminiCreatorChatServiceTest {
 
     @Test
     fun generateBookClubRepliesReturnsThreeSpeakerRoundtableInSingleStructuredGeminiCall() = runTest {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
-        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
+        val meditations = TestFixtures.findWorkById("meditations-hays")!!
         val participants = listOf(marcus, seneca, dostoevsky)
         val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-test-1")
 
@@ -1041,10 +1042,10 @@ class GeminiCreatorChatServiceTest {
 
     @Test
     fun generateBookClubRepliesHandlesDirectedSingleSpeakerNameFallbackAndFiltersUnrequestedSpeakers() = runTest {
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
-        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
-        val bergman = CuratedCatalog.findById("ingmar-bergman")!!
-        val rashomon = CuratedCatalog.findWorkById("rashomon")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
+        val tarkovsky = TestFixtures.findById("andrei-tarkovsky")!!
+        val bergman = TestFixtures.findById("ingmar-bergman")!!
+        val rashomon = TestFixtures.findWorkById("rashomon")!!
         val participants = listOf(kurosawa, tarkovsky, bergman)
         val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-film-1")
 
@@ -1199,9 +1200,9 @@ class GeminiCreatorChatServiceTest {
         assertEquals("Watch the sun in the bamboo grove.", fallbackReply.spokenText)
 
         // 3. Book Club roundtable preserves sanitized spokenText and falls back to sanitized replyText when blank.
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val meditations = TestFixtures.findWorkById("meditations-hays")!!
         val participants = listOf(marcus, seneca)
         val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-spoken-1")
         val clubConv = Conversation(

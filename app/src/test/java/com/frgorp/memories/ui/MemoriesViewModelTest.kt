@@ -2,6 +2,7 @@ package com.frgorp.memories.ui
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.di.AppContainer
 import com.frgorp.memories.domain.AudioCache
 import com.frgorp.memories.domain.AudioPlayer
@@ -24,8 +25,10 @@ import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.CreatorResearchProfile
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.FirebaseConfig
+import com.frgorp.memories.model.GeminiVoiceCatalog
 import com.frgorp.memories.model.IsbnBookMetadata
 import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.MessageRole
@@ -42,6 +45,7 @@ import com.frgorp.memories.model.SynthesizedAudio
 import com.frgorp.memories.model.VoiceGender
 import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.VoiceProfile
+import com.frgorp.memories.model.WorkAutocompleteSuggestion
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
 import kotlinx.coroutines.CompletableDeferred
@@ -91,8 +95,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
@@ -116,8 +120,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
-        viewModel.startCuratedConversation(kurosawa, kurosawa.defaultWorks.first())
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
+        viewModel.startConversation(kurosawa, kurosawa.defaultWorks.first())
         advanceUntilIdle()
 
         val pinnedScene = ContextReference(
@@ -164,8 +168,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
 
         viewModel.sendMessage("Speak to me of inner retreat.")
@@ -265,8 +269,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(container = fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
 
         viewModel.sendMessage("First question (MP3 response)")
@@ -324,8 +328,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
 
         viewModel.sendMessage("How should one meet adversity?")
@@ -352,9 +356,9 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val haysEdition = marcus.defaultWorks.first { it.translatorName.contains("Hays") }
-        viewModel.startCuratedConversation(marcus, haysEdition)
+        viewModel.startConversation(marcus, haysEdition)
         advanceUntilIdle()
 
         val initialConv = viewModel.uiState.value.activeConversation!!
@@ -431,9 +435,9 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val haysEdition = marcus.defaultWorks.first { it.translatorName.contains("Hays") }
-        viewModel.startCuratedConversation(marcus, haysEdition)
+        viewModel.startConversation(marcus, haysEdition)
         advanceUntilIdle()
 
         viewModel.selectSpeakerPerspective(SpeakerPerspective.TRANSLATOR)
@@ -455,22 +459,49 @@ class MemoriesViewModelTest {
     }
 
     @Test
-    fun scannedCuratedIsbnStartsMatchingCuratedEditionWithBanner() = runTest(testDispatcher) {
+    fun scannedExistingArchiveIsbnReopensConversationAndUnmatchedIsbnTriggersLookup() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeIsbnLookup.nextResult = Result.success(
+            IsbnBookMetadata(
+                isbn = "9780812968255",
+                title = "Meditations",
+                authors = listOf("Marcus Aurelius"),
+                publisher = "Modern Library",
+                publishedYear = "2002",
+                editionLabel = "Modern Library, 2002",
+                originalLanguage = "Koine Greek",
+                translatorName = "Gregory Hays",
+                sourceLabel = "Open Library",
+            ),
+        )
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        // Gregory Hays translation of Meditations
+        // Not yet in user's archive -> prefills + New Work and triggers online ISBN lookup (no hardcoded catalog)
+        viewModel.onIsbnScannedFromLibrary("978-0-8129-6825-5")
+        advanceUntilIdle()
+        assertEquals(MemoriesDestination.Library, viewModel.uiState.value.destination)
+        assertEquals("978-0-8129-6825-5", viewModel.uiState.value.pendingCustomWorkPrefill?.isbn)
+        assertEquals(listOf("9780812968255"), fakeContainer.fakeIsbnLookup.lookupCalls)
+
+        // Once the user adds the book to their archive, scanning its ISBN reopens it directly
+        val marcus = TestFixtures.marcusAurelius
+        val hays = marcus.defaultWorks.first { it.translatorName.contains("Hays") }
+        viewModel.startConversation(marcus, hays)
+        advanceUntilIdle()
+        val createdId = viewModel.uiState.value.activeConversation!!.id
+        viewModel.navigateToLibrary()
+        advanceUntilIdle()
+
         viewModel.onIsbnScannedFromLibrary("978-0-8129-6825-5")
         advanceUntilIdle()
 
         val state = viewModel.uiState.value
-        assertTrue(state.destination is MemoriesDestination.Chat)
+        assertEquals(MemoriesDestination.Chat(createdId), state.destination)
         assertEquals("Marcus Aurelius", state.activeConversation?.creator?.name)
         assertEquals("Gregory Hays", state.activeConversation?.work?.translatorName)
         assertEquals("9780812968255", state.activeConversation?.work?.normalizedIsbn)
-        assertTrue(state.infoMessage?.contains("Matched curated edition") == true)
-        assertEquals(0, fakeContainer.fakeIsbnLookup.lookupCalls.size)
+        assertEquals(1, fakeContainer.fakeIsbnLookup.lookupCalls.size)
 
         collectJob.cancel()
     }
@@ -597,7 +628,7 @@ class MemoriesViewModelTest {
         assertTrue(settings.settingUpdatedAt.containsKey(SyncableSettings.Keys.DEFAULT_RESPONSE_LANGUAGE_MODE))
         assertEquals(2, fakeContainer.fakeCloud.syncSettingsCalls)
 
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val resolved = LanguageCatalog.resolveResponseLanguage(luXun.defaultWorks.first(), luXun, settings)
         assertEquals("zh-CN", resolved.bcp47LanguageCode)
         assertEquals(ResponseLanguageMode.NATIVE_WORK_LANGUAGE, resolved.mode)
@@ -614,9 +645,9 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.first()
-        viewModel.startCuratedConversation(luXun, ahQ)
+        viewModel.startConversation(luXun, ahQ)
         advanceUntilIdle()
 
         val conv = viewModel.uiState.value.activeConversation!!
@@ -715,8 +746,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val luXun = CuratedCatalog.findById("lu-xun")!!
-        viewModel.startCuratedConversation(luXun, luXun.defaultWorks.first())
+        val luXun = TestFixtures.findById("lu-xun")!!
+        viewModel.startConversation(luXun, luXun.defaultWorks.first())
         advanceUntilIdle()
         val conv = viewModel.uiState.value.activeConversation!!
 
@@ -781,8 +812,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val luXun = CuratedCatalog.findById("lu-xun")!!
-        viewModel.startCuratedConversation(luXun, luXun.defaultWorks.first())
+        val luXun = TestFixtures.findById("lu-xun")!!
+        viewModel.startConversation(luXun, luXun.defaultWorks.first())
         advanceUntilIdle()
 
         // Turn 1 (English explanation): designs prompted voice for en-US
@@ -809,15 +840,33 @@ class MemoriesViewModelTest {
         collectJob.cancel()
     }
 
+    private fun stoicismBookClubRequest(): BookClubSetupRequest = BookClubSetupRequest(
+        work = TestFixtures.findWorkById("meditations-hays")!!,
+        participants = listOf(
+            TestFixtures.marcusAurelius,
+            TestFixtures.seneca,
+            TestFixtures.dostoevsky,
+        ),
+        title = "Stoicism Meets St. Petersburg",
+    )
+
+    private fun creationBookClubRequest(): BookClubSetupRequest = BookClubSetupRequest(
+        work = TestFixtures.findWorkById("frankenstein")!!,
+        participants = listOf(
+            TestFixtures.maryShelley,
+            TestFixtures.janeAusten,
+        ),
+        title = "Creation & Irony",
+    )
+
     @Test
-    fun startBookClubPresetAndCustomTableLockDistinctVoicesEvenOnCollidingDefaults() = runTest(testDispatcher) {
+    fun startBookClubCustomTablesLockDistinctVoicesEvenOnCollidingDefaults() = runTest(testDispatcher) {
         val fakeContainer = FakeAppContainer()
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
         // 1. Curated preset: Stoicism Meets St. Petersburg (3 distinct voices)
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
         advanceUntilIdle()
 
         val presetConv = viewModel.uiState.value.activeConversation
@@ -830,8 +879,8 @@ class MemoriesViewModelTest {
         assertNull(presetConv.activeClubSpeakerId)
 
         // 2. Custom table with colliding default voices: Lu Xun (Sadaltager) + Akira Kurosawa (Sadaltager)
-        val luXun = CuratedCatalog.findById("lu-xun")!!
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         viewModel.startBookClubConversation(
             BookClubSetupRequest(
                 work = kurosawa.defaultWorks.first(),
@@ -858,8 +907,7 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
         advanceUntilIdle()
 
         viewModel.sendMessage("Can inner stillness survive deep suffering?")
@@ -933,8 +981,7 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
         advanceUntilIdle()
 
         // Direct next question strictly to Marcus Aurelius
@@ -970,8 +1017,7 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
         advanceUntilIdle()
 
         viewModel.sendMessage("Debate duty versus freedom.")
@@ -1014,8 +1060,7 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "creation-and-irony" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(creationBookClubRequest())
         advanceUntilIdle()
 
         viewModel.selectActiveClubSpeaker("jane-austen")
@@ -1040,8 +1085,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
 
         viewModel.sendMessage("Explain the citadel of the mind.")
@@ -1065,8 +1110,7 @@ class MemoriesViewModelTest {
         fakeContainer.fakeChat.singleReplyGate = null
         fakeContainer.fakeChat.clubReplyGate = gateClub
 
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
         advanceUntilIdle()
 
         viewModel.sendMessage("How does solitude relate to duty?")
@@ -1098,13 +1142,13 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
         val convAId = viewModel.uiState.value.activeConversation!!.id
 
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
-        viewModel.startCuratedConversation(kurosawa, kurosawa.defaultWorks.first())
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
+        viewModel.startConversation(kurosawa, kurosawa.defaultWorks.first())
         advanceUntilIdle()
         val convBId = viewModel.uiState.value.activeConversation!!.id
 
@@ -1150,8 +1194,8 @@ class MemoriesViewModelTest {
         val collectJob = launch { viewModel.uiState.collect {} }
 
         // 1-on-1 failed turn -> Retry
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
 
         fakeContainer.fakeChat.nextSingleFailure = MemoriesException.NetworkError()
@@ -1175,8 +1219,7 @@ class MemoriesViewModelTest {
         assertNull(viewModel.uiState.value.chatError)
 
         // Book Club failed turn -> Retry preserves target participant IDs and does not duplicate USER bubble
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
         advanceUntilIdle()
 
         fakeContainer.fakeChat.nextClubFailure = MemoriesException.RateLimited()
@@ -1210,8 +1253,8 @@ class MemoriesViewModelTest {
 
         assertFalse(viewModel.uiState.value.hasEffectiveGeminiApiKey)
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
         val convId = viewModel.uiState.value.activeConversation!!.id
 
@@ -1273,8 +1316,7 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "stoicism-meets-st-petersburg" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
         advanceUntilIdle()
 
         viewModel.sendMessage("Speak around the table.")
@@ -1307,8 +1349,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
         val convId = viewModel.uiState.value.activeConversation!!.id
 
@@ -1350,8 +1392,8 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
 
         viewModel.sendMessage("Speak plainly.")
@@ -1366,8 +1408,7 @@ class MemoriesViewModelTest {
         )
 
         // Verify Book Club turns also save and forward spokenText cleanly
-        val preset = CuratedCatalog.curatedBookClubPresets.first { it.id == "creation-and-irony" }
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(creationBookClubRequest())
         advanceUntilIdle()
 
         viewModel.selectActiveClubSpeaker("mary-shelley")
@@ -1395,8 +1436,8 @@ class MemoriesViewModelTest {
         viewModel1.selectLibraryFilter(LibraryFilter.BOOKS)
         viewModel1.updateLibraryIsbnQuery("9780812968255")
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel1.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel1.startConversation(marcus, marcus.defaultWorks.first())
         advanceUntilIdle()
         val convId = viewModel1.uiState.value.activeConversation!!.id
 
@@ -1483,8 +1524,8 @@ class MemoriesViewModelTest {
         val collectJob = launch { viewModel.uiState.collect {} }
 
         viewModel.updateAccentIntensity(AccentIntensity.EXPRESSIVE)
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        viewModel.startCuratedConversation(marcus, marcus.defaultWorks.first())
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
         viewModel.saveOrUpdateNote(
             NoteDraftRequest(
                 workType = WorkType.BOOK,
@@ -1510,28 +1551,237 @@ class MemoriesViewModelTest {
         val viewModel = MemoriesViewModel(fakeContainer)
         val collectJob = launch { viewModel.uiState.collect {} }
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val hays = marcus.defaultWorks.first()
 
         // Double-tap before coroutine completes + immediate follow-up while still on empty chat
-        viewModel.startCuratedConversation(marcus, hays)
-        viewModel.startCuratedConversation(marcus, hays)
+        viewModel.startConversation(marcus, hays)
+        viewModel.startConversation(marcus, hays)
         advanceUntilIdle()
-        viewModel.startCuratedConversation(marcus, hays)
+        viewModel.startConversation(marcus, hays)
         advanceUntilIdle()
 
         assertEquals(1, fakeContainer.fakeConversations.conversations.value.size)
 
-        // Same double-tap protection for Book Club presets
-        val preset = CuratedCatalog.curatedBookClubPresets.first()
+        // Same double-tap protection for Book Club launches
+        val clubRequest = stoicismBookClubRequest()
         viewModel.navigateToLibrary()
-        viewModel.startBookClubPreset(preset)
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(clubRequest)
+        viewModel.startBookClubConversation(clubRequest)
         advanceUntilIdle()
-        viewModel.startBookClubPreset(preset)
+        viewModel.startBookClubConversation(clubRequest)
         advanceUntilIdle()
 
         assertEquals(2, fakeContainer.fakeConversations.conversations.value.size)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun bookClubTabNavigationBackFromChatAndSavedStateRestorationWorkCleanly() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        val savedStateHandle = SavedStateHandle()
+        val viewModel = MemoriesViewModel(fakeContainer, savedStateHandle)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        // Switch to Book Club bottom tab and verify SavedStateHandle persists it
+        viewModel.navigateToBookClub()
+        testScheduler.runCurrent()
+        assertEquals(MemoriesDestination.BookClub, viewModel.uiState.value.destination)
+
+        val restored = MemoriesViewModel(fakeContainer, savedStateHandle)
+        val restoredCollectJob = launch { restored.uiState.collect {} }
+        testScheduler.runCurrent()
+        assertEquals(MemoriesDestination.BookClub, restored.uiState.value.destination)
+        restoredCollectJob.cancel()
+
+        // Start a Book Club chat -> pressing Back returns to BookClub tab (not Library!)
+        viewModel.startBookClubConversation(stoicismBookClubRequest())
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.destination is MemoriesDestination.Chat)
+
+        viewModel.navigateBackFromChat()
+        testScheduler.runCurrent()
+        assertEquals(MemoriesDestination.BookClub, viewModel.uiState.value.destination)
+
+        // Start a 1-on-1 book chat -> pressing Back returns to Library tab
+        val marcus = TestFixtures.marcusAurelius
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.destination is MemoriesDestination.Chat)
+
+        viewModel.navigateBackFromChat()
+        testScheduler.runCurrent()
+        assertEquals(MemoriesDestination.Library, viewModel.uiState.value.destination)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun holdToSpeakStartAndStopUseHoldModeAndReleaseFlushesRecognizer() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeVoice.available = true
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val marcus = TestFixtures.marcusAurelius
+        viewModel.startConversation(marcus, marcus.defaultWorks.first())
+        advanceUntilIdle()
+
+        viewModel.startVoiceListening(hasRecordPermission = true)
+        testScheduler.runCurrent()
+        assertEquals(listOf("en-US"), fakeContainer.fakeVoice.startedLocales)
+        assertTrue(fakeContainer.fakeVoice.lastHoldToSpeak)
+
+        fakeContainer.fakeVoice.setState(VoiceInputState.Listening)
+        viewModel.stopVoiceListening()
+        testScheduler.runCurrent()
+        assertEquals(1, fakeContainer.fakeVoice.stopCount)
+
+        // Granting permission does not prematurely start listening before user holds mic
+        viewModel.onRecordPermissionResult(granted = true)
+        testScheduler.runCurrent()
+        assertEquals(1, fakeContainer.fakeVoice.startedLocales.size)
+        assertTrue(viewModel.uiState.value.infoMessage?.contains("press and hold", ignoreCase = true) == true)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun searchWorkAutocompleteDebouncesPopulatesAndClearsSuggestions() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeIsbnLookup.nextSearchResults = listOf(
+            WorkAutocompleteSuggestion(
+                workType = WorkType.BOOK,
+                title = "Invisible Cities",
+                creatorName = "Italo Calvino",
+                yearOrEra = "1972",
+                isbn = "9780156453806",
+            ),
+        )
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        // Rapid typing cancels earlier debounced queries
+        viewModel.searchWorkAutocomplete("In", WorkType.BOOK)
+        viewModel.searchWorkAutocomplete("Invisible", WorkType.BOOK)
+        advanceUntilIdle()
+
+        assertEquals(listOf("Invisible" to WorkType.BOOK), fakeContainer.fakeIsbnLookup.searchCalls)
+        assertEquals(1, viewModel.uiState.value.workAutocompleteSuggestions.size)
+        assertEquals("Invisible Cities", viewModel.uiState.value.workAutocompleteSuggestions.single().title)
+        assertFalse(viewModel.uiState.value.isSearchingWorkAutocomplete)
+
+        viewModel.clearWorkAutocomplete()
+        testScheduler.runCurrent()
+        assertTrue(viewModel.uiState.value.workAutocompleteSuggestions.isEmpty())
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun createCustomConversationResearchesFemaleAuthorForVoiceAndCharacterWhileRespectingManualOverride() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeIsbnLookup.researchByName["jane austen"] = CreatorResearchProfile(
+            name = "Jane Austen",
+            voiceGender = VoiceGender.FEMALE,
+            lifespan = "1775–1817",
+            eraAndOrigin = "Steventon, United Kingdom (1775–1817)",
+            nativeLanguage = "English",
+            shortBio = "English novelist (1775–1817).",
+            primarySources = listOf("Pride and Prejudice", "Persuasion"),
+            accentHint = "Natural, dignified cadence suited to Steventon, United Kingdom",
+            sourceLabel = "Wikidata",
+        )
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        // User submits Jane Austen without manually toggling gender (dialog default was Male / Charon)
+        viewModel.createCustomConversation(
+            CustomWorkRequest(
+                workType = WorkType.BOOK,
+                workTitle = "Pride and Prejudice",
+                creatorName = "Jane Austen",
+                voiceGender = VoiceGender.MALE,
+                preferredVoiceName = "Charon",
+                userSelectedVoiceManually = false,
+            ),
+        )
+        advanceUntilIdle()
+
+        val autoConv = fakeContainer.fakeConversations.conversations.value.single()
+        assertEquals(VoiceGender.FEMALE, autoConv.lockedVoiceProfile.voiceGender)
+        assertTrue(
+            "Expected female Gemini voice, got ${autoConv.lockedVoiceProfile.prebuiltVoiceName}",
+            GeminiVoiceCatalog.byName(autoConv.lockedVoiceProfile.prebuiltVoiceName)?.gender == VoiceGender.FEMALE,
+        )
+        assertEquals("1775–1817", autoConv.creator.lifespan)
+        assertEquals("Steventon, United Kingdom (1775–1817)", autoConv.creator.eraAndOrigin)
+        assertTrue(autoConv.creator.primarySources.contains("Pride and Prejudice"))
+
+        // If user explicitly chooses a voice manually, research enriches bio/sources but respects manual voice
+        viewModel.createCustomConversation(
+            CustomWorkRequest(
+                workType = WorkType.BOOK,
+                workTitle = "Emma",
+                creatorName = "Jane Austen",
+                voiceGender = VoiceGender.MALE,
+                preferredVoiceName = "Charon",
+                userSelectedVoiceManually = true,
+            ),
+        )
+        advanceUntilIdle()
+
+        val manualConv = fakeContainer.fakeConversations.conversations.value.first { it.work.title == "Emma" }
+        assertEquals("Charon", manualConv.lockedVoiceProfile.prebuiltVoiceName)
+        assertEquals(VoiceGender.MALE, manualConv.lockedVoiceProfile.voiceGender)
+        assertEquals("1775–1817", manualConv.creator.lifespan)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun startBookClubResearchesCustomFiguresSoFemaleThinkersReceiveFemaleVoices() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeIsbnLookup.researchByName["hannah arendt"] = CreatorResearchProfile(
+            name = "Hannah Arendt",
+            voiceGender = VoiceGender.FEMALE,
+            lifespan = "1906–1975",
+            eraAndOrigin = "Germany · United States (1906–1975)",
+            nativeLanguage = "German",
+            shortBio = "German-American political theorist (1906–1975).",
+            primarySources = listOf("The Origins of Totalitarianism", "The Human Condition"),
+            accentHint = "Natural, dignified cadence suited to Germany · United States",
+            sourceLabel = "Wikidata",
+        )
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        val (_, work) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Plato",
+            workTitle = "The Republic",
+        )
+        val aristotle = CuratedCatalog.createCustomHistoricalFigure(name = "Aristotle", voiceGender = VoiceGender.MALE)
+        // Seat 2 defaulted to MALE in dialog before research ran
+        val arendt = CuratedCatalog.createCustomHistoricalFigure(name = "Hannah Arendt", voiceGender = VoiceGender.MALE)
+
+        viewModel.startBookClubConversation(
+            BookClubSetupRequest(
+                work = work,
+                participants = listOf(aristotle, arendt),
+                manuallySelectedGenderParticipantIds = emptySet(),
+            ),
+        )
+        advanceUntilIdle()
+
+        val club = fakeContainer.fakeConversations.conversations.value.single()
+        val seatedArendt = club.clubParticipants.first { it.name == "Hannah Arendt" }
+        val arendtVoice = club.voiceProfileForParticipant(seatedArendt.id)
+        assertEquals(VoiceGender.FEMALE, arendtVoice.voiceGender)
+        assertEquals(VoiceGender.FEMALE, GeminiVoiceCatalog.byName(arendtVoice.prebuiltVoiceName)?.gender)
+        assertEquals("1906–1975", seatedArendt.lifespan)
+        assertTrue(seatedArendt.primarySources.contains("The Human Condition"))
 
         collectJob.cancel()
     }
@@ -1601,11 +1851,32 @@ private class FakeAudioCache : AudioCache {
 
 private class FakeIsbnLookupService : IsbnLookupService {
     val lookupCalls = mutableListOf<String>()
+    val searchCalls = mutableListOf<Pair<String, WorkType>>()
+    val researchCalls = mutableListOf<Pair<String, WorkType>>()
     var nextResult: Result<IsbnBookMetadata?> = Result.success(null)
+    var nextSearchResults: List<WorkAutocompleteSuggestion> = emptyList()
+    val researchByName = mutableMapOf<String, CreatorResearchProfile>()
 
     override suspend fun lookupByIsbn(isbn: String): Result<IsbnBookMetadata?> {
         lookupCalls.add(isbn)
         return nextResult
+    }
+
+    override suspend fun searchWorks(
+        query: String,
+        workType: WorkType,
+        limit: Int,
+    ): Result<List<WorkAutocompleteSuggestion>> {
+        searchCalls.add(query to workType)
+        return Result.success(nextSearchResults.filter { it.workType == workType }.take(limit))
+    }
+
+    override suspend fun researchCreator(
+        creatorName: String,
+        workType: WorkType,
+    ): Result<CreatorResearchProfile?> {
+        researchCalls.add(creatorName to workType)
+        return Result.success(researchByName[creatorName.trim().lowercase()])
     }
 }
 
@@ -1856,11 +2127,19 @@ private class FakeVoiceRecognizer : VoiceRecognizer {
     override val state: StateFlow<VoiceInputState> = _state.asStateFlow()
     var available: Boolean = false
     val startedLocales = mutableListOf<String>()
+    var lastHoldToSpeak: Boolean = false
+    var stopCount: Int = 0
     override val isAvailable: Boolean get() = available
-    override fun startListening(localeTag: String) {
-        startedLocales.add(localeTag)
+    fun setState(next: VoiceInputState) {
+        _state.value = next
     }
-    override fun stopListening() = Unit
+    override fun startListening(localeTag: String, holdToSpeak: Boolean) {
+        startedLocales.add(localeTag)
+        lastHoldToSpeak = holdToSpeak
+    }
+    override fun stopListening() {
+        stopCount += 1
+    }
     override fun cancel() = Unit
     override fun release() = Unit
 }

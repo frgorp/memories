@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,6 +37,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,6 +50,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.frgorp.memories.di.AppContainer
+import com.frgorp.memories.ui.components.LocalCoverImageLoader
+import com.frgorp.memories.ui.screens.BookClubScreenContent
 import com.frgorp.memories.ui.screens.ChatScreenContent
 import com.frgorp.memories.ui.screens.LibraryScreenContent
 import com.frgorp.memories.ui.screens.SettingsScreenContent
@@ -84,6 +89,7 @@ fun MemoriesApp(
     }
 
     MemoriesTheme {
+        CompositionLocalProvider(LocalCoverImageLoader provides container.coverImageLoader) {
         val reducedMotion = MemoriesTheme.reducedMotion
         val showBottomBar = uiState.destination !is MemoriesDestination.Chat
 
@@ -127,6 +133,7 @@ fun MemoriesApp(
                     MemoriesBottomBar(
                         destination = uiState.destination,
                         onSelectLibrary = viewModel::navigateToLibrary,
+                        onSelectBookClub = viewModel::navigateToBookClub,
                         onSelectSettings = viewModel::navigateToSettings,
                     )
                 }
@@ -137,6 +144,7 @@ fun MemoriesApp(
                 contentKey = { dest ->
                     when (dest) {
                         MemoriesDestination.Library -> "library"
+                        MemoriesDestination.BookClub -> "book_club"
                         MemoriesDestination.Settings -> "settings"
                         is MemoriesDestination.Chat -> "chat_${dest.conversationId}"
                     }
@@ -230,9 +238,6 @@ fun MemoriesApp(
                             onSelectFilter = viewModel::selectLibraryFilter,
                             onOpenConversation = viewModel::openConversation,
                             onDeleteConversation = viewModel::deleteConversation,
-                            onStartCuratedConversation = { creator, work ->
-                                viewModel.startCuratedConversation(creator = creator, work = work)
-                            },
                             onCreateCustomConversation = viewModel::createCustomConversation,
                             onDeleteSavedReference = viewModel::deleteSavedReference,
                             onOpenAiDisclosure = viewModel::navigateToSettings,
@@ -244,8 +249,24 @@ fun MemoriesApp(
                             onClearIsbnLookupState = viewModel::clearIsbnLookupState,
                             onSaveOrUpdateNote = viewModel::saveOrUpdateNote,
                             onDismissInfoMessage = viewModel::dismissInfoMessage,
-                            onStartBookClubPreset = viewModel::startBookClubPreset,
+                            onSearchWorkAutocomplete = viewModel::searchWorkAutocomplete,
+                            onClearWorkAutocomplete = viewModel::clearWorkAutocomplete,
+                            onResearchCreator = viewModel::researchCreatorProfile,
+                            onClearCreatorResearch = viewModel::clearCreatorResearch,
+                        )
+                    }
+
+                    MemoriesDestination.BookClub -> {
+                        BookClubScreenContent(
+                            state = uiState,
+                            onOpenConversation = viewModel::openConversation,
+                            onDeleteConversation = viewModel::deleteConversation,
                             onStartBookClub = viewModel::startBookClubConversation,
+                            onOpenAiDisclosure = viewModel::navigateToSettings,
+                            modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding()),
+                            onDismissInfoMessage = viewModel::dismissInfoMessage,
+                            onSearchWorkAutocomplete = viewModel::searchWorkAutocomplete,
+                            onClearWorkAutocomplete = viewModel::clearWorkAutocomplete,
                         )
                     }
 
@@ -264,25 +285,26 @@ fun MemoriesApp(
                                 voiceInputState = uiState.voiceInputState,
                                 chatError = uiState.chatError,
                                 infoMessage = uiState.infoMessage,
-                                onBack = viewModel::navigateToLibrary,
+                                onBack = viewModel::navigateBackFromChat,
                                 onComposerTextChanged = viewModel::updateComposerText,
                                 onSendMessage = viewModel::sendMessage,
                                 onToggleAutoSpeak = viewModel::updateAutoSpeakReplies,
-                                onMicClick = {
+                                onMicPressStart = {
                                     if (!uiState.isVoiceRecognizerAvailable) {
-                                        viewModel.toggleVoiceListening(hasRecordPermission = false)
+                                        viewModel.startVoiceListening(hasRecordPermission = false)
                                     } else {
                                         val granted = ContextCompat.checkSelfPermission(
                                             context,
                                             Manifest.permission.RECORD_AUDIO,
                                         ) == PackageManager.PERMISSION_GRANTED
                                         if (granted) {
-                                            viewModel.toggleVoiceListening(hasRecordPermission = true)
+                                            viewModel.startVoiceListening(hasRecordPermission = true)
                                         } else {
                                             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         }
                                     }
                                 },
+                                onMicPressEnd = viewModel::stopVoiceListening,
                                 onDismissVoiceError = viewModel::dismissVoiceError,
                                 onUpdatePinnedReference = viewModel::updatePinnedReference,
                                 onBookmarkReference = viewModel::bookmarkActiveReference,
@@ -355,6 +377,7 @@ fun MemoriesApp(
                 }
             }
         }
+        }
     }
 }
 
@@ -362,6 +385,7 @@ fun MemoriesApp(
 internal fun MemoriesBottomBar(
     destination: MemoriesDestination,
     onSelectLibrary: () -> Unit,
+    onSelectBookClub: () -> Unit = {},
     onSelectSettings: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -408,6 +432,33 @@ internal fun MemoriesBottomBar(
                     }
                 },
                 label = { Text("Archive") },
+            )
+            val bookClubSelected = destination == MemoriesDestination.BookClub
+            NavigationBarItem(
+                selected = bookClubSelected,
+                onClick = {
+                    if (!bookClubSelected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onSelectBookClub()
+                },
+                colors = itemColors,
+                icon = {
+                    AnimatedContent(
+                        targetState = bookClubSelected,
+                        transitionSpec = {
+                            fadeIn(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick)) togetherWith
+                                fadeOut(tween(if (reducedMotion) 1 else MemoriesMotion.DurationQuick))
+                        },
+                        label = "BookClubNavIcon",
+                    ) { selected ->
+                        Icon(
+                            imageVector = if (selected) Icons.Filled.Groups else Icons.Outlined.Groups,
+                            contentDescription = null,
+                        )
+                    }
+                },
+                label = { Text("Book Club") },
             )
             val settingsSelected = destination == MemoriesDestination.Settings
             NavigationBarItem(

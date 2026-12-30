@@ -1,8 +1,6 @@
 package com.frgorp.memories.ui.screens
 
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,28 +25,22 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bookmark
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
-import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,7 +58,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -85,23 +76,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.frgorp.memories.model.AppSettings
-import com.frgorp.memories.model.BookClubPreset
 import com.frgorp.memories.model.Conversation
-import com.frgorp.memories.model.CreatorPersona
-import com.frgorp.memories.model.CuratedCatalog
-import com.frgorp.memories.model.IsbnUtils
 import com.frgorp.memories.model.LanguageCatalog
 import com.frgorp.memories.model.SavedReference
-import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
-import com.frgorp.memories.ui.BookClubSetupRequest
 import com.frgorp.memories.ui.CustomWorkRequest
 import com.frgorp.memories.ui.LibraryFilter
 import com.frgorp.memories.ui.MemoriesUiState
 import com.frgorp.memories.ui.NoteDraftRequest
-import com.frgorp.memories.ui.components.AiExtrapolationBanner
-import com.frgorp.memories.ui.components.BookClubBadge
-import com.frgorp.memories.ui.components.BookClubSetupDialog
 import com.frgorp.memories.ui.components.CompactTouchTarget
 import com.frgorp.memories.ui.components.CustomWorkDialog
 import com.frgorp.memories.ui.components.IsbnBadge
@@ -109,11 +91,10 @@ import com.frgorp.memories.ui.components.IsbnScannerSheet
 import com.frgorp.memories.ui.components.LockedVoiceChip
 import com.frgorp.memories.ui.components.NoteEditorDialog
 import com.frgorp.memories.ui.components.PerBookLanguageBadge
-import com.frgorp.memories.ui.components.PrimarySourceTagRow
 import com.frgorp.memories.ui.components.TranslatorBadge
+import com.frgorp.memories.ui.components.WorkCardTitlePreview
 import com.frgorp.memories.ui.components.WorkTypeBadge
 import com.frgorp.memories.ui.components.archivalMarginRule
-import com.frgorp.memories.ui.components.shortHistoricalFigureName
 import com.frgorp.memories.ui.theme.LocalReducedMotion
 import com.frgorp.memories.ui.theme.MemoriesMotion
 import com.frgorp.memories.ui.theme.MemoriesTextStyles
@@ -121,8 +102,10 @@ import com.frgorp.memories.ui.theme.MemoriesTheme
 import com.frgorp.memories.ui.theme.archivalPressScale
 
 /**
- * Stateless Library screen composable displaying recent Book & Movie conversations,
- * medium filter chips, curated authors & directors, saved references, and "+ New Book or Movie".
+ * Stateless Archive screen composable displaying a single clean vertical list of the user's
+ * Books and Movies with an always-visible top search bar (strictly matching author and title,
+ * never conversational content), medium filter chips, ISBN scanner, Reading & Viewing Notes,
+ * and "+ New Work".
  */
 @Composable
 fun LibraryScreenContent(
@@ -130,7 +113,6 @@ fun LibraryScreenContent(
     onSelectFilter: (LibraryFilter) -> Unit,
     onOpenConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
-    onStartCuratedConversation: (CreatorPersona, WorkContext) -> Unit,
     onCreateCustomConversation: (CustomWorkRequest) -> Unit,
     onDeleteSavedReference: (String) -> Unit,
     onOpenAiDisclosure: () -> Unit,
@@ -142,37 +124,29 @@ fun LibraryScreenContent(
     onClearIsbnLookupState: () -> Unit = {},
     onSaveOrUpdateNote: (NoteDraftRequest) -> Unit = {},
     onDismissInfoMessage: () -> Unit = {},
-    onStartBookClubPreset: (BookClubPreset) -> Unit = {},
-    onStartBookClub: (BookClubSetupRequest) -> Unit = {},
+    onSearchWorkAutocomplete: (String, WorkType) -> Unit = { _, _ -> },
+    onClearWorkAutocomplete: () -> Unit = {},
+    onResearchCreator: (String, WorkType) -> Unit = { _, _ -> },
+    onClearCreatorResearch: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var showNewWorkDialog by rememberSaveable { mutableStateOf(false) }
-    var showBookClubDialog by rememberSaveable { mutableStateOf(false) }
+    var newWorkInitialType by rememberSaveable { mutableStateOf(WorkType.BOOK) }
     var prefilledDialogIsbn by rememberSaveable { mutableStateOf("") }
-    var showIsbnSearchBar by rememberSaveable { mutableStateOf(false) }
     var showScannerSheet by rememberSaveable { mutableStateOf(false) }
     var showNoteEditorDialog by rememberSaveable { mutableStateOf(false) }
     var editingNoteId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeleteConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeleteNoteId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var lastCuratedTapKey by remember { mutableStateOf<String?>(null) }
-    var lastCuratedTapUptimeMs by remember { mutableLongStateOf(0L) }
-    val guardedStartCuratedConversation: (CreatorPersona, WorkContext) -> Unit = { creator, work ->
-        val key = "${creator.id}:${work.disambiguationKey}"
-        val now = SystemClock.uptimeMillis()
-        if (key != lastCuratedTapKey || now - lastCuratedTapUptimeMs >= 600L) {
-            lastCuratedTapKey = key
-            lastCuratedTapUptimeMs = now
-            onStartCuratedConversation(creator, work)
-        }
+    val soloConversations = remember(state.conversations) {
+        state.conversations.filterNot { it.isBookClub }
     }
-
     val editingNote = editingNoteId?.let { id ->
         state.savedReferences.firstOrNull { it.id == id }
     }
     val pendingDeleteConversation = pendingDeleteConversationId?.let { id ->
-        state.conversations.firstOrNull { it.id == id }
+        soloConversations.firstOrNull { it.id == id }
     }
     val pendingDeleteNote = pendingDeleteNoteId?.let { id ->
         state.savedReferences.firstOrNull { it.id == id }
@@ -186,6 +160,7 @@ fun LibraryScreenContent(
     LaunchedEffect(state.pendingCustomWorkPrefill?.requestToken) {
         val prefill = state.pendingCustomWorkPrefill ?: return@LaunchedEffect
         prefilledDialogIsbn = prefill.isbn
+        newWorkInitialType = WorkType.BOOK
         showNewWorkDialog = true
         onConsumeCustomWorkPrefill()
     }
@@ -195,49 +170,22 @@ fun LibraryScreenContent(
         lastInfoMessage = state.infoMessage
     }
 
-    val normalizedIsbnQuery = remember(state.libraryIsbnQuery) {
-        IsbnUtils.normalizeIsbn(state.libraryIsbnQuery)
-    }
     val rawQueryLower = remember(state.libraryIsbnQuery) {
         state.libraryIsbnQuery.trim().lowercase()
     }
-    val isSearchVisible = showIsbnSearchBar ||
-        state.libraryFilter == LibraryFilter.BOOKS ||
-        state.libraryIsbnQuery.isNotBlank()
 
-    val filteredConversations = remember(state.conversations, state.libraryFilter, rawQueryLower, normalizedIsbnQuery) {
-        state.conversations.filter { conv ->
+    val allDialogueCount = soloConversations.size
+    val bookDialogueCount = remember(soloConversations) {
+        soloConversations.count { it.work.workType == WorkType.BOOK }
+    }
+    val movieDialogueCount = remember(soloConversations) {
+        soloConversations.count { it.work.workType == WorkType.MOVIE }
+    }
+
+    val filteredConversations = remember(soloConversations, state.libraryFilter, rawQueryLower) {
+        soloConversations.filter { conv ->
             state.libraryFilter.matches(conv.work.workType) &&
-                matchesConversationSearch(conv, rawQueryLower, normalizedIsbnQuery)
-        }
-    }
-
-    val curatedList = remember(state.libraryFilter, rawQueryLower, normalizedIsbnQuery) {
-        val base = when (state.libraryFilter) {
-            LibraryFilter.ALL -> buildInterleavedCuratedCatalog()
-            LibraryFilter.BOOKS -> CuratedCatalog.authors
-            LibraryFilter.MOVIES -> CuratedCatalog.directors
-        }
-        if (rawQueryLower.isEmpty()) {
-            base
-        } else {
-            base.filter { creator ->
-                creator.defaultWorks.any { work ->
-                    matchesSearch(creator, work, rawQueryLower, normalizedIsbnQuery)
-                }
-            }
-        }
-    }
-
-    val isbnBookGroups = remember(state.libraryFilter, rawQueryLower, normalizedIsbnQuery) {
-        if (state.libraryFilter == LibraryFilter.BOOKS || normalizedIsbnQuery.length >= 4) {
-            CuratedCatalog.booksOrganizedByIsbn().filter { group ->
-                rawQueryLower.isEmpty() || group.editions.any { entry ->
-                    matchesSearch(entry.creator, entry.work, rawQueryLower, normalizedIsbnQuery)
-                }
-            }
-        } else {
-            emptyList()
+                matchesAuthorOrTitle(conv, rawQueryLower)
         }
     }
 
@@ -245,13 +193,7 @@ fun LibraryScreenContent(
         state.savedReferences.filter { state.libraryFilter.matches(it.workType) }
     }
 
-    val isEmptySearchResult = rawQueryLower.isNotEmpty() &&
-        filteredConversations.isEmpty() &&
-        if (state.libraryFilter == LibraryFilter.BOOKS) {
-            isbnBookGroups.isEmpty()
-        } else {
-            curatedList.isEmpty()
-        }
+    val isEmptySearchResult = rawQueryLower.isNotEmpty() && filteredConversations.isEmpty()
 
     LazyColumn(
         state = listState,
@@ -266,26 +208,8 @@ fun LibraryScreenContent(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Editorial Masthead + Collapsible ISBN / Edition Search Bar (avoids extra spacing when collapsed)
+        // Editorial Masthead + Always-Visible Top Author/Title Search Bar
         item(key = "header") {
-            val searchButtonBg by animateColorAsState(
-                targetValue = if (isSearchVisible) {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                } else {
-                    MaterialTheme.colorScheme.background
-                },
-                animationSpec = MemoriesMotion.colorSpec(reducedMotion),
-                label = "SearchToggleBg",
-            )
-            val searchButtonTint by animateColorAsState(
-                targetValue = if (isSearchVisible) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                animationSpec = MemoriesMotion.colorSpec(reducedMotion),
-                label = "SearchToggleTint",
-            )
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "ARCHIVAL STUDY · SCREENING ROOM",
@@ -310,7 +234,7 @@ fun LibraryScreenContent(
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         IconButton(
                             onClick = {
@@ -335,32 +259,15 @@ fun LibraryScreenContent(
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showIsbnSearchBar = !showIsbnSearchBar
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = searchButtonBg,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Search,
-                                        contentDescription = "Search by ISBN, title, or translator",
-                                        tint = searchButtonTint,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
                         FilledTonalButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 prefilledDialogIsbn = ""
+                                newWorkInitialType = if (state.libraryFilter == LibraryFilter.MOVIES) {
+                                    WorkType.MOVIE
+                                } else {
+                                    WorkType.BOOK
+                                }
                                 onClearIsbnLookupState()
                                 showNewWorkDialog = true
                             },
@@ -421,78 +328,55 @@ fun LibraryScreenContent(
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = isSearchVisible,
-                    enter = MemoriesMotion.enterFadeExpand(reducedMotion),
-                    exit = MemoriesMotion.exitFadeShrink(reducedMotion),
-                ) {
-                    OutlinedTextField(
-                        value = state.libraryIsbnQuery,
-                        onValueChange = onUpdateIsbnQuery,
-                        placeholder = {
-                            Text(
-                                text = "Search ISBN, book, translator, or director…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        trailingIcon = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                // Always-visible search bar at the top (matches author & title ONLY)
+                OutlinedTextField(
+                    value = state.libraryIsbnQuery,
+                    onValueChange = onUpdateIsbnQuery,
+                    placeholder = {
+                        Text(
+                            text = "Search by author or title…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    trailingIcon = if (state.libraryIsbnQuery.isNotBlank()) {
+                        {
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onUpdateIsbnQuery("")
+                                },
+                                modifier = Modifier.size(48.dp),
                             ) {
-                                if (state.libraryIsbnQuery.isNotBlank()) {
-                                    IconButton(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onUpdateIsbnQuery("")
-                                        },
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = "Clear search",
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showScannerSheet = true
-                                    },
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.QrCodeScanner,
-                                        contentDescription = "Scan book ISBN",
-                                        tint = extended.voiceBrass,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Clear search",
+                                    modifier = Modifier.size(16.dp),
+                                )
                             }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp),
-                    )
-                }
+                        }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                )
             }
         }
 
-        // Filter Chips: All / Books / Movies
+        // Filter Chips: All / Books / Movies (reflecting the user's own archive)
         item(key = "filters") {
-            val extended = MemoriesTheme.extendedColors
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -504,7 +388,7 @@ fun LibraryScreenContent(
                         if (!allSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelectFilter(LibraryFilter.ALL)
                     },
-                    label = { Text("All (${CuratedCatalog.allCreators.size})") },
+                    label = { Text(if (allDialogueCount > 0) "All ($allDialogueCount)" else "All") },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         selectedLabelColor = MaterialTheme.colorScheme.onSurface,
@@ -524,7 +408,7 @@ fun LibraryScreenContent(
                         if (!booksSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelectFilter(LibraryFilter.BOOKS)
                     },
-                    label = { Text("Books (${CuratedCatalog.authors.size})") },
+                    label = { Text(if (bookDialogueCount > 0) "Books ($bookDialogueCount)" else "Books") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.AutoStories,
@@ -553,7 +437,7 @@ fun LibraryScreenContent(
                         if (!moviesSelected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelectFilter(LibraryFilter.MOVIES)
                     },
-                    label = { Text("Movies (${CuratedCatalog.directors.size})") },
+                    label = { Text(if (movieDialogueCount > 0) "Movies ($movieDialogueCount)" else "Movies") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.Movie,
@@ -578,61 +462,41 @@ fun LibraryScreenContent(
             }
         }
 
-        // Editorial Book Club Salon Entry Banner (zero new tabs, uncrowded at 411dp & 360dp)
-        item(key = "book_club_entry") {
-            BookClubSalonEntryCard(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showBookClubDialog = true
-                },
-            )
-        }
-
-        // Subtle AI Primary-Source Extrapolation Banner
-        item(key = "disclaimer") {
-            AiExtrapolationBanner(
-                compact = false,
-                onOpenDisclosure = onOpenAiDisclosure,
-            )
-        }
-
-        // Recent Conversations Section (horizontal archival desk strip)
+        // Single Vertical List of Books & Movies (no horizontal recents strip, no bulky disclaimer)
         if (filteredConversations.isNotEmpty()) {
-            item(key = "recent_header") {
+            item(key = "dialogues_header") {
+                val overline = when (state.libraryFilter) {
+                    LibraryFilter.BOOKS -> "ORGANIZED BY ISBN"
+                    LibraryFilter.MOVIES -> "SCREENING ROOM"
+                    LibraryFilter.ALL -> "YOUR ARCHIVE"
+                }
+                val title = when (state.libraryFilter) {
+                    LibraryFilter.BOOKS -> "Your Books"
+                    LibraryFilter.MOVIES -> "Your Films"
+                    LibraryFilter.ALL -> "Your Books & Movies"
+                }
                 SectionHeading(
-                    overline = "CONTINUE",
-                    title = "Recent Dialogues",
+                    overline = overline,
+                    title = title,
                     trailingText = "${filteredConversations.size} active",
                     modifier = Modifier.animateItem(),
                 )
             }
-            item(key = "recent_strip") {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+            items(
+                items = filteredConversations,
+                key = { "conv_${it.id}" },
+            ) { conversation ->
+                ArchiveWorkCard(
+                    conversation = conversation,
+                    settings = state.settings,
+                    onClick = { onOpenConversation(conversation.id) },
+                    onDelete = { pendingDeleteConversationId = conversation.id },
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateItem(),
-                ) {
-                    items(
-                        items = filteredConversations,
-                        key = { "conv_${it.id}" },
-                    ) { conversation ->
-                        RecentConversationCard(
-                            conversation = conversation,
-                            settings = state.settings,
-                            onClick = { onOpenConversation(conversation.id) },
-                            onDelete = { pendingDeleteConversationId = conversation.id },
-                            modifier = Modifier
-                                .width(296.dp)
-                                .animateItem(),
-                        )
-                    }
-                }
+                )
             }
-        }
-
-        // Empty search state when an ISBN / title / translator query matches 0 works
-        if (isEmptySearchResult) {
+        } else if (isEmptySearchResult) {
             item(key = "empty_search") {
                 EmptyArchiveSearchCard(
                     query = state.libraryIsbnQuery.trim(),
@@ -640,55 +504,34 @@ fun LibraryScreenContent(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onUpdateIsbnQuery("")
                     },
-                    onCreateNewWork = { showNewWorkDialog = true },
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        } else if (state.libraryFilter == LibraryFilter.BOOKS) {
-            item(key = "isbn_books_header") {
-                SectionHeading(
-                    overline = "ORGANIZED BY ISBN",
-                    title = "Book Editions by ISBN",
-                    trailingText = "${isbnBookGroups.size} editions",
-                    modifier = Modifier.animateItem(),
-                )
-            }
-            items(
-                items = isbnBookGroups,
-                key = { "isbn_${it.disambiguationKey}" },
-            ) { group ->
-                val entry = group.editions.first()
-                IsbnEditionCard(
-                    creator = entry.creator,
-                    work = entry.work,
-                    settings = state.settings,
-                    onClick = { guardedStartCuratedConversation(entry.creator, entry.work) },
+                    onCreateNewWork = {
+                        prefilledDialogIsbn = ""
+                        newWorkInitialType = if (state.libraryFilter == LibraryFilter.MOVIES) {
+                            WorkType.MOVIE
+                        } else {
+                            WorkType.BOOK
+                        }
+                        onClearIsbnLookupState()
+                        showNewWorkDialog = true
+                    },
                     modifier = Modifier.animateItem(),
                 )
             }
         } else {
-            item(key = "curated_header") {
-                val sectionTitle = when (state.libraryFilter) {
-                    LibraryFilter.ALL -> "Curated Books & Movies"
-                    LibraryFilter.BOOKS -> "Book Editions by ISBN"
-                    LibraryFilter.MOVIES -> "Curated Film Directors"
-                }
-                SectionHeading(
-                    overline = "PRIMARY-SOURCE ARCHIVE · ISBN EDITIONS",
-                    title = sectionTitle,
-                    trailingText = "${curatedList.size} creators",
-                    modifier = Modifier.animateItem(),
-                )
-            }
-
-            items(
-                items = curatedList,
-                key = { "curated_${it.id}" },
-            ) { creator ->
-                CuratedCreatorCard(
-                    creator = creator,
-                    settings = state.settings,
-                    onStartWork = { work -> guardedStartCuratedConversation(creator, work) },
+            item(key = "empty_archive") {
+                EmptyArchiveCard(
+                    filter = state.libraryFilter,
+                    onAddNewWork = { workType ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        prefilledDialogIsbn = ""
+                        newWorkInitialType = workType
+                        onClearIsbnLookupState()
+                        showNewWorkDialog = true
+                    },
+                    onScanIsbn = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showScannerSheet = true
+                    },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -815,17 +658,28 @@ fun LibraryScreenContent(
                 showNewWorkDialog = false
                 prefilledDialogIsbn = ""
                 onClearIsbnLookupState()
+                onClearWorkAutocomplete()
+                onClearCreatorResearch()
             },
             onCreate = { request ->
                 showNewWorkDialog = false
                 prefilledDialogIsbn = ""
                 onClearIsbnLookupState()
+                onClearWorkAutocomplete()
+                onClearCreatorResearch()
                 onCreateCustomConversation(request)
             },
+            initialWorkType = newWorkInitialType,
             initialIsbn = prefilledDialogIsbn,
             isbnLookupState = state.isbnLookupState,
             onLookupIsbn = onLookupIsbn,
             onClearLookup = onClearIsbnLookupState,
+            autocompleteSuggestions = state.workAutocompleteSuggestions,
+            isSearchingAutocomplete = state.isSearchingWorkAutocomplete,
+            onSearchAutocomplete = onSearchWorkAutocomplete,
+            onClearAutocomplete = onClearWorkAutocomplete,
+            creatorResearchState = state.creatorResearchState,
+            onResearchCreator = onResearchCreator,
         )
     }
 
@@ -863,7 +717,7 @@ fun LibraryScreenContent(
             },
             text = {
                 Text(
-                    text = "Remove “${convToDelete.title.ifBlank { convToDelete.work.title }}” and its cached audio from your archive? This action cannot be undone.",
+                    text = "Remove “${convToDelete.work.title.ifBlank { convToDelete.title }}” and its cached audio from your archive? This action cannot be undone.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -944,105 +798,131 @@ fun LibraryScreenContent(
             },
             onEnterManually = {
                 showScannerSheet = false
-                showIsbnSearchBar = true
+                prefilledDialogIsbn = ""
+                newWorkInitialType = WorkType.BOOK
+                showNewWorkDialog = true
             },
             onDismiss = { showScannerSheet = false },
         )
     }
-
-    if (showBookClubDialog) {
-        BookClubSetupDialog(
-            onDismiss = { showBookClubDialog = false },
-            onStartPreset = { preset ->
-                showBookClubDialog = false
-                onStartBookClubPreset(preset)
-            },
-            onStartCustomClub = { request ->
-                showBookClubDialog = false
-                onStartBookClub(request)
-            },
-        )
-    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BookClubSalonEntryCard(
-    onClick: () -> Unit,
+private fun EmptyArchiveCard(
+    filter: LibraryFilter,
+    onAddNewWork: (WorkType) -> Unit,
+    onScanIsbn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val extended = MemoriesTheme.extendedColors
-    val interactionSource = remember { MutableInteractionSource() }
+    val icon = when (filter) {
+        LibraryFilter.MOVIES -> Icons.Outlined.Movie
+        LibraryFilter.BOOKS, LibraryFilter.ALL -> Icons.Outlined.AutoStories
+    }
+    val accent = when (filter) {
+        LibraryFilter.MOVIES -> extended.movieAccent
+        LibraryFilter.BOOKS -> extended.bookAccent
+        LibraryFilter.ALL -> extended.voiceBrass
+    }
+    val title = when (filter) {
+        LibraryFilter.BOOKS -> "No books in your archive yet"
+        LibraryFilter.MOVIES -> "No films in your archive yet"
+        LibraryFilter.ALL -> "Your archive is empty"
+    }
+    val body = when (filter) {
+        LibraryFilter.BOOKS ->
+            "Scan a book's ISBN barcode or add any edition to converse with its author and translator."
+        LibraryFilter.MOVIES ->
+            "Add any film to discuss scenes, framing, editing, and director's primary-source remarks."
+        LibraryFilter.ALL ->
+            "Scan a book's ISBN barcode or add any book or film to start a primary-source conversation with its creator."
+    }
+
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .archivalPressScale(interactionSource)
-            .clip(RoundedCornerShape(13.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = androidx.compose.foundation.LocalIndication.current,
-                onClick = onClick,
-            ),
-        shape = RoundedCornerShape(13.dp),
-        color = extended.voiceBrassContainer.copy(alpha = 0.52f),
-        border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .archivalMarginRule(color = extended.voiceBrass, insetVertical = 8.dp)
-                .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .archivalMarginRule(color = accent, insetVertical = 12.dp)
+                .padding(start = 18.dp, end = 16.dp, top = 18.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Groups,
-                contentDescription = null,
-                tint = extended.voiceBrass,
-                modifier = Modifier.size(20.dp),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+            Surface(
+                shape = CircleShape,
+                color = extended.disclaimerContainer,
+                border = BorderStroke(0.75.dp, extended.disclaimerBorder),
             ) {
-                Text(
-                    text = "Historical Figures Book Club",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = extended.onVoiceBrassContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "Seat 2–3 thinkers · distinct locked voices",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .size(22.dp),
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                border = BorderStroke(0.75.dp, extended.voiceBrassBorder),
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = "Book Club",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extended.onVoiceBrassContainer,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                        contentDescription = null,
-                        tint = extended.voiceBrass,
-                        modifier = Modifier.size(13.dp),
-                    )
+                if (filter == LibraryFilter.MOVIES) {
+                    FilledTonalButton(
+                        onClick = { onAddNewWork(WorkType.MOVIE) },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = extended.movieContainer,
+                            contentColor = extended.onMovieContainer,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Film")
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = { onAddNewWork(WorkType.BOOK) },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (filter == LibraryFilter.BOOKS) "Add Book" else "New Work")
+                    }
+                    OutlinedButton(onClick = onScanIsbn) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Scan ISBN")
+                    }
                 }
             }
         }
@@ -1091,7 +971,7 @@ private fun EmptyArchiveSearchCard(
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                text = "No curated or recent book, ISBN, translator, or film matched “$query”. Clear the filter or add any custom work.",
+                text = "No book or film in your archive matched author or title “$query”. Clear the search or add a new work.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1153,7 +1033,7 @@ private fun SectionHeading(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RecentConversationCard(
+private fun ArchiveWorkCard(
     conversation: Conversation,
     settings: AppSettings,
     onClick: () -> Unit,
@@ -1162,12 +1042,7 @@ private fun RecentConversationCard(
 ) {
     val extended = MemoriesTheme.extendedColors
     val isBook = conversation.work.workType == WorkType.BOOK
-    val isBookClub = conversation.isBookClub
-    val accent = when {
-        isBookClub -> extended.voiceBrass
-        isBook -> extended.bookAccent
-        else -> extended.movieAccent
-    }
+    val accent = if (isBook) extended.bookAccent else extended.movieAccent
     val interactionSource = remember { MutableInteractionSource() }
     val resolvedLanguage = remember(
         conversation.work,
@@ -1184,17 +1059,9 @@ private fun RecentConversationCard(
     }
     val lastMessage = conversation.messages.lastOrNull()
     val preview = when {
-        lastMessage != null -> {
-            if (isBookClub && lastMessage.speakerDisplayName.isNotBlank()) {
-                "${shortHistoricalFigureName(lastMessage.speakerDisplayName)}: ${lastMessage.text}"
-            } else {
-                lastMessage.text
-            }
-        }
+        lastMessage != null -> lastMessage.text
         conversation.work.activeReference?.isEmpty == false ->
             "Pinned: ${conversation.work.activeReference.excerptOrPlotline}"
-        isBookClub ->
-            "Seated: ${conversation.clubParticipants.joinToString(", ") { it.name }}"
         else -> "Grounded in ${conversation.creator.primarySources.firstOrNull() ?: conversation.work.title}"
     }
     val pinnedLocation = conversation.work.activeReference
@@ -1202,10 +1069,11 @@ private fun RecentConversationCard(
         ?.formattedLocation()
         .orEmpty()
 
+    val cardSurfaceColor = MaterialTheme.colorScheme.surface
     Surface(
         modifier = modifier
             .archivalPressScale(interactionSource)
-            .heightIn(min = 126.dp)
+            .heightIn(min = 112.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interactionSource,
@@ -1213,10 +1081,17 @@ private fun RecentConversationCard(
                 onClick = onClick,
             ),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.75.dp, if (isBookClub) extended.voiceBrassBorder else MaterialTheme.colorScheme.outlineVariant),
+        color = cardSurfaceColor,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
+            WorkCardTitlePreview(
+                work = conversation.work,
+                surfaceColor = cardSurfaceColor,
+                modifier = Modifier
+                    .matchParentSize()
+                    .align(Alignment.CenterEnd),
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1231,96 +1106,37 @@ private fun RecentConversationCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (isBookClub) {
-                        BookClubBadge(participantCount = conversation.clubParticipants.size)
-                        WorkTypeBadge(workType = conversation.work.workType)
-                    } else {
-                        WorkTypeBadge(workType = conversation.work.workType)
-                        LockedVoiceChip(voiceProfile = conversation.lockedVoiceProfile)
-                    }
+                    WorkTypeBadge(workType = conversation.work.workType)
+                    LockedVoiceChip(voiceProfile = conversation.lockedVoiceProfile)
                 }
-                if (isBookClub) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = conversation.title.ifBlank { "Book Club" },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = conversation.clubParticipants.joinToString(" · ") { shortHistoricalFigureName(it.name) },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = extended.voiceBrass,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                } else {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(
-                            text = conversation.creator.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "·",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = conversation.work.title,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontStyle = FontStyle.Italic,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 36.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = conversation.work.title.ifBlank { conversation.title },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = conversation.creator.name,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                if (!isBookClub && (conversation.work.isTranslation || conversation.work.formattedIsbn.isNotBlank() || resolvedLanguage.isBookOverride)) {
+                if (conversation.work.isTranslation || conversation.work.formattedIsbn.isNotBlank() || resolvedLanguage.isBookOverride) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (conversation.work.isTranslation) {
                             TranslatorBadge(translatorName = conversation.work.translatorName)
-                        }
-                        if (conversation.work.formattedIsbn.isNotBlank()) {
-                            IsbnBadge(isbn = conversation.work.isbn)
-                        }
-                        if (resolvedLanguage.isBookOverride) {
-                            PerBookLanguageBadge(resolvedLanguage = resolvedLanguage)
-                        }
-                    }
-                } else if (isBookClub && (conversation.work.title.isNotBlank() || conversation.work.formattedIsbn.isNotBlank() || resolvedLanguage.isBookOverride)) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (!conversation.title.contains(conversation.work.title, ignoreCase = true)) {
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = if (isBook) extended.bookContainer.copy(alpha = 0.65f) else extended.movieContainer.copy(alpha = 0.65f),
-                                border = BorderStroke(0.75.dp, if (isBook) extended.bookBorder else extended.movieBorder),
-                            ) {
-                                Text(
-                                    text = conversation.work.title,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
-                                    color = if (isBook) extended.onBookContainer else extended.onMovieContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
                         }
                         if (conversation.work.formattedIsbn.isNotBlank()) {
                             IsbnBadge(isbn = conversation.work.isbn)
@@ -1372,246 +1188,20 @@ private fun RecentConversationCard(
                     .align(Alignment.TopEnd)
                     .size(48.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = "Delete conversation",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CuratedCreatorCard(
-    creator: CreatorPersona,
-    settings: AppSettings,
-    onStartWork: (WorkContext) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val extended = MemoriesTheme.extendedColors
-    val isBook = creator.workType == WorkType.BOOK
-    val accent = if (isBook) extended.bookAccent else extended.movieAccent
-    val primaryWork = creator.defaultWorks.firstOrNull() ?: return
-    val interactionSource = remember { MutableInteractionSource() }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .archivalPressScale(interactionSource)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = androidx.compose.foundation.LocalIndication.current,
-                onClick = { onStartWork(primaryWork) },
-            ),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .archivalMarginRule(color = accent, insetVertical = 10.dp)
-                .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            // Top metadata bar: Medium Badge + Lifespan + Default Voice Chip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                WorkTypeBadge(
-                    workType = creator.workType,
-                    showCreatorRole = true,
-                )
-                Text(
-                    text = creator.lifespan,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                LockedVoiceChip(voiceProfile = creator.defaultVoiceProfile)
-            }
-
-            // Creator & Featured Work Title on one crisp editorial line
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = creator.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "·",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = buildString {
-                        append(primaryWork.title)
-                        if (primaryWork.yearOrEra.isNotBlank()) {
-                            append(" (${primaryWork.yearOrEra})")
-                        }
-                    },
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontStyle = FontStyle.Italic,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // Book ISBN Editions selector (disambiguates translations like Hays vs. Hard by ISBN)
-            if (isBook && creator.defaultWorks.any { it.formattedIsbn.isNotBlank() }) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    creator.defaultWorks.forEach { edition ->
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .clickable { onStartWork(edition) },
-                            shape = RoundedCornerShape(9.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 9.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (edition.isTranslation) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Translate,
-                                        contentDescription = null,
-                                        tint = extended.translatorAccent,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                                Text(
-                                    text = buildString {
-                                        if (edition.title != primaryWork.title) {
-                                            append("${edition.title} · ")
-                                        }
-                                        if (edition.isTranslation) {
-                                            append("Tr. ${edition.translatorName}")
-                                        } else if (edition.editionLabel.isNotBlank()) {
-                                            append(edition.editionLabel)
-                                        } else {
-                                            append("Original English")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (edition.isTranslation) {
-                                        extended.translatorAccent
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (edition.formattedIsbn.isNotBlank()) {
-                                    Text(
-                                        text = "ISBN ${edition.formattedIsbn}",
-                                        style = MemoriesTextStyles.monoMetadata,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                    )
-                                }
-                                if (settings.perBookLanguageOverrides.containsKey(edition.disambiguationKey)) {
-                                    val editionLang = remember(edition, creator, settings) {
-                                        LanguageCatalog.resolveResponseLanguage(
-                                            work = edition,
-                                            creator = creator,
-                                            settings = settings,
-                                        )
-                                    }
-                                    PerBookLanguageBadge(resolvedLanguage = editionLang)
-                                }
-                                Icon(
-                                    imageVector = Icons.Outlined.ChevronRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                // Primary-source tags for Movies (and books without ISBN metadata)
-                PrimarySourceTagRow(
-                    sources = creator.primarySources,
-                    maxItems = 2,
-                )
-            }
-
-            // Voice cadence footer + secondary works/enter arrow
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                Surface(
+                    shape = CircleShape,
+                    color = cardSurfaceColor.copy(alpha = 0.80f),
+                    modifier = Modifier.size(30.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.RecordVoiceOver,
-                        contentDescription = null,
-                        tint = extended.voiceBrass,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = creator.defaultVoiceProfile.accentLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!isBook && creator.defaultWorks.size > 1) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    val secondWork = creator.defaultWorks[1]
-                    CompactTouchTarget(onClick = { onStartWork(secondWork) }) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = extended.movieContainer,
-                        ) {
-                            Text(
-                                text = "+ ${secondWork.title}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = extended.onMovieContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete conversation",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                    contentDescription = "Start dialogue",
-                    tint = accent,
-                    modifier = Modifier.size(16.dp),
-                )
             }
         }
     }
@@ -1739,180 +1329,16 @@ private fun SavedReferenceCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun IsbnEditionCard(
-    creator: CreatorPersona,
-    work: WorkContext,
-    settings: AppSettings,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val extended = MemoriesTheme.extendedColors
-    val interactionSource = remember { MutableInteractionSource() }
-    val workResolvedLang = remember(work, creator, settings) {
-        LanguageCatalog.resolveResponseLanguage(
-            work = work,
-            creator = creator,
-            settings = settings,
-        )
-    }
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .archivalPressScale(interactionSource)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = androidx.compose.foundation.LocalIndication.current,
-                onClick = onClick,
-            ),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .archivalMarginRule(color = extended.bookAccent, insetVertical = 10.dp)
-                .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (work.formattedIsbn.isNotBlank()) {
-                        IsbnBadge(isbn = work.isbn)
-                    }
-                    if (work.isTranslation) {
-                        TranslatorBadge(translatorName = work.translatorName)
-                    }
-                    if (workResolvedLang.isBookOverride) {
-                        PerBookLanguageBadge(resolvedLanguage = workResolvedLang)
-                    }
-                }
-                LockedVoiceChip(voiceProfile = creator.defaultVoiceProfile)
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = work.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "·",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = creator.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = extended.bookAccent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
-            val metaLine = listOf(
-                work.editionLabel,
-                work.originalLanguage.takeIf { it.isNotBlank() }?.let { "Original: $it" }.orEmpty(),
-            ).filter { it.isNotBlank() }.joinToString(" · ")
-            if (metaLine.isNotEmpty()) {
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (work.translatorNotes.isNotBlank()) {
-                Text(
-                    text = work.translatorNotes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-private fun matchesConversationSearch(
+/**
+ * Matches Archive items strictly by author/director name and work title (never conversational content).
+ */
+private fun matchesAuthorOrTitle(
     conversation: Conversation,
     rawQueryLower: String,
-    normalizedIsbnQuery: String,
-): Boolean {
-    if (matchesSearch(conversation.creator, conversation.work, rawQueryLower, normalizedIsbnQuery)) {
-        return true
-    }
-    if (conversation.title.lowercase().contains(rawQueryLower)) return true
-    if (conversation.isBookClub) {
-        if ("book club".contains(rawQueryLower) || "salon".contains(rawQueryLower)) return true
-        if (conversation.clubParticipants.any { it.name.lowercase().contains(rawQueryLower) }) return true
-    }
-    return false
-}
-
-private fun matchesSearch(
-    creator: CreatorPersona,
-    work: WorkContext,
-    rawQueryLower: String,
-    normalizedIsbnQuery: String,
 ): Boolean {
     if (rawQueryLower.isEmpty()) return true
-    if (normalizedIsbnQuery.isNotEmpty() && work.normalizedIsbn.contains(normalizedIsbnQuery)) {
-        return true
-    }
-    return creator.name.lowercase().contains(rawQueryLower) ||
-        work.title.lowercase().contains(rawQueryLower) ||
-        work.translatorName.lowercase().contains(rawQueryLower) ||
-        work.editionLabel.lowercase().contains(rawQueryLower) ||
-        work.originalLanguage.lowercase().contains(rawQueryLower)
-}
-
-/**
- * Interleaves flagship curated Book authors and Movie directors in the `All` view so both
- * mediums are showcased side-by-side right above the fold (Marcus Aurelius, Kurosawa, Tarkovsky…).
- */
-private fun buildInterleavedCuratedCatalog(): List<CreatorPersona> {
-    val result = mutableListOf<CreatorPersona>()
-    val preferredFirstIds = listOf(
-        "marcus-aurelius",
-        "akira-kurosawa",
-        "lu-xun",
-        "andrei-tarkovsky",
-        "jane-austen",
-        "alfred-hitchcock",
-        "mary-shelley",
-        "christopher-nolan",
-        "seneca-the-younger",
-        "ingmar-bergman",
-        "murasaki-shikibu",
-        "fyodor-dostoevsky",
-    )
-    val byId = CuratedCatalog.allCreators.associateBy { it.id }
-    for (id in preferredFirstIds) {
-        byId[id]?.let { result.add(it) }
-    }
-    for (creator in CuratedCatalog.allCreators) {
-        if (result.none { it.id == creator.id }) {
-            result.add(creator)
-        }
-    }
-    return result
+    return conversation.creator.name.lowercase().contains(rawQueryLower) ||
+        conversation.work.creatorName.lowercase().contains(rawQueryLower) ||
+        conversation.work.title.lowercase().contains(rawQueryLower) ||
+        conversation.work.originalTitle.lowercase().contains(rawQueryLower)
 }

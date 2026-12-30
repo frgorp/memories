@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.AppSettings
@@ -98,7 +99,6 @@ class ReadmeScreenshotTest {
                         onSelectFilter = {},
                         onOpenConversation = {},
                         onDeleteConversation = {},
-                        onStartCuratedConversation = { _, _ -> },
                         onCreateCustomConversation = {},
                         onDeleteSavedReference = {},
                         onOpenAiDisclosure = {},
@@ -110,9 +110,13 @@ class ReadmeScreenshotTest {
 
         composeTestRule.onNodeWithText("Memories").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Scan book ISBN").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Book Club · 3").assertIsDisplayed()
-        composeTestRule.onNodeWithText("AI Primary-Source Extrapolation").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Search by author or title…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Book Club").assertIsDisplayed()
+        assertTrue(
+            composeTestRule.onAllNodesWithText("AI Primary-Source Extrapolation")
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        composeTestRule.onNodeWithText("Your Books & Movies").assertIsDisplayed()
         assertTrue(
             composeTestRule.onAllNodesWithText("Marcus Aurelius", substring = true)
                 .fetchSemanticsNodes().isNotEmpty(),
@@ -126,8 +130,8 @@ class ReadmeScreenshotTest {
                 .fetchSemanticsNodes().isNotEmpty(),
         )
         assertTrue(
-            composeTestRule.onAllNodesWithText(IsbnUtils.formatIsbnDisplay("9780199573202"), substring = true)
-                .fetchSemanticsNodes().isNotEmpty(),
+            composeTestRule.onAllNodesWithText("Curated Books & Movies")
+                .fetchSemanticsNodes().isEmpty(),
         )
 
         recordIfRequested("../docs/screenshots/01_library_books_movies.png")
@@ -405,7 +409,7 @@ class ReadmeScreenshotTest {
     )
 
     private fun buildMarcusAureliusConversation(): Conversation {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val work = marcus.defaultWorks.first { it.translatorName.contains("Hays") }
         val pinnedPassage = ContextReference(
             workType = WorkType.BOOK,
@@ -480,7 +484,7 @@ class ReadmeScreenshotTest {
     }
 
     private fun buildAkiraKurosawaConversation(): Conversation {
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val work = kurosawa.defaultWorks.first()
         val pinnedScene = ContextReference(
             workType = WorkType.MOVIE,
@@ -539,10 +543,10 @@ class ReadmeScreenshotTest {
     }
 
     private fun buildStoicismBookClubConversation(): Conversation {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
-        val work = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
+        val work = TestFixtures.findWorkById("meditations-hays")!!
         val participants = listOf(marcus, seneca, dostoevsky)
         val previewSettings = defaultPreviewSettings()
         val lockedVoices = CuratedCatalog.resolveClubVoiceProfiles(

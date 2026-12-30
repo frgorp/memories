@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.gemini
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.CreatorPersona
@@ -20,7 +21,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun bookSystemPromptEnforcesPrimarySourcesAndBansForumsAndSecondaryCommentary() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
 
         val prompt = builder.buildSystemPrompt(
@@ -59,7 +60,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun movieSystemPromptGroundsInFilmCraftDirectorMaterialsAndHonorsAmbiguity() {
-        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val tarkovsky = TestFixtures.findById("andrei-tarkovsky")!!
         val stalker = tarkovsky.defaultWorks.first()
 
         val prompt = builder.buildSystemPrompt(
@@ -94,7 +95,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun nonStrictModeStillForbidsForumsAndFanTheories() {
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val rashomon = kurosawa.defaultWorks.first()
 
         val prompt = builder.buildSystemPrompt(
@@ -111,7 +112,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun bookPromptForbidsInventedInterpretationsAndRequiresStatingOpenReaderInterpretationInBothModes() {
-        val shelley = CuratedCatalog.findById("mary-shelley")!!
+        val shelley = TestFixtures.findById("mary-shelley")!!
         val frankenstein = shelley.defaultWorks.first()
 
         val prompts = listOf(
@@ -156,7 +157,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun moviePromptForbidsInventedInterpretationsAndRequiresStatingOpenViewerInterpretationInBothModes() {
-        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val tarkovsky = TestFixtures.findById("andrei-tarkovsky")!!
         val stalker = tarkovsky.defaultWorks.first()
 
         val prompts = listOf(
@@ -249,7 +250,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun authorPromptOnTranslatedBookExtrapolatesFromOriginalTextAndAllowsMultiTranslationTriangulation() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val haysEdition = marcus.defaultWorks.first { it.id == "meditations-hays" }
 
         val prompt = builder.buildSystemPrompt(
@@ -271,7 +272,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun translatorPromptScopesStrictlyToOwnIsbnEditionForDistinctMeditationsEditions() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val haysEdition = marcus.defaultWorks.first { it.id == "meditations-hays" }
         val hardEdition = marcus.defaultWorks.first { it.id == "meditations-hard" }
 
@@ -321,7 +322,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun translatorPerspectiveFallsBackCleanlyToCreatorForNonTranslatedBooksAndMovies() {
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val austen = TestFixtures.findById("jane-austen")!!
         val pride = austen.defaultWorks.first()
         assertFalse(pride.isTranslation)
 
@@ -336,7 +337,7 @@ class PrimarySourcePromptBuilderTest {
         assertFalse(austenPrompt.contains("STRICT SINGLE-EDITION / ISBN SCOPE"))
         assertFalse(austenPrompt.contains("MULTI-TRANSLATION TRIANGULATION"))
 
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val rashomon = kurosawa.defaultWorks.first()
         val kurosawaPrompt = builder.buildSystemPrompt(
             creator = kurosawa,
@@ -351,7 +352,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun pinnedBookPassageIncludesEditionIsbnAndTranslationMetadataWhenPresent() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val haysEdition = marcus.defaultWorks.first { it.id == "meditations-hays" }
         val passage = ContextReference(
             workType = WorkType.BOOK,
@@ -372,7 +373,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun formatsPinnedBookPassageAndMovieSceneReferences() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val passage = ContextReference(
             workType = WorkType.BOOK,
@@ -395,7 +396,7 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(formattedBook.contains("Struggling with anxiety at work"))
         assertTrue(formattedBook.contains("How do you practice this retreat"))
 
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val rashomon = kurosawa.defaultWorks.first()
         val scene = ContextReference(
             workType = WorkType.MOVIE,
@@ -442,7 +443,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun crossLanguageExplanationPromptForChineseBookExplainsInEnglishAndCitesOriginalTerms() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val resolvedEnglish = LanguageCatalog.resolveResponseLanguage(
             work = ahQ,
@@ -472,7 +473,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun nativeWorkLanguagePromptForChineseBookAnswersInMandarinAndPreservesTranslatorSingleIsbnScope() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val resolvedMandarin = LanguageCatalog.resolveResponseLanguage(
             work = ahQ,
@@ -510,7 +511,7 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun classicalNativeFallbackPromptAdaptsKoineGreekAndLatinCleanly() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val resolvedGreek = LanguageCatalog.resolveResponseLanguage(
             work = meditations,
@@ -532,10 +533,10 @@ class PrimarySourcePromptBuilderTest {
 
     @Test
     fun bookClubRoundtablePromptEnforcesHistoricalHorizonCrossEraHonestyAntiInventionAndLanguage() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
-        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
+        val meditations = TestFixtures.findWorkById("meditations-hays")!!
         val participants = listOf(marcus, seneca, dostoevsky)
 
         val resolvedEnglish = LanguageCatalog.resolveResponseLanguage(
@@ -600,5 +601,37 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(directedPrompt.contains("CLASSICAL LANGUAGE ADAPTATION — ALL TABLE TURNS"))
         assertTrue(directedPrompt.contains("el-GR"))
         assertTrue(directedPrompt.contains("NEVER invent hidden author/director intent"))
+    }
+
+    @Test
+    fun allPromptsEnforceStrictBrevityAndHighSignalConciseness() {
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val meditations = marcus.defaultWorks.first()
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
+        val rashomon = kurosawa.defaultWorks.first()
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+
+        val authorPrompt = builder.buildSystemPrompt(marcus, meditations, strictPrimarySourceMode = true)
+        val translatorPrompt = builder.buildSystemPrompt(
+            marcus,
+            meditations,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.TRANSLATOR,
+        )
+        val directorPrompt = builder.buildSystemPrompt(kurosawa, rashomon, strictPrimarySourceMode = true)
+        val clubPrompt = builder.buildBookClubSystemPrompt(
+            work = meditations,
+            participants = listOf(marcus, seneca),
+            targetParticipantIds = listOf(marcus.id, seneca.id),
+        )
+
+        listOf(authorPrompt, translatorPrompt, directorPrompt).forEach { prompt ->
+            assertTrue(prompt.contains("BREVITY & HIGH-SIGNAL CONCISENESS (HARD RULE)"))
+            assertTrue(prompt.contains("2–4 crisp sentences"))
+            assertTrue(prompt.contains("Cut throat-clearing preambles"))
+        }
+        assertTrue(clubPrompt.contains("BREVITY & HIGH-SIGNAL CONCISENESS (HARD RULE)"))
+        assertTrue(clubPrompt.contains("2–3 crisp sentences"))
+        assertTrue(clubPrompt.contains("Cut pleasantries, throat-clearing"))
     }
 }

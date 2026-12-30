@@ -17,6 +17,7 @@ data class IsbnBookMetadata(
     val editionLabel: String = "",
     val originalLanguage: String = "",
     val translatorName: String = "",
+    val coverImageUrl: String = "",
     val sourceLabel: String = "",
 ) {
     val primaryAuthor: String
@@ -28,6 +29,51 @@ data class IsbnBookMetadata(
     val formattedIsbn: String
         get() = IsbnUtils.formatIsbnDisplay(isbn)
 }
+
+/**
+ * Autocomplete suggestion for manually entering a Book or Movie (resolved from Open Library /
+ * Google Books for books, or Wikidata for films — zero user API keys required).
+ */
+@Serializable
+data class WorkAutocompleteSuggestion(
+    val workType: WorkType,
+    val title: String,
+    val creatorName: String = "",
+    val creatorVoiceGender: VoiceGender? = null,
+    val yearOrEra: String = "",
+    val eraAndOrigin: String = "",
+    val isbn: String = "",
+    val editionLabel: String = "",
+    val originalLanguage: String = "",
+    val translatorName: String = "",
+    val primarySources: List<String> = emptyList(),
+    val coverImageUrl: String = "",
+    val sourceLabel: String = "",
+) {
+    val formattedIsbn: String
+        get() = if (isbn.isBlank()) "" else IsbnUtils.formatIsbnDisplay(isbn)
+}
+
+/**
+ * Keyless biographical & voice-casting profile researched for an author, film director, or
+ * historical figure (via Wikidata structured human facts: gender P21, lifespan P569/P570,
+ * nationality/birthplace P27/P19, native language P103/P1412, and notable works P800).
+ *
+ * Used to set accurate voice gender, lifespan/historical horizon, primary sources, and
+ * dignified accent hints before locking a conversation's voice profile.
+ */
+@Serializable
+data class CreatorResearchProfile(
+    val name: String,
+    val voiceGender: VoiceGender? = null,
+    val lifespan: String = "",
+    val eraAndOrigin: String = "",
+    val nativeLanguage: String = "",
+    val shortBio: String = "",
+    val primarySources: List<String> = emptyList(),
+    val accentHint: String = "",
+    val sourceLabel: String = "",
+)
 
 /**
  * Utilities for normalizing, validating, extracting from camera barcodes, formatting, and

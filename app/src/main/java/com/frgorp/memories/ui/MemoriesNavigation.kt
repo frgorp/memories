@@ -7,6 +7,7 @@ import com.frgorp.memories.model.WorkType
  */
 sealed interface MemoriesDestination {
     data object Library : MemoriesDestination
+    data object BookClub : MemoriesDestination
     data class Chat(val conversationId: String) : MemoriesDestination
     data object Settings : MemoriesDestination
 }

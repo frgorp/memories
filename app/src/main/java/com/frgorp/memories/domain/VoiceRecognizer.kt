@@ -11,7 +11,10 @@ interface VoiceRecognizer {
 
     val isAvailable: Boolean
 
-    fun startListening(localeTag: String = "en-US")
+    fun startListening(
+        localeTag: String = "en-US",
+        holdToSpeak: Boolean = false,
+    )
 
     fun stopListening()
 

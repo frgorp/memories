@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.firebase
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.AppSettings
@@ -70,7 +71,7 @@ class FirestoreCodecTest {
 
     @Test
     fun bookConversationRoundTripPreservesLockedVoiceAndStripsLocalAudioPath() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = marcus,
@@ -151,7 +152,7 @@ class FirestoreCodecTest {
 
     @Test
     fun movieConversationRoundTripPreservesDirectorMetadataAndFilmCitations() {
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val rashomon = kurosawa.defaultWorks.first()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = kurosawa,
@@ -280,8 +281,8 @@ class FirestoreCodecTest {
 
     @Test
     fun translatedBookConversationRoundTripsIsbnTranslatorVoiceAndPerspective() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val haysEdition = CuratedCatalog.findBookByIsbn("9780812968255")!!.work
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val haysEdition = TestFixtures.findBookByIsbn("9780812968255")!!.work
         val settings = AppSettings()
         val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-isbn-1", settings)
         val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
@@ -371,7 +372,7 @@ class FirestoreCodecTest {
         assertTrue(legacyDecoded.perBookLanguageOverrides.isEmpty())
 
         // Conversation responseLanguageOverride round-trips cleanly
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-cloud", AppSettings())
         val conv = Conversation(
@@ -396,10 +397,10 @@ class FirestoreCodecTest {
 
     @Test
     fun bookClubConversationRoundTripsParticipantsLockedVoicesSpeakerAttributionAndZeroPii() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
-        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
+        val meditations = TestFixtures.findWorkById("meditations-hays")!!
         val participants = listOf(marcus, seneca, dostoevsky)
         val voices = CuratedCatalog.resolveClubVoiceProfiles(
             participants = participants,
@@ -491,7 +492,7 @@ class FirestoreCodecTest {
 
     @Test
     fun chatMessageSpokenTextRoundTripsCleanlyWithZeroPiiAndLegacyCompat() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-spoken-1", AppSettings())
 

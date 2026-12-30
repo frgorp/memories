@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -103,6 +104,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -116,11 +118,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
@@ -183,7 +188,9 @@ fun ChatScreenContent(
     onComposerTextChanged: (String) -> Unit,
     onSendMessage: (String?) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
-    onMicClick: () -> Unit,
+    onMicClick: () -> Unit = {},
+    onMicPressStart: () -> Unit = onMicClick,
+    onMicPressEnd: () -> Unit = onMicClick,
     onDismissVoiceError: () -> Unit,
     onUpdatePinnedReference: (ContextReference?) -> Unit,
     onBookmarkReference: () -> Unit,
@@ -333,7 +340,7 @@ fun ChatScreenContent(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Back to Archive",
+                            contentDescription = if (isBookClub) "Back to Book Club" else "Back to Archive",
                         )
                     }
                     Column(
@@ -343,16 +350,16 @@ fun ChatScreenContent(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         val topTitleText = if (isBookClub) {
-                            conversation.title.ifBlank { "Book Club" }
+                            conversation.title.ifBlank { conversation.work.title.ifBlank { "Book Club" } }
                         } else {
-                            conversation.creator.name
+                            conversation.work.title.ifBlank { conversation.title }
                         }
                         Text(
                             text = topTitleText,
                             style = when {
-                                isBookClub && topTitleText.length > 24 ->
+                                topTitleText.length > 24 ->
                                     MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp, lineHeight = 19.sp)
-                                isBookClub && topTitleText.length > 18 ->
+                                topTitleText.length > 18 ->
                                     MaterialTheme.typography.titleMedium
                                 else -> MaterialTheme.typography.titleLarge
                             },
@@ -373,10 +380,19 @@ fun ChatScreenContent(
                             } else {
                                 WorkTypeBadge(workType = conversation.work.workType)
                             }
+                            val subtitleText = if (isBookClub) {
+                                if (!topTitleText.equals(conversation.work.title, ignoreCase = true) && conversation.work.title.isNotBlank()) {
+                                    conversation.work.title
+                                } else {
+                                    conversation.work.creatorName.ifBlank { "${conversation.work.workType.displayName} Roundtable" }
+                                }
+                            } else {
+                                conversation.creator.name
+                            }
                             Text(
-                                text = conversation.work.title,
+                                text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    fontStyle = FontStyle.Italic,
+                                    fontStyle = if (isBookClub && subtitleText == conversation.work.title) FontStyle.Italic else FontStyle.Normal,
                                     fontWeight = FontWeight.Medium,
                                 ),
                                 color = if (isBook) extended.bookAccent else extended.movieAccent,
@@ -880,7 +896,7 @@ fun ChatScreenContent(
             onDismissError = onDismissVoiceError,
             onStopListening = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onMicClick()
+                onMicPressEnd()
             },
         )
 
@@ -1011,10 +1027,8 @@ fun ChatScreenContent(
                         voiceInputState is VoiceInputState.PartialResult
                     MicActionButton(
                         isListening = isListening,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onMicClick()
-                        },
+                        onPressStart = onMicPressStart,
+                        onPressEnd = onMicPressEnd,
                     )
 
                     val placeholderText = when {
@@ -1160,9 +1174,14 @@ fun ChatScreenContent(
 @Composable
 private fun MicActionButton(
     isListening: Boolean,
-    onClick: () -> Unit,
+    onPressStart: () -> Unit,
+    onPressEnd: () -> Unit,
 ) {
     val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
+    val currentOnPressStart by rememberUpdatedState(onPressStart)
+    val currentOnPressEnd by rememberUpdatedState(onPressEnd)
+
     val buttonContainer by animateColorAsState(
         targetValue = if (isListening) {
             MaterialTheme.colorScheme.error
@@ -1228,31 +1247,39 @@ private fun MicActionButton(
                 }
             }
         }
-        FilledIconButton(
-            onClick = onClick,
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = buttonContainer,
-                contentColor = buttonContent,
-            ),
-            modifier = Modifier.size(48.dp),
-        ) {
-            AnimatedContent(
-                targetState = isListening,
-                transitionSpec = {
-                    if (reducedMotion) {
-                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+        Surface(
+            shape = CircleShape,
+            color = buttonContainer,
+            contentColor = buttonContent,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = if (isListening) {
+                        "Listening — release to finish"
                     } else {
-                        (scaleIn(initialScale = 0.82f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
-                            fadeIn(tween(MemoriesMotion.DurationQuick))) togetherWith
-                            (scaleOut(targetScale = 0.82f, animationSpec = tween(MemoriesMotion.DurationQuick)) +
-                                fadeOut(tween(MemoriesMotion.DurationQuick)))
+                        "Hold to speak"
                     }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onPress = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentOnPressStart()
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                currentOnPressEnd()
+                            }
+                        },
+                    )
                 },
-                label = "MicIconSwap",
-            ) { listening ->
+        ) {
+            Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = if (listening) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                    contentDescription = if (listening) "Stop voice input" else "Speak question",
+                    imageVector = Icons.Outlined.Mic,
+                    contentDescription = null,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -2571,7 +2598,7 @@ private fun VoiceInputStatusStrip(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Text(
-                            text = partial.ifBlank { "Listening… speak your question" },
+                            text = partial.ifBlank { "Listening… hold to keep speaking, release when done" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 2,
@@ -3750,28 +3777,7 @@ private fun buildStarterPrompts(conversation: Conversation): List<String> {
             )
         }
     }
-    return when (conversation.creator.id) {
-    "lu-xun" -> listOf(
-        "In 'The Real Story of Ah-Q', what are you exposing through Ah-Q's 'spiritual victory' (精神胜利法)?",
-        "In your Preface to Call to Arms (呐喊), why did you leave the 'iron house' metaphor unresolved?",
-        "Why did you choose spare vernacular Chinese (白话) over classical prose for 'Diary of a Madman'?",
-    )
-    "marcus-aurelius" -> listOf(
-        "In Book IV, what do you mean when you advise retreating into the 'little territory of oneself'?",
-        "Why do you return so often to impermanence while writing on the Danubian frontier?",
-        "How does duty to the human cosmopolis fit with detachment from others' praise?",
-    )
-    "akira-kurosawa" -> listOf(
-        "In Rashomon, why do none of the four witnesses' accounts line up cleanly—is there a hidden true version?",
-        "How did you use sunlight through the cedar grove and torrential rain at the gate to shape the mood?",
-        "Why does the woodcutter's confession near the end matter more than solving the crime?",
-    )
-    "andrei-tarkovsky" -> listOf(
-        "In Stalker, why do the Writer and Professor hesitate at the threshold of the Room?",
-        "How does the shift from sepia to color shape time and perception in the Zone?",
-        "Why do you warn viewers against decoding the Zone like a symbolic puzzle?",
-    )
-    else -> if (conversation.work.workType == WorkType.BOOK) {
+    return if (conversation.work.workType == WorkType.BOOK) {
         listOf(
             "What tension sits at the heart of ${conversation.work.title}?",
             "Could you walk me through the phrasing and intention of the passage I am reading?",
@@ -3784,5 +3790,4 @@ private fun buildStarterPrompts(conversation: Conversation): List<String> {
             "Where did you intentionally leave ambiguity for the viewer rather than a literal explanation?",
         )
     }
-}
 }

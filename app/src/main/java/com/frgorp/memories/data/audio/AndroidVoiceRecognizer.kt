@@ -98,6 +98,9 @@ internal class PlatformSpeechRecognizerBackend(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, cleanLocale)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, HOLD_SILENCE_TIMEOUT_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, HOLD_SILENCE_TIMEOUT_MS)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, HOLD_SILENCE_TIMEOUT_MS)
         }
         recognizer.startListening(intent)
     }
@@ -116,15 +119,17 @@ internal class PlatformSpeechRecognizerBackend(
 
     companion object {
         private const val DEFAULT_LOCALE_TAG = "en-US"
+        private const val HOLD_SILENCE_TIMEOUT_MS = 15_000L
     }
 }
 
 /**
  * Android [VoiceRecognizer] wrapping [SpeechRecognizer] strictly on the Main looper.
  *
- * Exposes both [state] (`Idle` / `Listening` / `PartialResult` / `FinalResult` / `Error`)
- * and live microphone loudness [rmsDb], while handling unavailable speech services and denied
- * `RECORD_AUDIO` permissions gracefully without crashing.
+ * Supports both single-utterance capture and **Hold-to-Speak** (`holdToSpeak = true`): while
+ * the user keeps holding the microphone button, intermediate Android silence cutoffs are absorbed
+ * and seamlessly restarted with accumulated transcript segments until [stopListening] is invoked
+ * on button release.
  */
 class AndroidVoiceRecognizer internal constructor(
     private val availabilityChecker: () -> Boolean,
@@ -142,6 +147,10 @@ class AndroidVoiceRecognizer internal constructor(
 
     private val released = AtomicBoolean(false)
     private var backend: SpeechRecognizerBackend? = null
+    private var holdActive: Boolean = false
+    private var activeLocaleTag: String = "en-US"
+    private val accumulatedSegments = mutableListOf<String>()
+    private var currentPartialSegment: String = ""
 
     private val _state = MutableStateFlow<VoiceInputState>(VoiceInputState.Idle)
     override val state: StateFlow<VoiceInputState> = _state.asStateFlow()
@@ -152,16 +161,60 @@ class AndroidVoiceRecognizer internal constructor(
     override val isAvailable: Boolean
         get() = !released.get() && runCatching { availabilityChecker() }.getOrDefault(false)
 
+    private fun combineTranscript(tail: String = ""): String {
+        val parts = ArrayList<String>(accumulatedSegments.size + 1)
+        parts.addAll(accumulatedSegments)
+        val cleanTail = tail.trim()
+        if (cleanTail.isNotEmpty()) {
+            parts.add(cleanTail)
+        }
+        return parts.joinToString(" ").trim()
+    }
+
+    private fun resetHoldBuffers() {
+        accumulatedSegments.clear()
+        currentPartialSegment = ""
+    }
+
+    private fun restartBackendWhileHeld() {
+        if (released.get() || !holdActive) return
+        val activeBackend = backend ?: return
+        try {
+            activeBackend.startListening(activeLocaleTag)
+        } catch (t: Throwable) {
+            holdActive = false
+            val preserved = combineTranscript(currentPartialSegment)
+            resetHoldBuffers()
+            _rmsDb.value = 0f
+            _state.value = if (preserved.isNotEmpty()) {
+                VoiceInputState.FinalResult(preserved)
+            } else {
+                VoiceInputState.Error(
+                    message = "Could not continue speech recognition: ${t.message ?: "unexpected error"}",
+                    errorCode = SpeechRecognizer.ERROR_CLIENT,
+                )
+            }
+        }
+    }
+
     private val callbacks = object : VoiceRecognitionCallbacks {
         override fun onReadyForSpeech() {
-            if (!released.get()) {
-                _state.value = VoiceInputState.Listening
+            if (released.get()) return
+            val existing = combineTranscript(currentPartialSegment)
+            _state.value = if (existing.isNotEmpty()) {
+                VoiceInputState.PartialResult(existing)
+            } else {
+                VoiceInputState.Listening
             }
         }
 
         override fun onBeginningOfSpeech() {
-            if (!released.get()) {
-                _state.value = VoiceInputState.Listening
+            if (released.get()) return
+            val existing = combineTranscript(currentPartialSegment)
+            _state.value = if (existing.isNotEmpty()) {
+                VoiceInputState.PartialResult(existing)
+            } else {
+                VoiceInputState.Listening
             }
         }
 
@@ -175,7 +228,8 @@ class AndroidVoiceRecognizer internal constructor(
             if (released.get()) return
             val cleaned = transcript?.trim().orEmpty()
             if (cleaned.isNotEmpty()) {
-                _state.value = VoiceInputState.PartialResult(cleaned)
+                currentPartialSegment = cleaned
+                _state.value = VoiceInputState.PartialResult(combineTranscript(cleaned))
             }
         }
 
@@ -183,8 +237,27 @@ class AndroidVoiceRecognizer internal constructor(
             if (released.get()) return
             _rmsDb.value = 0f
             val cleaned = transcript?.trim().orEmpty()
-            _state.value = if (cleaned.isNotEmpty()) {
-                VoiceInputState.FinalResult(cleaned)
+            val segment = cleaned.ifEmpty { currentPartialSegment }
+            currentPartialSegment = ""
+
+            if (holdActive) {
+                if (segment.isNotEmpty()) {
+                    accumulatedSegments.add(segment)
+                }
+                val combined = combineTranscript()
+                _state.value = if (combined.isNotEmpty()) {
+                    VoiceInputState.PartialResult(combined)
+                } else {
+                    VoiceInputState.Listening
+                }
+                restartBackendWhileHeld()
+                return
+            }
+
+            val fullTranscript = combineTranscript(segment)
+            resetHoldBuffers()
+            _state.value = if (fullTranscript.isNotEmpty()) {
+                VoiceInputState.FinalResult(fullTranscript)
             } else {
                 VoiceInputState.Idle
             }
@@ -199,6 +272,38 @@ class AndroidVoiceRecognizer internal constructor(
         override fun onError(errorCode: Int) {
             if (released.get()) return
             _rmsDb.value = 0f
+
+            val isRecoverableSilence = errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                errorCode == SpeechRecognizer.ERROR_NO_MATCH ||
+                errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+
+            if (holdActive && isRecoverableSilence) {
+                if (currentPartialSegment.isNotEmpty()) {
+                    accumulatedSegments.add(currentPartialSegment)
+                    currentPartialSegment = ""
+                }
+                val combined = combineTranscript()
+                _state.value = if (combined.isNotEmpty()) {
+                    VoiceInputState.PartialResult(combined)
+                } else {
+                    VoiceInputState.Listening
+                }
+                restartBackendWhileHeld()
+                return
+            }
+
+            holdActive = false
+            val preserved = combineTranscript(currentPartialSegment)
+            resetHoldBuffers()
+
+            if (
+                preserved.isNotEmpty() &&
+                (errorCode == SpeechRecognizer.ERROR_NO_MATCH || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            ) {
+                _state.value = VoiceInputState.FinalResult(preserved)
+                return
+            }
+
             _state.value = VoiceInputState.Error(
                 message = mapErrorMessage(errorCode),
                 errorCode = errorCode,
@@ -206,7 +311,7 @@ class AndroidVoiceRecognizer internal constructor(
         }
     }
 
-    override fun startListening(localeTag: String) {
+    override fun startListening(localeTag: String, holdToSpeak: Boolean) {
         if (released.get()) {
             _state.value = VoiceInputState.Error(
                 message = "Voice recognizer has been released.",
@@ -240,16 +345,23 @@ class AndroidVoiceRecognizer internal constructor(
                     created.setCallbacks(callbacks)
                     backend = created
                 }
+                activeLocaleTag = localeTag.trim().ifEmpty { "en-US" }
+                holdActive = holdToSpeak
+                resetHoldBuffers()
                 _rmsDb.value = 0f
                 _state.value = VoiceInputState.Listening
-                activeBackend.startListening(localeTag.trim().ifEmpty { "en-US" })
+                activeBackend.startListening(activeLocaleTag)
             } catch (e: SecurityException) {
+                holdActive = false
+                resetHoldBuffers()
                 _rmsDb.value = 0f
                 _state.value = VoiceInputState.Error(
                     message = "Microphone permission was denied.",
                     errorCode = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
                 )
             } catch (t: Throwable) {
+                holdActive = false
+                resetHoldBuffers()
                 _rmsDb.value = 0f
                 _state.value = VoiceInputState.Error(
                     message = "Could not start speech recognition: ${t.message ?: "unexpected error"}",
@@ -262,6 +374,7 @@ class AndroidVoiceRecognizer internal constructor(
     override fun stopListening() {
         runOnMain {
             if (released.get()) return@runOnMain
+            holdActive = false
             _rmsDb.value = 0f
             runCatching { backend?.stopListening() }
         }
@@ -270,6 +383,8 @@ class AndroidVoiceRecognizer internal constructor(
     override fun cancel() {
         runOnMain {
             if (released.get()) return@runOnMain
+            holdActive = false
+            resetHoldBuffers()
             _rmsDb.value = 0f
             runCatching { backend?.cancel() }
             _state.value = VoiceInputState.Idle
@@ -279,6 +394,8 @@ class AndroidVoiceRecognizer internal constructor(
     override fun release() {
         if (!released.compareAndSet(false, true)) return
         runOnMain {
+            holdActive = false
+            resetHoldBuffers()
             _rmsDb.value = 0f
             val toDestroy = backend
             backend = null
@@ -296,9 +413,9 @@ class AndroidVoiceRecognizer internal constructor(
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                 "Microphone permission is required for voice input."
             SpeechRecognizer.ERROR_NO_MATCH ->
-                "Didn't catch that. Try speaking again or type your question."
+                "Didn't catch that. Hold the microphone button to try again or type your question."
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                "No speech detected. Tap the microphone to try again."
+                "No speech detected. Hold the microphone button while speaking."
             SpeechRecognizer.ERROR_AUDIO ->
                 "Microphone audio error. Check your microphone and try again."
             SpeechRecognizer.ERROR_NETWORK,

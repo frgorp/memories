@@ -1,5 +1,6 @@
 package com.frgorp.memories.model
 
+import com.frgorp.memories.TestFixtures
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -54,16 +55,8 @@ class LanguageModelsTest {
     }
 
     @Test
-    fun luXunCuratedEntryHasValidIsbnMandarinChineseNativeLanguageAndDistinctTranslatorVoice() {
-        val luXun = CuratedCatalog.findById("lu-xun")
-        assertNotNull("Expected curated Lu Xun author entry", luXun)
-        assertEquals(WorkType.BOOK, luXun!!.workType)
-        assertEquals("Lu Xun", luXun.name)
-        assertTrue(luXun.nativeLanguages.contains("Mandarin Chinese"))
-        assertTrue(luXun.primarySources.size >= 3)
-        assertTrue(luXun.ambiguityPhilosophy.isNotBlank())
-        assertTrue(GeminiVoiceCatalog.isValidPrebuiltVoice(luXun.defaultVoiceProfile.prebuiltVoiceName))
-
+    fun mandarinChineseTranslatedBookResolvesNativeLanguageAndDistinctTranslatorVoice() {
+        val luXun = TestFixtures.luXun
         val ahQ = luXun.defaultWorks.single()
         assertEquals("9780140455489", ahQ.isbn)
         assertTrue("Expected valid ISBN-13 for Lu Xun edition", IsbnUtils.isValidIsbn(ahQ.isbn))
@@ -71,10 +64,6 @@ class LanguageModelsTest {
         assertEquals("Julia Lovell", ahQ.translatorName)
         assertTrue(ahQ.isTranslation)
         assertEquals("isbn:9780140455489", ahQ.disambiguationKey)
-
-        val foundByIsbn = CuratedCatalog.findBookByIsbn("978-0-14-045548-9")
-        assertNotNull(foundByIsbn)
-        assertEquals("lu-xun", foundByIsbn!!.creator.id)
 
         val settings = AppSettings()
         val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun", settings)
@@ -96,7 +85,7 @@ class LanguageModelsTest {
     }
 
     @Test
-    fun resolveWorkNativeLanguageMapsAllCuratedAuthorsDirectorsAndClassicalWorks() {
+    fun resolveWorkNativeLanguageMapsMultilingualAuthorsDirectorsAndClassicalWorks() {
         val expectations = listOf(
             "lu-xun" to "zh-CN",
             "murasaki-shikibu" to "ja-JP",
@@ -108,12 +97,11 @@ class LanguageModelsTest {
             "akira-kurosawa" to "ja-JP",
             "andrei-tarkovsky" to "ru-RU",
             "ingmar-bergman" to "sv-SE",
-            "alfred-hitchcock" to "en-US",
             "christopher-nolan" to "en-US",
         )
 
         for ((creatorId, expectedBcp47) in expectations) {
-            val creator = CuratedCatalog.findById(creatorId)!!
+            val creator = TestFixtures.findById(creatorId)!!
             val work = creator.defaultWorks.first()
             assertEquals(
                 "Expected $expectedBcp47 for $creatorId with creator context",
@@ -147,7 +135,7 @@ class LanguageModelsTest {
 
     @Test
     fun resolveResponseLanguageHonorsPrecedenceCrossLanguageAndClassicalFallback() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val key = ahQ.disambiguationKey // "isbn:9780140455489"
 
@@ -217,7 +205,7 @@ class LanguageModelsTest {
         assertTrue(overriddenToEnglish.isBookOverride)
 
         // 5. Classical language works: Marcus Aurelius (Koine Greek -> el-GR) & Seneca (Latin -> it-IT)
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val marcusNative = LanguageCatalog.resolveResponseLanguage(
             work = meditations,
@@ -229,7 +217,7 @@ class LanguageModelsTest {
         assertTrue(marcusNative.isClassicalFallback)
         assertFalse(marcusNative.isCrossLanguage)
 
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
         val senecaNative = LanguageCatalog.resolveResponseLanguage(
             work = seneca.defaultWorks.first(),
             creator = seneca,
@@ -241,7 +229,7 @@ class LanguageModelsTest {
         assertFalse(senecaNative.isCrossLanguage)
 
         // 6. English book with English explanation is NOT cross-language; with Mandarin explanation IS cross-language
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val austen = TestFixtures.findById("jane-austen")!!
         val pride = austen.defaultWorks.first()
         val austenEn = LanguageCatalog.resolveResponseLanguage(pride, austen, defaultSettings)
         assertFalse(austenEn.isCrossLanguage)

@@ -136,7 +136,7 @@ class PrimarySourcePromptBuilder {
             $targetOrderLines
             1. Each seated figure speaks in a distinct, unmistakably authentic first-person voice matching their own intellectual style and historical era.
             2. Later speakers at the table MUST naturally listen to and engage with what earlier speakers in THIS SAME ROUNDTABLE TURN (and earlier conversation history) just said — affirming, questioning, or contrasting perspectives directly by name while staying strictly inside their own documented worldview.
-            3. Keep each turn focused, substantive, and conversational (typically 1–2 concise paragraphs per speaker) so the dialogue flows like an authentic archival salon rather than disconnected essays.
+            3. Keep each turn brief, sharp, and high-signal: aim for 2–3 focused sentences (~40–80 words per speaker) unless the $audienceLabel explicitly asks for a deep dive. Skip throat-clearing preambles, restating the question, or padded speeches; every sentence must carry concrete primary-source substance so the salon flows briskly.
             4. Emit ONLY the exact target `participantId` values [$targetIdList] with zero duplicates and zero unrequested speakers.
             """.trimIndent()
         } else {
@@ -147,7 +147,8 @@ class PrimarySourcePromptBuilder {
             $targetOrderLines
             1. Speak solely as ${sole?.name ?: "the selected speaker"} (`participantId` = "${sole?.id.orEmpty()}") — do NOT generate turns for any other seated panelist on this turn.
             2. You may naturally engage with remarks other seated panelists made earlier in the conversation history (marked with `[Speaker: <Name>]`), responding strictly from your own documented primary sources and historical horizon.
-            3. Emit ONLY the exact target `participantId` [$targetIdList] with zero duplicates and zero unrequested speakers.
+            3. Keep your turn brief, direct, and high-signal (2–4 crisp sentences, ~50–110 words) unless the $audienceLabel explicitly asks for an extended explanation; cut filler, preambles, and repetition.
+            4. Emit ONLY the exact target `participantId` [$targetIdList] with zero duplicates and zero unrequested speakers.
             """.trimIndent()
         }
 
@@ -215,6 +216,8 @@ class PrimarySourcePromptBuilder {
             appendLine(primarySourceAndAntiForumSection)
             appendLine()
             appendLine(noInventedInterpretationsSection)
+            appendLine()
+            appendLine(buildBrevitySection(isBookClub = true))
             appendLine()
             appendLine(strictnessSection)
             if (responseLanguageSection != null) {
@@ -397,6 +400,8 @@ class PrimarySourcePromptBuilder {
             appendLine()
             appendLine(mediumGroundingRules)
             appendLine()
+            appendLine(buildBrevitySection(isBookClub = false))
+            appendLine()
             appendLine(strictnessSection)
             if (responseLanguageSection != null) {
                 appendLine()
@@ -542,6 +547,8 @@ class PrimarySourcePromptBuilder {
             appendLine()
             appendLine("AUTHOR'S HISTORICAL & EPISTEMIC HORIZON:")
             appendLine(creator.historicalConstraints)
+            appendLine()
+            appendLine(buildBrevitySection(isBookClub = false))
             appendLine()
             appendLine(strictnessSection)
             if (responseLanguageSection != null) {
@@ -757,6 +764,25 @@ class PrimarySourcePromptBuilder {
         work.originalLanguage.trim()
             .ifEmpty { creator.nativeLanguages.firstOrNull()?.trim().orEmpty() }
             .ifEmpty { "original-language" }
+
+    private fun buildBrevitySection(isBookClub: Boolean): String = if (isBookClub) {
+        """
+        BREVITY & HIGH-SIGNAL CONCISENESS (HARD RULE):
+        1. Keep every seated speaker's reply brief, direct, and rich in substance — target 2–3 crisp sentences (~40–80 words per figure) for standard questions.
+        2. Answer the exact point in the opening sentence. Cut pleasantries, throat-clearing ("That is a profound question…"), restating the prompt, rhetorical padding, and verbose meandering.
+        3. Expand beyond 3–4 sentences ONLY when the user explicitly asks for a deep dive, longer analysis, or detailed comparison.
+        4. Keep `spokenText` equally tight and punchy so sequential multi-voice playback stays brisk and engaging.
+        """.trimIndent()
+    } else {
+        """
+        BREVITY & HIGH-SIGNAL CONCISENESS (HARD RULE):
+        1. Keep your reply brief, direct, and dense with real primary-source substance — target 2–4 crisp sentences (~55–120 words) for standard questions.
+        2. Answer the user's exact question in the very first sentence. Cut throat-clearing preambles ("That is an interesting question…"), restating the prompt, theatrical filler, and repetitive elaboration.
+        3. Every sentence must contribute concrete evidence from the work or primary corpus (exact wording, structural or cinematic detail, translation choice, or candid acknowledgment of deliberate ambiguity).
+        4. Expand beyond a short paragraph ONLY when the user explicitly asks for an in-depth breakdown, extended close reading, or detailed walkthrough.
+        5. Keep `spokenText` equally concise and natural for spoken playback.
+        """.trimIndent()
+    }
 
     private fun buildEditionDetails(work: WorkContext): String = listOfNotNull(
         work.editionLabel.trim().takeIf { it.isNotEmpty() },

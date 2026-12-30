@@ -198,7 +198,7 @@ class LocalConversationRepository(
                 lockedParticipantVoiceProfiles[participant.id] ?: participant.defaultVoiceProfile
         }
         val leadVoice = normalizedProfiles[lead.id] ?: lead.defaultVoiceProfile
-        val effectiveTitle = title.trim().ifEmpty { "Book Club — ${work.title}" }
+        val effectiveTitle = title.trim().ifEmpty { work.title }
 
         val now = clock()
         val nowMs = now.toEpochMilli()

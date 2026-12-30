@@ -1099,7 +1099,7 @@ fun SettingsScreenContent(
                             }
                         }
                         Text(
-                            text = "AI-Generated Project: Memories—code, UI, curated archive, and docs—was built with AI assistance under human review.",
+                            text = "AI-Generated Project: Memories—code, UI, and docs—was built with AI assistance under human review.",
                             style = MaterialTheme.typography.bodySmall,
                             color = extended.onDisclaimerContainer,
                         )

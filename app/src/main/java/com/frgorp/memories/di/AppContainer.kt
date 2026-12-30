@@ -8,6 +8,7 @@ import com.frgorp.memories.data.audio.AudioCacheStore
 import com.frgorp.memories.data.firebase.FirebaseCloudSyncService
 import com.frgorp.memories.data.gemini.GeminiCreatorChatService
 import com.frgorp.memories.data.gemini.GeminiTtsServiceImpl
+import com.frgorp.memories.data.isbn.HttpCoverImageLoader
 import com.frgorp.memories.data.isbn.HttpIsbnLookupService
 import com.frgorp.memories.data.local.DataStoreSettingsRepository
 import com.frgorp.memories.data.local.LocalConversationRepository
@@ -15,6 +16,7 @@ import com.frgorp.memories.domain.AudioCache
 import com.frgorp.memories.domain.AudioPlayer
 import com.frgorp.memories.domain.CloudSyncService
 import com.frgorp.memories.domain.ConversationRepository
+import com.frgorp.memories.domain.CoverImageLoader
 import com.frgorp.memories.domain.CreatorChatService
 import com.frgorp.memories.domain.GeminiTtsService
 import com.frgorp.memories.domain.IsbnLookupService
@@ -46,6 +48,8 @@ interface AppContainer {
     val cloudSyncService: CloudSyncService
     val isbnLookupService: IsbnLookupService
         get() = IsbnLookupService.NoOp
+    val coverImageLoader: CoverImageLoader
+        get() = CoverImageLoader.NoOp
 }
 
 /**
@@ -119,6 +123,18 @@ class DefaultAppContainer(
                 .readTimeout(8_000L, TimeUnit.MILLISECONDS)
                 .writeTimeout(5_000L, TimeUnit.MILLISECONDS)
                 .callTimeout(10_000L, TimeUnit.MILLISECONDS)
+                .build(),
+        )
+    }
+
+    override val coverImageLoader: CoverImageLoader by lazy {
+        HttpCoverImageLoader(
+            context = appContext,
+            httpClient = baseHttpClient.newBuilder()
+                .connectTimeout(5_000L, TimeUnit.MILLISECONDS)
+                .readTimeout(8_000L, TimeUnit.MILLISECONDS)
+                .callTimeout(10_000L, TimeUnit.MILLISECONDS)
+                .followRedirects(true)
                 .build(),
         )
     }

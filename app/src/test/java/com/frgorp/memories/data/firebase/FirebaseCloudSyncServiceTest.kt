@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.firebase
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.data.local.LocalConversationRepository
 import com.frgorp.memories.domain.MemoriesException
 import com.frgorp.memories.domain.SettingsRepository
@@ -112,7 +113,7 @@ class FirebaseCloudSyncServiceTest {
             storageDir = tempFolder.newFolder("store-sync"),
             clock = { now },
         )
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-1", AppSettings())
         convRepo.createConversation(marcus, meditations, lockedVoice, conversationId = "conv-1")
@@ -402,7 +403,7 @@ class FirebaseCloudSyncServiceTest {
             clock = { currentTime },
         )
         val convRepo1 = LocalConversationRepository(storageDir = dir, clock = { currentTime })
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val voiceDel = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-del", AppSettings())
         val voiceKeep = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-keep", AppSettings())

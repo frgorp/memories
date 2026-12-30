@@ -1,5 +1,6 @@
 package com.frgorp.memories.model
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.data.local.LocalConversationRepository
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -29,36 +30,37 @@ class ModelContractTest {
     }
 
     @Test
-    fun curatedCatalogCoversBooksAndMoviesWithValidVerifiedVoices() {
-        assertTrue(CuratedCatalog.authors.any { it.id == "marcus-aurelius" })
-        assertTrue(CuratedCatalog.directors.any { it.id == "akira-kurosawa" })
-        assertTrue(CuratedCatalog.directors.any { it.id == "andrei-tarkovsky" })
-        assertTrue(CuratedCatalog.directors.any { it.id == "alfred-hitchcock" })
-        assertTrue(CuratedCatalog.directors.any { it.id == "christopher-nolan" })
-        assertTrue(CuratedCatalog.directors.any { it.id == "ingmar-bergman" })
+    fun customHistoricalFigureCreationProvidesPrimarySourceGuardrailsAndDistinctClubVoices() {
+        val aristotle = CuratedCatalog.createCustomHistoricalFigure(
+            name = "Aristotle",
+            eraAndOrigin = "Classical Athens (384–322 BCE)",
+            voiceGender = VoiceGender.MALE,
+        )
+        val arendt = CuratedCatalog.createCustomHistoricalFigure(
+            name = "Hannah Arendt",
+            eraAndOrigin = "20th-century Germany & New York",
+            voiceGender = VoiceGender.FEMALE,
+        )
+        val montaigne = CuratedCatalog.createCustomHistoricalFigure(
+            name = "Michel de Montaigne",
+            voiceGender = VoiceGender.MALE,
+        )
 
-        for (creator in CuratedCatalog.allCreators) {
-            assertTrue(
-                "Voice ${creator.defaultVoiceProfile.prebuiltVoiceName} for ${creator.name} must be in GeminiVoiceCatalog",
-                GeminiVoiceCatalog.isValidPrebuiltVoice(creator.defaultVoiceProfile.prebuiltVoiceName),
-            )
-            assertTrue(
-                "Primary sources must be non-empty for ${creator.name}",
-                creator.primarySources.isNotEmpty(),
-            )
-            assertTrue(
-                "Default works must be non-empty for ${creator.name}",
-                creator.defaultWorks.isNotEmpty(),
-            )
-            assertTrue(
-                "Default works must match creator workType for ${creator.name}",
-                creator.defaultWorks.all { it.workType == creator.workType },
-            )
-            assertTrue(
-                "Seed must be positive 31-bit integer for ${creator.name}",
-                creator.defaultVoiceProfile.voiceSeed > 0,
-            )
-        }
+        assertTrue(aristotle.isCustom)
+        assertTrue(aristotle.primarySources.isNotEmpty())
+        assertTrue(aristotle.historicalConstraints.contains("Aristotle"))
+        assertTrue(GeminiVoiceCatalog.isValidPrebuiltVoice(aristotle.defaultVoiceProfile.prebuiltVoiceName))
+        assertEquals(VoiceGender.FEMALE, arendt.defaultVoiceProfile.voiceGender)
+
+        val locked = CuratedCatalog.resolveClubVoiceProfiles(
+            participants = listOf(aristotle, arendt, montaigne),
+            settings = AppSettings(),
+            conversationId = "custom-club-1",
+        )
+        assertEquals(3, locked.size)
+        assertEquals(3, locked.values.map { it.prebuiltVoiceName }.toSet().size)
+        assertEquals(3, locked.values.map { it.voiceSeed }.toSet().size)
+        assertTrue(locked.values.all { it.voiceSeed > 0 })
     }
 
     @Test
@@ -104,7 +106,7 @@ class ModelContractTest {
 
     @Test
     fun conversationCloudSanitizationStripsAndRestoresLocalAudioPaths() {
-        val director = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val director = TestFixtures.findById("andrei-tarkovsky")!!
         val film = director.defaultWorks.first()
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = director,
@@ -155,7 +157,7 @@ class ModelContractTest {
 
     @Test
     fun resolveVoiceProfileRespectsNeutralAccentPolicy() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val neutralProfile = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = marcus,
             conversationId = "conv-neutral",
@@ -198,7 +200,7 @@ class ModelContractTest {
 
     @Test
     fun voiceSignatureCapturesFullLockedVoiceAndAccentDirective() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val authentic = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = marcus,
             conversationId = "conv-sig",
@@ -224,7 +226,7 @@ class ModelContractTest {
         val tempDir = Files.createTempDirectory("memories-contract-test").toFile()
         try {
             val repo = LocalConversationRepository(storageDir = tempDir)
-            val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+            val kurosawa = TestFixtures.findById("akira-kurosawa")!!
             val rashomon = kurosawa.defaultWorks.first()
             val locked = CuratedCatalog.resolveVoiceProfileForConversation(
                 creator = kurosawa,
@@ -322,41 +324,33 @@ class ModelContractTest {
     }
 
     @Test
-    fun curatedBooksHaveValidIsbnsAndDisambiguateMeditationsEditions() {
-        val allBookEditions = CuratedCatalog.curatedBookEditions()
-        assertTrue(allBookEditions.isNotEmpty())
+    fun booksOrganizedByIsbnDisambiguatesDistinctTranslationsOfSameTitle() {
+        val entries = TestFixtures.bookEditions()
+        assertTrue(entries.isNotEmpty())
 
-        for (entry in allBookEditions) {
-            assertTrue(
-                "Expected valid ISBN for ${entry.work.title} (${entry.work.editionLabel}): ${entry.work.isbn}",
-                IsbnUtils.isValidIsbn(entry.work.isbn),
-            )
-            assertTrue(entry.work.originalLanguage.isNotBlank())
-        }
-
-        val hays = CuratedCatalog.findBookByIsbn("978-0-8129-6825-5")
-        val hard = CuratedCatalog.findBookByIsbn("9780199573202")
+        val hays = TestFixtures.findBookByIsbn("978-0-8129-6825-5")
+        val hard = TestFixtures.findBookByIsbn("9780199573202")
         assertNotNull(hays)
         assertNotNull(hard)
         assertEquals("Gregory Hays", hays!!.work.translatorName)
         assertEquals("Robin Hard", hard!!.work.translatorName)
         assertNotEquals(hays.disambiguationKey, hard.disambiguationKey)
 
-        val grouped = CuratedCatalog.booksOrganizedByIsbn()
+        val grouped = CuratedCatalog.booksOrganizedByIsbn(entries)
         assertTrue(grouped.any { it.normalizedIsbn == "9780812968255" })
         assertTrue(grouped.any { it.normalizedIsbn == "9780199573202" })
         assertTrue(grouped.any { it.normalizedIsbn == "9780374528379" })
 
-        val austen = CuratedCatalog.findBookByIsbn("9780141439518")!!
+        val austen = TestFixtures.findBookByIsbn("9780141439518")!!
         assertFalse(austen.work.isTranslation)
         assertEquals("English", austen.work.originalLanguage)
     }
 
     @Test
     fun resolveTranslatorVoiceProfileIsNullForNonTranslationsAndDistinctForTranslations() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val haysEdition = CuratedCatalog.findBookByIsbn("9780812968255")!!.work
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val haysEdition = TestFixtures.findBookByIsbn("9780812968255")!!.work
+        val austen = TestFixtures.findById("jane-austen")!!
         val pride = austen.defaultWorks.first()
 
         val settings = AppSettings()
@@ -390,8 +384,8 @@ class ModelContractTest {
         val tempDir = Files.createTempDirectory("memories-translator-repo").toFile()
         try {
             val repo = LocalConversationRepository(storageDir = tempDir)
-            val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-            val haysWork = CuratedCatalog.findBookByIsbn("9780812968255")!!.work
+            val marcus = TestFixtures.findById("marcus-aurelius")!!
+            val haysWork = TestFixtures.findBookByIsbn("9780812968255")!!.work
             val settings = AppSettings()
             val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-trans-1", settings)
             val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
@@ -463,9 +457,9 @@ class ModelContractTest {
 
     @Test
     fun resolveClubVoiceProfilesGuaranteesZeroDuplicateVoicesEvenOnCuratedCollisions() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         // Both Lu Xun and Akira Kurosawa default to Sadaltager!
         assertEquals("Sadaltager", luXun.defaultVoiceProfile.prebuiltVoiceName)
         assertEquals("Sadaltager", kurosawa.defaultVoiceProfile.prebuiltVoiceName)
@@ -543,31 +537,11 @@ class ModelContractTest {
     }
 
     @Test
-    fun curatedBookClubPresetsResolveValidWorksParticipantsAndUniqueVoices() {
-        assertEquals(3, CuratedCatalog.curatedBookClubPresets.size)
-        val settings = AppSettings()
-
-        for (preset in CuratedCatalog.curatedBookClubPresets) {
-            val work = CuratedCatalog.findWorkById(preset.workId)
-            assertNotNull("Preset ${preset.id} workId '${preset.workId}' must resolve", work)
-            assertTrue("Preset ${preset.id} must seat 2..3 figures", preset.participantIds.size in 2..3)
-            val participants = preset.participantIds.map { id ->
-                CuratedCatalog.findById(id)
-                    ?: error("Preset ${preset.id} references unknown participant '$id'")
-            }
-            val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, settings, preset.id)
-            assertEquals(participants.size, voices.size)
-            assertEquals(participants.size, voices.values.map { it.prebuiltVoiceName }.toSet().size)
-            assertEquals(participants.size, voices.values.map { it.voiceSeed }.toSet().size)
-        }
-    }
-
-    @Test
     fun conversationBookClubHelpersAndDefaultsWorkCleanly() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
-        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
+        val meditations = TestFixtures.findWorkById("meditations-hays")!!
         val voices = CuratedCatalog.resolveClubVoiceProfiles(
             participants = listOf(marcus, seneca, dostoevsky),
             settings = AppSettings(),

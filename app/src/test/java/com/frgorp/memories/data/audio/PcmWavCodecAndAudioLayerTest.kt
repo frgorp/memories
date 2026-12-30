@@ -826,4 +826,61 @@ class PcmWavCodecAndAudioLayerTest {
         assertNotNull(deniedState.message)
         assertFalse(backendCreated)
     }
+
+    @Test
+    fun voiceRecognizerHoldToSpeakAbsorbsSilenceCutoffsAndEmitsCombinedTranscriptOnRelease() {
+        val fakeBackend = FakeSpeechBackend()
+        val recognizer = AndroidVoiceRecognizer(
+            availabilityChecker = { true },
+            hasRecordAudioPermission = { true },
+            backendFactory = { fakeBackend },
+            runOnMain = { it() },
+        )
+
+        recognizer.startListening(localeTag = "en-US", holdToSpeak = true)
+        assertEquals(1, fakeBackend.startCount)
+        assertEquals(VoiceInputState.Listening, recognizer.state.value)
+
+        // User speaks first clause, then pauses while still holding -> Android fires early onFinalResults
+        fakeBackend.registeredCallbacks!!.onPartialResults("In Book IV")
+        assertEquals(VoiceInputState.PartialResult("In Book IV"), recognizer.state.value)
+
+        fakeBackend.registeredCallbacks!!.onFinalResults("In Book IV")
+        // Still holding: must NOT finalize prematurely; must seamlessly restart backend!
+        assertEquals(VoiceInputState.PartialResult("In Book IV"), recognizer.state.value)
+        assertEquals(2, fakeBackend.startCount)
+
+        // User thinks silently -> Android fires ERROR_SPEECH_TIMEOUT while still held -> absorbed & restarted!
+        fakeBackend.registeredCallbacks!!.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        assertEquals(VoiceInputState.PartialResult("In Book IV"), recognizer.state.value)
+        assertEquals(3, fakeBackend.startCount)
+
+        // User speaks second clause and releases button
+        fakeBackend.registeredCallbacks!!.onPartialResults("what does choridion mean?")
+        assertEquals(
+            VoiceInputState.PartialResult("In Book IV what does choridion mean?"),
+            recognizer.state.value,
+        )
+        recognizer.stopListening()
+        assertEquals(1, fakeBackend.stopCount)
+
+        fakeBackend.registeredCallbacks!!.onFinalResults("what does choridion mean?")
+        assertEquals(
+            VoiceInputState.FinalResult("In Book IV what does choridion mean?"),
+            recognizer.state.value,
+        )
+
+        // Second hold session: user releases after silence (ERROR_NO_MATCH after stopListening) -> preserves spoken words!
+        recognizer.startListening(localeTag = "en-US", holdToSpeak = true)
+        fakeBackend.registeredCallbacks!!.onFinalResults("Tell me about Rashomon")
+        assertEquals(VoiceInputState.PartialResult("Tell me about Rashomon"), recognizer.state.value)
+        recognizer.stopListening()
+        fakeBackend.registeredCallbacks!!.onError(SpeechRecognizer.ERROR_NO_MATCH)
+        assertEquals(
+            VoiceInputState.FinalResult("Tell me about Rashomon"),
+            recognizer.state.value,
+        )
+
+        recognizer.release()
+    }
 }

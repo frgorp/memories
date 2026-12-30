@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.local
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
@@ -39,7 +40,7 @@ class LocalConversationRepositoryTest {
         var now = Instant.parse("2026-12-29T10:00:00Z")
 
         val repo1 = LocalConversationRepository(storageDir = dir, clock = { now })
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val rashomon = kurosawa.defaultWorks.first()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = kurosawa,
@@ -166,7 +167,7 @@ class LocalConversationRepositoryTest {
         val now = Instant.parse("2026-12-29T12:00:00Z")
         val repo = LocalConversationRepository(storageDir = dir, clock = { now })
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-marcus", AppSettings())
 
@@ -285,7 +286,7 @@ class LocalConversationRepositoryTest {
         var now = Instant.parse("2026-12-30T01:00:00Z")
         val repo = LocalConversationRepository(storageDir = dir, clock = { now })
 
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-lang", AppSettings())
 
@@ -326,10 +327,10 @@ class LocalConversationRepositoryTest {
         var now = Instant.parse("2026-12-30T02:00:00Z")
         val repo1 = LocalConversationRepository(storageDir = dir, clock = { now })
 
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
-        val meditations = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
+        val meditations = TestFixtures.findWorkById("meditations-hays")!!
         val participants = listOf(marcus, seneca, dostoevsky)
         val voices = CuratedCatalog.resolveClubVoiceProfiles(
             participants = participants,
@@ -437,7 +438,7 @@ class LocalConversationRepositoryTest {
             maxTombstonesPerType = 3,
             tombstoneRetentionMs = 60_000L,
         )
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-t1", AppSettings())
 
@@ -539,7 +540,7 @@ class LocalConversationRepositoryTest {
         assertEquals(corruptTombstonePayload, tombBak.readText())
 
         // Subsequent writes succeed cleanly without overwriting quarantined backups
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val austen = TestFixtures.findById("jane-austen")!!
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(austen, "conv-after-corrupt", AppSettings())
         repo.createConversation(austen, austen.defaultWorks.first(), voice, conversationId = "conv-after-corrupt")
         assertEquals(1, repo.conversations.value.size)
@@ -557,8 +558,8 @@ class LocalConversationRepositoryTest {
 
         // Seed disk with an existing conversation
         val seedRepo = LocalConversationRepository(storageDir = dir, clock = { now })
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val austen = CuratedCatalog.findById("jane-austen")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val austen = TestFixtures.findById("jane-austen")!!
         val marcusVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-existing", AppSettings())
         val austenVoice = CuratedCatalog.resolveVoiceProfileForConversation(austen, "conv-new", AppSettings())
         seedRepo.createConversation(marcus, marcus.defaultWorks.first(), marcusVoice, conversationId = "conv-existing")

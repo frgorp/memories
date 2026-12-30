@@ -1,5 +1,6 @@
 package com.frgorp.memories.data.firebase
 
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.AppSettings
@@ -168,7 +169,7 @@ class SyncMergeEngineTest {
 
     @Test
     fun mergeConversationsDeduplicatesChronologicallyRestoresLocalAudioAndPreservesVoiceLock() {
-        val tarkovsky = CuratedCatalog.findById("andrei-tarkovsky")!!
+        val tarkovsky = TestFixtures.findById("andrei-tarkovsky")!!
         val stalker = tarkovsky.defaultWorks.first()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(
             creator = tarkovsky,
@@ -382,8 +383,8 @@ class SyncMergeEngineTest {
 
     @Test
     fun mergeConversationsPreservesLockedTranslatorVoiceBaseFieldsWhileSyncingDesignId() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val haysWork = CuratedCatalog.findBookByIsbn("9780812968255")!!.work
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val haysWork = TestFixtures.findBookByIsbn("9780812968255")!!.work
         val settings = AppSettings()
         val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-merge-trans", settings)
         val localTranslatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
@@ -492,7 +493,7 @@ class SyncMergeEngineTest {
 
     @Test
     fun mergeConversationsMergesResponseLanguageOverrideByRecencyWhileLockingVoice() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.single()
         val lockedVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun-merge", AppSettings())
 
@@ -522,10 +523,10 @@ class SyncMergeEngineTest {
 
     @Test
     fun mergeConversationsPreservesBookClubImmutableParticipantVoicesAndMergesSpeakerTurns() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
-        val bergman = CuratedCatalog.findById("ingmar-bergman")!!
-        val rashomon = CuratedCatalog.findWorkById("rashomon")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
+        val bergman = TestFixtures.findById("ingmar-bergman")!!
+        val rashomon = TestFixtures.findWorkById("rashomon")!!
         val participants = listOf(luXun, kurosawa, bergman)
         val localVoices = CuratedCatalog.resolveClubVoiceProfiles(
             participants = participants,
@@ -639,7 +640,7 @@ class SyncMergeEngineTest {
 
     @Test
     fun mergeConversationsRespectsDeletionTombstonesAndAllowsNewerRecreationToWin() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val meditations = marcus.defaultWorks.first()
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(marcus, "conv-stale", AppSettings())
         val deleteMs = java.time.Instant.parse("2026-12-30T10:00:00Z").toEpochMilli()

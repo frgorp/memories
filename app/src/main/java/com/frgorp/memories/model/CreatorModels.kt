@@ -114,6 +114,7 @@ data class WorkContext(
     val translatorName: String = "",
     val translatorPrimarySources: List<String> = emptyList(),
     val translatorNotes: String = "",
+    val coverImageUrl: String = "",
 ) {
     val isTranslation: Boolean
         get() = workType == WorkType.BOOK && translatorName.isNotBlank()
@@ -126,6 +127,19 @@ data class WorkContext(
 
     val disambiguationKey: String
         get() = IsbnUtils.disambiguationKey(title = title, creatorName = creatorName, isbn = isbn)
+
+    /**
+     * Reliable remote cover/poster URL when available (explicit catalog URL or Open Library ISBN
+     * cover for books with a valid ISBN), or empty string when no reliable source URL is known.
+     */
+    fun effectiveCoverImageUrl(): String {
+        val explicit = coverImageUrl.trim()
+        if (explicit.isNotEmpty()) return explicit
+        if (workType == WorkType.BOOK && normalizedIsbn.isNotEmpty() && IsbnUtils.isValidIsbn(normalizedIsbn)) {
+            return "https://covers.openlibrary.org/b/isbn/$normalizedIsbn-M.jpg?default=false"
+        }
+        return ""
+    }
 }
 
 /** Compatibility alias for book-oriented contexts. */

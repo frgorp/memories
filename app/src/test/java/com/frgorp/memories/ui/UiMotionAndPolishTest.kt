@@ -50,11 +50,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.frgorp.memories.TestFixtures
 import com.frgorp.memories.model.AccentIntensity
 import com.frgorp.memories.model.AccentPolicy
 import com.frgorp.memories.model.AppSettings
 import com.frgorp.memories.model.AuthUser
-import com.frgorp.memories.model.BookClubPreset
 import com.frgorp.memories.model.ChatMessage
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
@@ -71,6 +71,7 @@ import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SpeechAudioState
 import com.frgorp.memories.model.SyncStatus
 import com.frgorp.memories.model.VoiceInputState
+import com.frgorp.memories.model.WorkAutocompleteSuggestion
 import com.frgorp.memories.model.WorkType
 import com.frgorp.memories.ui.components.BookClubSetupDialog
 import com.frgorp.memories.ui.components.BookLanguageDialog
@@ -80,6 +81,7 @@ import com.frgorp.memories.ui.components.IsbnScannerUiState
 import com.frgorp.memories.ui.components.NoteEditorDialog
 import com.frgorp.memories.ui.components.SyncStatusPill
 import com.frgorp.memories.ui.components.VoiceProfileDetailDialog
+import com.frgorp.memories.ui.screens.BookClubScreenContent
 import com.frgorp.memories.ui.screens.ChatScreenContent
 import com.frgorp.memories.ui.screens.LibraryScreenContent
 import com.frgorp.memories.ui.screens.SettingsScreenContent
@@ -89,6 +91,7 @@ import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -142,7 +145,6 @@ class UiMotionAndPolishTest {
                     onSelectFilter = {},
                     onOpenConversation = {},
                     onDeleteConversation = {},
-                    onStartCuratedConversation = { _, _ -> },
                     onCreateCustomConversation = {},
                     onDeleteSavedReference = {},
                     onOpenAiDisclosure = {},
@@ -199,7 +201,7 @@ class UiMotionAndPolishTest {
         composeTestRule.onNodeWithText("Ask Gregory Hays").assertIsDisplayed()
         composeTestRule.onNodeWithText("Waiting on Gemini TTS · Charon…").assertIsDisplayed()
         composeTestRule.onNodeWithText("Waiting on Gemini TTS…").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Listening… speak your question").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Listening… hold to keep speaking, release when done").assertIsDisplayed()
 
         // Tap citation pill to expand note smoothly
         composeTestRule.onNodeWithText("Meditations · IV.3").performClick()
@@ -359,7 +361,7 @@ class UiMotionAndPolishTest {
 
     @Test
     fun narrowWidthLongTranslatorNamePreservesBothLockedVoicesWithoutCollision() {
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
         val work = dostoevsky.defaultWorks.first()
         val settings = AppSettings()
         val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(dostoevsky, "conv-narrow", settings)
@@ -484,7 +486,7 @@ class UiMotionAndPolishTest {
 
     @Test
     fun voiceProfileDialogDirectorCustomWorkCollapsibleAndNoteEditorRenderCleanly() {
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val voice = CuratedCatalog.resolveVoiceProfileForConversation(kurosawa, "dir-1", AppSettings())
         var showDialog by mutableStateOf("voice")
 
@@ -552,7 +554,7 @@ class UiMotionAndPolishTest {
     @Test
     fun darkModeArchiveBookChatAndSettingsRenderCleanly() {
         val marcusConv = buildMarcusPreviewConversation(SpeakerPerspective.TRANSLATOR)
-        val kurosawa = CuratedCatalog.findById("akira-kurosawa")!!
+        val kurosawa = TestFixtures.findById("akira-kurosawa")!!
         val kurosawaWork = kurosawa.defaultWorks.first().copy(
             activeReference = ContextReference(
                 workType = WorkType.MOVIE,
@@ -605,7 +607,6 @@ class UiMotionAndPolishTest {
                             onSelectFilter = {},
                             onOpenConversation = {},
                             onDeleteConversation = {},
-                            onStartCuratedConversation = { _, _ -> },
                             onCreateCustomConversation = {},
                             onDeleteSavedReference = {},
                             onOpenAiDisclosure = {},
@@ -803,7 +804,7 @@ class UiMotionAndPolishTest {
 
     @Test
     fun bookLanguageDialogAndChatPillSwitchBetweenGlobalExplainAndNativeInLightAndDark() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.first()
         val settings = AppSettings()
         val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(luXun, "conv-luxun", settings)
@@ -920,7 +921,7 @@ class UiMotionAndPolishTest {
 
     @Test
     fun bookLanguageDialogStandaloneRendersClassicalFallbackCleanly() {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val work = marcus.defaultWorks.first()
         var chosen: ResponseLanguageMode? = ResponseLanguageMode.EXPLANATION_LANGUAGE
         composeTestRule.setContent {
@@ -966,7 +967,7 @@ class UiMotionAndPolishTest {
 
     @Test
     fun libraryShowsPerBookLanguageOverrideBadgeAndLuXunCuratedEntry() {
-        val luXun = CuratedCatalog.findById("lu-xun")!!
+        val luXun = TestFixtures.findById("lu-xun")!!
         val ahQ = luXun.defaultWorks.first()
         val settings = AppSettings(
             perBookLanguageOverrides = mapOf(ahQ.disambiguationKey to ResponseLanguageMode.NATIVE_WORK_LANGUAGE),
@@ -1001,7 +1002,6 @@ class UiMotionAndPolishTest {
                     onSelectFilter = {},
                     onOpenConversation = {},
                     onDeleteConversation = {},
-                    onStartCuratedConversation = { _, _ -> },
                     onCreateCustomConversation = {},
                     onDeleteSavedReference = {},
                     onOpenAiDisclosure = {},
@@ -1020,26 +1020,35 @@ class UiMotionAndPolishTest {
     }
 
     @Test
-    fun bookClubSetupDialogShowsCuratedSalonsEnforcesTwoToThreeLimitAndLaunchesPreset() {
-        var launchedPreset: BookClubPreset? = null
+    fun bookClubSetupDialogBuildsCustomTableWithUserEnteredFiguresAndArchiveQuickSeat() {
+        val archiveConv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
         var launchedCustom: BookClubSetupRequest? = null
         var darkTheme by mutableStateOf(false)
 
         composeTestRule.setContent {
             MemoriesTheme(darkTheme = darkTheme, reducedMotion = true) {
                 BookClubSetupDialog(
+                    existingConversations = listOf(archiveConv),
                     onDismiss = {},
-                    onStartPreset = { launchedPreset = it },
                     onStartCustomClub = { launchedCustom = it },
                 )
             }
         }
 
-        // Verify all 3 curated salons are shown cleanly
+        // Verify zero hardcoded curated salons appear
         composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Creation & Irony").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Cinema of Ambiguity").assertIsDisplayed()
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Stoicism Meets St. Petersburg")
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Creation & Irony")
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Cinema of Ambiguity")
+                .fetchSemanticsNodes().isEmpty(),
+        )
         recordPreviewIfRequested("preview_book_club_setup_light.png")
 
         // Verify dark theme rendering
@@ -1050,29 +1059,23 @@ class UiMotionAndPolishTest {
         darkTheme = false
         composeTestRule.waitForIdle()
 
-        // Default custom builder has 2 seated figures (Marcus + Seneca); add 3rd (Fyodor Dostoevsky)
-        composeTestRule.onNodeWithText("2 / 3 seated").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("Fyodor Dostoevsky").performScrollTo().performClick()
+        // Enter custom book title & seat 2 figures (1 via Archive quick-seat chip + 1 custom typed)
+        composeTestRule.onNodeWithText("Book Title *").performTextInput("The Republic")
+        composeTestRule.onNodeWithText("0 / 3 seated").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Marcus Aurelius").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("3 / 3 seated").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 / 3 seated").performScrollTo().assertIsDisplayed()
 
-        // Attempt to add a 4th figure -> limit hint appears and seat count stays capped at 3
-        composeTestRule.onNodeWithText("Jane Austen").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Up to 3 figures can be seated", substring = true)
+        composeTestRule.onNodeWithText("Seat 2 · Figure *")
             .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithText("3 / 3 seated").performScrollTo().assertIsDisplayed()
+            .performTextInput("Hannah Arendt")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2 / 3 seated").performScrollTo().assertIsDisplayed()
 
-        // Submit custom table
         composeTestRule.onNodeWithText("Start Book Club").performClick()
         composeTestRule.waitForIdle()
-        assertEquals(3, launchedCustom?.participants?.size)
-
-        // Verify 1-tap preset selection
-        composeTestRule.onNodeWithText("Stoicism Meets St. Petersburg").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        assertEquals("stoicism-meets-st-petersburg", launchedPreset?.id)
+        assertEquals("The Republic", launchedCustom?.work?.title)
+        assertEquals(listOf("Marcus Aurelius", "Hannah Arendt"), launchedCustom?.participants?.map { it.name })
     }
 
     @Test
@@ -1249,29 +1252,194 @@ class UiMotionAndPolishTest {
     }
 
     @Test
-    fun libraryShowsBookClubEntryAndRecentBookClubBadgeCleanly() {
+    fun bookClubPageShowsSeatedTablesAndBottomBarSelector() {
         val clubConv = buildStoicismBookClubPreviewConversation()
+        var selectedBookClubTab = false
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                Scaffold(
+                    bottomBar = {
+                        MemoriesBottomBar(
+                            destination = MemoriesDestination.BookClub,
+                            onSelectLibrary = {},
+                            onSelectBookClub = { selectedBookClubTab = true },
+                            onSelectSettings = {},
+                        )
+                    },
+                ) { padding ->
+                    BookClubScreenContent(
+                        state = MemoriesUiState(
+                            destination = MemoriesDestination.BookClub,
+                            conversations = listOf(clubConv),
+                        ),
+                        onOpenConversation = {},
+                        onDeleteConversation = {},
+                        onStartBookClub = {},
+                        onOpenAiDisclosure = {},
+                        modifier = Modifier.padding(padding),
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Your Book Clubs").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Book Club · 3").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Marcus Aurelius · Seneca · Dostoevsky").assertIsDisplayed()
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Book Club").fetchSemanticsNodes().size >= 2,
+        )
+        composeTestRule.onNodeWithText("Archive").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Settings").assertIsDisplayed()
+        assertFalse(selectedBookClubTab)
+    }
+
+    @Test
+    fun librarySearchMatchesAuthorAndTitleOnlyNotConversationalContent() {
+        val marcusConv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+        var query by mutableStateOf("choridion") // appears ONLY inside message prose, NOT author/title
+
         composeTestRule.setContent {
             MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 LibraryScreenContent(
                     state = MemoriesUiState(
                         libraryFilter = LibraryFilter.ALL,
-                        conversations = listOf(clubConv),
+                        libraryIsbnQuery = query,
+                        conversations = listOf(marcusConv),
                     ),
                     onSelectFilter = {},
                     onOpenConversation = {},
                     onDeleteConversation = {},
-                    onStartCuratedConversation = { _, _ -> },
                     onCreateCustomConversation = {},
                     onDeleteSavedReference = {},
                     onOpenAiDisclosure = {},
+                    onUpdateIsbnQuery = { query = it },
                 )
             }
         }
 
-        composeTestRule.onNodeWithText("Historical Figures Book Club").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Book Club · 3").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Marcus Aurelius · Seneca · Dostoevsky").assertIsDisplayed()
+        // Conversational content must NOT match
+        composeTestRule.onNodeWithText("No matching works in archive").assertIsDisplayed()
+
+        // Author matches
+        query = "Marcus"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Marcus Aurelius").assertIsDisplayed()
+
+        // Title matches (Marcus Aurelius card stays visible when searching by book title)
+        query = "Meditations"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Marcus Aurelius").assertIsDisplayed()
+    }
+
+    @Test
+    fun micButtonHoldToSpeakFiresPressStartAndPressEndOnRelease() {
+        val conv = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+        var pressStarts = 0
+        var pressEnds = 0
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = conv,
+                    composerText = "",
+                    isGeneratingReply = false,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Idle,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicPressStart = { pressStarts++ },
+                    onMicPressEnd = { pressEnds++ },
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithContentDescription("Hold to speak")
+            .assertIsDisplayed()
+            .performTouchInput {
+                down(center)
+            }
+        composeTestRule.waitForIdle()
+        assertEquals(1, pressStarts)
+        assertEquals(0, pressEnds)
+
+        composeTestRule.onNodeWithContentDescription("Hold to speak")
+            .performTouchInput {
+                up()
+            }
+        composeTestRule.waitForIdle()
+        assertEquals(1, pressStarts)
+        assertEquals(1, pressEnds)
+    }
+
+    @Test
+    fun customWorkDialogAutocompletePopulatesTitleAuthorYearAndIsbnOnSelection() {
+        var submitted: CustomWorkRequest? = null
+        var suggestions by mutableStateOf(emptyList<WorkAutocompleteSuggestion>())
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                CustomWorkDialog(
+                    settings = AppSettings(),
+                    onDismiss = {},
+                    onCreate = { submitted = it },
+                    autocompleteSuggestions = suggestions,
+                    onSearchAutocomplete = { query, type ->
+                        if (query.contains("Invisible", ignoreCase = true) && type == WorkType.BOOK) {
+                            suggestions = listOf(
+                                WorkAutocompleteSuggestion(
+                                    workType = WorkType.BOOK,
+                                    title = "Invisible Cities",
+                                    creatorName = "Italo Calvino",
+                                    yearOrEra = "1972",
+                                    eraAndOrigin = "Turin, Italy",
+                                    isbn = "9780156453806",
+                                    editionLabel = "Harcourt Brace 1972",
+                                    originalLanguage = "Italian",
+                                    primarySources = listOf(
+                                        "Invisible Cities (1972)",
+                                        "Published writings, letters, journals, and notebooks by Italo Calvino",
+                                    ),
+                                ),
+                            )
+                        }
+                    },
+                    onClearAutocomplete = { suggestions = emptyList() },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Book Title *").performTextInput("Invisible")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Invisible Cities (1972)").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Begin Dialogue").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Invisible Cities", submitted?.workTitle)
+        assertEquals("Italo Calvino", submitted?.creatorName)
+        assertEquals("1972", submitted?.yearOrEra)
+        assertEquals("Turin, Italy", submitted?.eraAndOrigin)
+        assertTrue(submitted?.primarySourcesRaw?.contains("Italo Calvino") == true)
+        assertTrue(submitted?.accentHint?.contains("Turin, Italy") == true)
+        assertEquals("978-0-1564-5380-6", submitted?.isbn)
+        assertEquals("Italian", submitted?.originalLanguage)
     }
 
     @Test
@@ -1485,7 +1653,6 @@ class UiMotionAndPolishTest {
                     onSelectFilter = {},
                     onOpenConversation = {},
                     onDeleteConversation = { deletedConvIds.add(it) },
-                    onStartCuratedConversation = { _, _ -> },
                     onCreateCustomConversation = {},
                     onDeleteSavedReference = { deletedNoteIds.add(it) },
                     onOpenAiDisclosure = {},
@@ -1532,8 +1699,7 @@ class UiMotionAndPolishTest {
     }
 
     @Test
-    fun libraryCuratedCardDoubleTapGuardPreventsDuplicateStarts() {
-        var starts = 0
+    fun libraryEmptyArchiveShowsZeroSampleContentAndOffersStartActions() {
         composeTestRule.setContent {
             MemoriesTheme(darkTheme = false, reducedMotion = true) {
                 LibraryScreenContent(
@@ -1541,7 +1707,6 @@ class UiMotionAndPolishTest {
                     onSelectFilter = {},
                     onOpenConversation = {},
                     onDeleteConversation = {},
-                    onStartCuratedConversation = { _, _ -> starts++ },
                     onCreateCustomConversation = {},
                     onDeleteSavedReference = {},
                     onOpenAiDisclosure = {},
@@ -1549,12 +1714,21 @@ class UiMotionAndPolishTest {
             }
         }
 
-        val haysRow = composeTestRule.onNodeWithText("Tr. Gregory Hays")
-        haysRow.assertHeightIsAtLeast(48.dp)
-        haysRow.performClick()
-        haysRow.performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(1, starts)
+        composeTestRule.onNodeWithText("Your archive is empty").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Scan ISBN").assertIsDisplayed()
+        // Zero hardcoded sample creators or curated catalog headings appear
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Curated Books & Movies")
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Marcus Aurelius", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Akira Kurosawa", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
     }
 
     @Test
@@ -1587,7 +1761,6 @@ class UiMotionAndPolishTest {
                             onSelectFilter = {},
                             onOpenConversation = {},
                             onDeleteConversation = {},
-                            onStartCuratedConversation = { _, _ -> },
                             onCreateCustomConversation = {},
                             onDeleteSavedReference = {},
                             onOpenAiDisclosure = {},
@@ -1699,12 +1872,10 @@ class UiMotionAndPolishTest {
 
         // 1. Library headings, touch targets, and non-redundant BottomBar contentDescription
         composeTestRule.onNodeWithText("Memories").assert(isHeading())
-        composeTestRule.onNodeWithText("Recent Dialogues").assert(isHeading())
-        composeTestRule.onNodeWithText("Curated Books & Movies").assert(isHeading())
+        composeTestRule.onNodeWithText("Your Books & Movies").assert(isHeading())
+        composeTestRule.onNodeWithText("Search by author or title…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Book Club").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Scan book ISBN")
-            .assertWidthIsAtLeast(48.dp)
-            .assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithContentDescription("Search by ISBN, title, or translator")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
         assertTrue(
@@ -1722,7 +1893,8 @@ class UiMotionAndPolishTest {
         activeView = "chat"
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Marcus Aurelius").assert(isHeading())
+        composeTestRule.onNodeWithText("Meditations").assert(isHeading())
+        composeTestRule.onNodeWithText("Marcus Aurelius").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Back to Archive")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
@@ -1747,7 +1919,7 @@ class UiMotionAndPolishTest {
         composeTestRule.onNodeWithContentDescription("Stop playback")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
-        composeTestRule.onNodeWithContentDescription("Stop voice input")
+        composeTestRule.onNodeWithContentDescription("Listening — release to finish")
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
 
@@ -1786,7 +1958,7 @@ class UiMotionAndPolishTest {
             hasText("Temporary error") and hasAnyAncestor(politeLiveRegionMatcher),
         ).assertIsDisplayed()
         composeTestRule.onNode(
-            hasText("Listening… speak your question") and hasAnyAncestor(politeLiveRegionMatcher),
+            hasText("Listening… hold to keep speaking, release when done") and hasAnyAncestor(politeLiveRegionMatcher),
         ).assertIsDisplayed()
         composeTestRule.onNode(
             hasText("Waiting on Gemini…", substring = true) and hasAnyAncestor(politeLiveRegionMatcher),
@@ -2005,10 +2177,10 @@ class UiMotionAndPolishTest {
     }
 
     private fun buildStoicismBookClubPreviewConversation(): Conversation {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
-        val seneca = CuratedCatalog.findById("seneca-the-younger")!!
-        val dostoevsky = CuratedCatalog.findById("fyodor-dostoevsky")!!
-        val work = CuratedCatalog.findWorkById("meditations-hays")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
+        val seneca = TestFixtures.findById("seneca-the-younger")!!
+        val dostoevsky = TestFixtures.findById("fyodor-dostoevsky")!!
+        val work = TestFixtures.findWorkById("meditations-hays")!!
         val participants = listOf(marcus, seneca, dostoevsky)
         val voices = CuratedCatalog.resolveClubVoiceProfiles(participants, AppSettings(), "club-preview")
         val pinned = ContextReference(
@@ -2095,7 +2267,7 @@ class UiMotionAndPolishTest {
     }
 
     private fun buildMarcusPreviewConversation(activePerspective: SpeakerPerspective): Conversation {
-        val marcus = CuratedCatalog.findById("marcus-aurelius")!!
+        val marcus = TestFixtures.findById("marcus-aurelius")!!
         val work = marcus.defaultWorks.first { it.translatorName.contains("Hays") }
         val pinned = ContextReference(
             workType = WorkType.BOOK,

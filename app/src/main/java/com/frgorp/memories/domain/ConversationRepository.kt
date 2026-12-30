@@ -28,7 +28,7 @@ interface ConversationRepository {
         creator: CreatorPersona,
         work: WorkContext,
         lockedVoiceProfile: VoiceProfile,
-        title: String = "${creator.name} — ${work.title}",
+        title: String = work.title,
         conversationId: String = UUID.randomUUID().toString(),
     ): Conversation
 
@@ -37,7 +37,7 @@ interface ConversationRepository {
         work: WorkContext,
         lockedVoiceProfile: VoiceProfile,
         lockedTranslatorVoiceProfile: VoiceProfile?,
-        title: String = "${creator.name} — ${work.title}",
+        title: String = work.title,
         conversationId: String = UUID.randomUUID().toString(),
     ): Conversation = createConversation(
         creator = creator,
@@ -117,7 +117,7 @@ interface ConversationRepository {
         }
         val lead = distinctParticipants.first()
         val leadVoice = lockedParticipantVoiceProfiles[lead.id] ?: lead.defaultVoiceProfile
-        val effectiveTitle = title.trim().ifEmpty { "Book Club — ${work.title}" }
+        val effectiveTitle = title.trim().ifEmpty { work.title }
         return createConversation(
             creator = lead,
             work = work,

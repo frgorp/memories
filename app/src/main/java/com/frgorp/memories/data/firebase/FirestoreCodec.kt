@@ -229,7 +229,7 @@ object FirestoreCodec {
 
         return Conversation(
             id = id,
-            title = data.stringOrDefault("title", "${creator.name} — ${work.title}"),
+            title = data.stringOrDefault("title", work.title),
             creator = creator,
             work = work,
             lockedVoiceProfile = lockedVoice,
@@ -347,6 +347,7 @@ object FirestoreCodec {
         "translatorName" to work.translatorName,
         "translatorPrimarySources" to work.translatorPrimarySources,
         "translatorNotes" to work.translatorNotes,
+        "coverImageUrl" to work.coverImageUrl,
     )
 
     private fun fromFirestoreWorkMap(data: Map<String, Any?>): WorkContext? {
@@ -370,6 +371,7 @@ object FirestoreCodec {
             translatorName = data.stringOrDefault("translatorName", ""),
             translatorPrimarySources = data.stringList("translatorPrimarySources"),
             translatorNotes = data.stringOrDefault("translatorNotes", ""),
+            coverImageUrl = data.stringOrDefault("coverImageUrl", ""),
         )
     }
 

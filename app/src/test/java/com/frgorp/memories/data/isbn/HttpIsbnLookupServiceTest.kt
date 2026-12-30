@@ -1,41 +1,54 @@
 package com.frgorp.memories.data.isbn
 
 import com.frgorp.memories.model.IsbnBookMetadata
+import com.frgorp.memories.model.VoiceGender
+import com.frgorp.memories.model.WorkType
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 class HttpIsbnLookupServiceTest {
 
     private lateinit var openLibraryServer: MockWebServer
     private lateinit var googleBooksServer: MockWebServer
+    private lateinit var wikidataServer: MockWebServer
+    private lateinit var wikipediaServer: MockWebServer
 
     @Before
     fun setUp() {
         openLibraryServer = MockWebServer().apply { start() }
         googleBooksServer = MockWebServer().apply { start() }
+        wikidataServer = MockWebServer().apply { start() }
+        wikipediaServer = MockWebServer().apply { start() }
     }
 
     @After
     fun tearDown() {
         runCatching { openLibraryServer.shutdown() }
         runCatching { googleBooksServer.shutdown() }
+        runCatching { wikidataServer.shutdown() }
+        runCatching { wikipediaServer.shutdown() }
     }
 
     private fun createService(
         openLibraryBaseUrl: String = openLibraryServer.url("/").toString(),
         googleBooksBaseUrl: String = googleBooksServer.url("/").toString(),
+        wikidataBaseUrl: String = wikidataServer.url("/").toString(),
+        wikipediaBaseUrl: String = wikipediaServer.url("/").toString(),
     ): HttpIsbnLookupService = HttpIsbnLookupService(
         httpClient = OkHttpClient.Builder()
             .connectTimeout(2, TimeUnit.SECONDS)
@@ -44,6 +57,8 @@ class HttpIsbnLookupServiceTest {
             .build(),
         openLibraryBaseUrl = openLibraryBaseUrl,
         googleBooksBaseUrl = googleBooksBaseUrl,
+        wikidataBaseUrl = wikidataBaseUrl,
+        wikipediaBaseUrl = wikipediaBaseUrl,
     )
 
     @Test
@@ -303,5 +318,364 @@ class HttpIsbnLookupServiceTest {
 
         assertEquals(0, openLibraryServer.requestCount)
         assertEquals(0, googleBooksServer.requestCount)
+    }
+
+    @Test
+    fun searchWorksBooksQueriesOpenLibraryAndFallsBackToGoogleBooks() = runTest {
+        openLibraryServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "docs": [
+                        {
+                          "title": "Invisible Cities",
+                          "author_name": ["Italo Calvino"],
+                          "first_publish_year": 1972,
+                          "isbn": ["9780156453806"],
+                          "language": ["ita"],
+                          "publisher": ["Harcourt Brace"]
+                        },
+                        {
+                          "title": "Invisible Cities",
+                          "author_name": ["Italo Calvino"],
+                          "first_publish_year": 1974
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val results = createService().searchWorks("Invisible Cities", WorkType.BOOK).getOrThrow()
+        assertEquals(1, results.size)
+        val first = results.single()
+        assertEquals("Invisible Cities", first.title)
+        assertEquals("Italo Calvino", first.creatorName)
+        assertEquals("1972", first.yearOrEra)
+        assertEquals("9780156453806", first.isbn)
+        assertEquals("Italian", first.originalLanguage)
+        assertEquals(HttpIsbnLookupService.SOURCE_OPEN_LIBRARY, first.sourceLabel)
+
+        // Fallback to Google Books when Open Library returns empty docs
+        openLibraryServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"docs": []}"""))
+        googleBooksServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "items": [
+                        {
+                          "volumeInfo": {
+                            "title": "The Odyssey",
+                            "subtitle": "Translated by Emily Wilson",
+                            "authors": ["Homer"],
+                            "publisher": "W. W. Norton",
+                            "publishedDate": "2018",
+                            "industryIdentifiers": [
+                              {"type": "ISBN_13", "identifier": "9780393356250"}
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val fallback = createService().searchWorks("The Odyssey", WorkType.BOOK).getOrThrow()
+        assertEquals(1, fallback.size)
+        assertEquals("The Odyssey", fallback.single().title)
+        assertEquals("Homer", fallback.single().creatorName)
+        assertEquals("Emily Wilson", fallback.single().translatorName)
+        assertEquals("9780393356250", fallback.single().isbn)
+        assertEquals(HttpIsbnLookupService.SOURCE_GOOGLE_BOOKS, fallback.single().sourceLabel)
+    }
+
+    @Test
+    fun searchWorksMoviesQueriesWikidataAndResolvesDirectorYearOriginLanguageAndPrimarySources() = runTest {
+        wikidataServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("action=wbsearchentities") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "search": [
+                                {
+                                  "id": "Q135465",
+                                  "label": "Rashomon",
+                                  "description": "1950 film directed by Akira Kurosawa"
+                                },
+                                {
+                                  "id": "Q1076912",
+                                  "label": "Rashomon",
+                                  "description": "short story by Ryunosuke Akutagawa"
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("action=query") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"query":{"search":[]}}""")
+                    path.contains("ids=Q135465") && path.contains("claims") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "entities": {
+                                "Q135465": {
+                                  "labels": {"en": {"value": "Rashomon"}},
+                                  "descriptions": {"en": {"value": "1950 film directed by Akira Kurosawa"}},
+                                  "sitelinks": {"enwiki": {"title": "Rashomon"}},
+                                  "claims": {
+                                    "P57": [{"mainsnak": {"datavalue": {"value": {"id": "Q8006"}}}}],
+                                    "P495": [{"mainsnak": {"datavalue": {"value": {"id": "Q17"}}}}],
+                                    "P364": [{"mainsnak": {"datavalue": {"value": {"id": "Q5287"}}}}],
+                                    "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+1950-08-25T00:00:00Z"}}}}]
+                                  }
+                                }
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("action=wbgetentities") && path.contains("props=labels") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "entities": {
+                                "Q8006": {"labels": {"en": {"value": "Akira Kurosawa"}}},
+                                "Q17": {"labels": {"en": {"value": "Japan"}}},
+                                "Q5287": {"labels": {"en": {"value": "Japanese"}}}
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        wikipediaServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "title": "Rashomon",
+                      "thumbnail": {
+                        "source": "https://upload.wikimedia.org/wikipedia/commons/rashomon_poster.jpg"
+                      }
+                    }
+                    """.trimIndent(),
+                ),
+        )
+
+        val movies = createService().searchWorks("Rashomon", WorkType.MOVIE).getOrThrow()
+        assertEquals(1, movies.size)
+        val rashomon = movies.single()
+        assertEquals(WorkType.MOVIE, rashomon.workType)
+        assertEquals("Rashomon", rashomon.title)
+        assertEquals("Akira Kurosawa", rashomon.creatorName)
+        assertEquals("1950", rashomon.yearOrEra)
+        assertEquals("Japan", rashomon.eraAndOrigin)
+        assertEquals("Japanese", rashomon.originalLanguage)
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/commons/rashomon_poster.jpg",
+            rashomon.coverImageUrl,
+        )
+        assertTrue(rashomon.primarySources.any { it.contains("Rashomon (1950)") })
+        assertTrue(rashomon.primarySources.any { it.contains("Akira Kurosawa") })
+        assertEquals(HttpIsbnLookupService.SOURCE_WIKIDATA, rashomon.sourceLabel)
+
+        // Single-character query skips network
+        val countBefore = wikidataServer.requestCount
+        val tooShort = createService().searchWorks("R", WorkType.MOVIE).getOrThrow()
+        assertTrue(tooShort.isEmpty())
+        assertEquals(countBefore, wikidataServer.requestCount)
+
+        // Offline degrades to empty list without failing
+        wikidataServer.shutdown()
+        val offline = createService().searchWorks("Stalker", WorkType.MOVIE)
+        assertTrue(offline.isSuccess)
+        assertTrue(offline.getOrThrow().isEmpty())
+    }
+
+    @Test
+    fun coverImageLoaderFetchesCachesAndReturnsNullGracefullyOnFailure() = runTest {
+        val tempDir = Files.createTempDirectory("memories-cover-test").toFile()
+        try {
+            val samplePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3, 4)
+            openLibraryServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "image/png")
+                    .setBody(Buffer().write(samplePng)),
+            )
+            openLibraryServer.enqueue(MockResponse().setResponseCode(404))
+
+            val loader = HttpCoverImageLoader(
+                cacheDir = tempDir,
+                httpClient = OkHttpClient.Builder().build(),
+            )
+
+            val okUrl = openLibraryServer.url("/cover.png").toString()
+            val first = loader.loadCoverBytes(okUrl)
+            assertArrayEquals(samplePng, first)
+            assertEquals(1, openLibraryServer.requestCount)
+
+            // Cached in memory (and on disk) -> zero extra HTTP calls
+            val second = loader.loadCoverBytes(okUrl)
+            assertArrayEquals(samplePng, second)
+            assertEquals(1, openLibraryServer.requestCount)
+
+            // 404 returns null cleanly and caches miss for the session
+            val missUrl = openLibraryServer.url("/missing.jpg").toString()
+            assertNull(loader.loadCoverBytes(missUrl))
+            assertNull(loader.loadCoverBytes(missUrl))
+            assertEquals(2, openLibraryServer.requestCount)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun researchCreatorResolvesFemaleGenderLifespanOriginNotableWorksAndCaches() = runTest {
+        wikidataServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("action=wbsearchentities") && path.contains("Jane") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "search": [
+                                {"id": "Q99999", "label": "Jane Austen", "description": "2007 biographical film by Julian Jarrold"},
+                                {"id": "Q36322", "label": "Jane Austen", "description": "English novelist"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+
+                    path.contains("action=wbgetentities") && path.contains("Q36322") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "entities": {
+                                "Q36322": {
+                                  "labels": {"en": {"value": "Jane Austen"}},
+                                  "descriptions": {"en": {"value": "English novelist"}},
+                                  "claims": {
+                                    "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}],
+                                    "P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581072"}}}}],
+                                    "P569": [{"mainsnak": {"datavalue": {"value": {"time": "+1775-12-16T00:00:00Z"}}}}],
+                                    "P570": [{"mainsnak": {"datavalue": {"value": {"time": "+1817-07-18T00:00:00Z"}}}}],
+                                    "P27": [{"mainsnak": {"datavalue": {"value": {"id": "Q145"}}}}],
+                                    "P19": [{"mainsnak": {"datavalue": {"value": {"id": "Q211867"}}}}],
+                                    "P103": [{"mainsnak": {"datavalue": {"value": {"id": "Q1860"}}}}],
+                                    "P800": [
+                                      {"mainsnak": {"datavalue": {"value": {"id": "Q170583"}}}},
+                                      {"mainsnak": {"datavalue": {"value": {"id": "Q211740"}}}}
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+
+                    path.contains("action=wbgetentities") && path.contains("Q145") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "entities": {
+                                "Q145": {"labels": {"en": {"value": "United Kingdom"}}},
+                                "Q211867": {"labels": {"en": {"value": "Steventon"}}},
+                                "Q1860": {"labels": {"en": {"value": "English"}}},
+                                "Q170583": {"labels": {"en": {"value": "Pride and Prejudice"}}},
+                                "Q211740": {"labels": {"en": {"value": "Persuasion"}}}
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val service = createService()
+        val first = service.researchCreator("Jane Austen", WorkType.BOOK).getOrThrow()
+        assertNotNull(first)
+        assertEquals("Jane Austen", first?.name)
+        assertEquals(VoiceGender.FEMALE, first?.voiceGender)
+        assertEquals("1775–1817", first?.lifespan)
+        assertEquals("Steventon, United Kingdom (1775–1817)", first?.eraAndOrigin)
+        assertEquals("English", first?.nativeLanguage)
+        assertTrue(first!!.shortBio.contains("English novelist"))
+        assertTrue(first.primarySources.contains("Pride and Prejudice"))
+        assertTrue(first.primarySources.contains("Persuasion"))
+        assertTrue(first.accentHint.contains("Steventon"))
+
+        // Second lookup hits in-memory cache with zero additional HTTP requests
+        val reqCount = wikidataServer.requestCount
+        val cached = service.researchCreator("Jane Austen", WorkType.BOOK).getOrThrow()
+        assertEquals(first, cached)
+        assertEquals(reqCount, wikidataServer.requestCount)
+    }
+
+    @Test
+    fun researchCreatorHandlesBceDatesAndOfflineGracefully() = runTest {
+        wikidataServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("action=wbsearchentities") && path.contains("Plato") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"search":[{"id":"Q859","label":"Plato","description":"ancient Greek philosopher"}]}""")
+                    path.contains("action=wbgetentities") && path.contains("Q859") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "entities": {
+                                "Q859": {
+                                  "labels": {"en": {"value": "Plato"}},
+                                  "descriptions": {"en": {"value": "ancient Greek philosopher"}},
+                                  "claims": {
+                                    "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}],
+                                    "P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581097"}}}}],
+                                    "P569": [{"mainsnak": {"datavalue": {"value": {"time": "-0427-00-00T00:00:00Z"}}}}],
+                                    "P570": [{"mainsnak": {"datavalue": {"value": {"time": "-0347-00-00T00:00:00Z"}}}}]
+                                  }
+                                }
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val service = createService()
+        val plato = service.researchCreator("Plato", WorkType.BOOK).getOrThrow()
+        assertNotNull(plato)
+        assertEquals(VoiceGender.MALE, plato?.voiceGender)
+        assertEquals("427 BCE–347 BCE", plato?.lifespan)
+
+        wikidataServer.shutdown()
+        val offline = service.researchCreator("Virginia Woolf", WorkType.BOOK)
+        assertTrue(offline.isSuccess)
+        assertNull(offline.getOrThrow())
     }
 }
