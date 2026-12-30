@@ -1600,7 +1600,7 @@ fun CustomWorkDialog(
                         OutlinedTextField(
                             value = forewordAuthorName,
                             onValueChange = { forewordAuthorName = it },
-                            label = { Text("Foreword / Intro Author (adds speaker)") },
+                            label = { Text("Foreword / Prologue / Intro Author (adds speaker)") },
                             placeholder = { Text("e.g. Tim Parks or Christian Gauss") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -1610,15 +1610,35 @@ fun CustomWorkDialog(
                             enter = MemoriesMotion.enterFadeExpand(reducedMotion),
                             exit = MemoriesMotion.exitFadeShrink(reducedMotion),
                         ) {
-                            OutlinedTextField(
-                                value = forewordNotes,
-                                onValueChange = { forewordNotes = it },
-                                label = { Text("$forewordRoleLabel Focus / Notes (optional)") },
-                                placeholder = { Text("Key themes or framing from their foreword/introduction…") },
-                                minLines = 2,
-                                maxLines = 3,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf("Foreword", "Prologue", "Introduction", "Preface", "Afterword", "Epilogue").forEach { roleOption ->
+                                        val selected = forewordRoleLabel.equals(roleOption, ignoreCase = true)
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                forewordRoleLabel = roleOption
+                                            },
+                                            label = { Text(roleOption, style = MaterialTheme.typography.labelSmall) },
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = forewordNotes,
+                                    onValueChange = { forewordNotes = it },
+                                    label = { Text("$forewordRoleLabel Focus / Notes (optional)") },
+                                    placeholder = { Text("Key themes or framing from their ${forewordRoleLabel.lowercase()}…") },
+                                    minLines = 2,
+                                    maxLines = 3,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }

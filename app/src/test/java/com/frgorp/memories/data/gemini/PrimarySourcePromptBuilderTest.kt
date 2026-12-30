@@ -749,7 +749,28 @@ class PrimarySourcePromptBuilderTest {
             work = prince,
             speakerPerspective = SpeakerPerspective.TRANSLATOR,
         )
+        assertTrue(translatorPrompt.contains("Relationship to \"The Prince\": You are the EDITION TRANSLATOR"))
+        assertTrue(translatorPrompt.contains("You did NOT conceive, plot, or originally write \"The Prince\""))
         assertTrue(translatorPrompt.contains("NEVER impersonate Niccolò Machiavelli"))
         assertTrue(translatorPrompt.contains("always refer to Niccolò Machiavelli in the third person"))
+
+        val (authorWithPrologue, princePrologue) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Niccolò Machiavelli",
+            workTitle = "The Prince",
+            isbn = "9780140449150",
+            originalLanguage = "Italian",
+            translatorName = "George Bull",
+            forewordAuthorName = "Tim Parks",
+            forewordRoleLabel = "Prologue",
+        )
+        val prologuePrompt = builder.buildSystemPrompt(
+            creator = authorWithPrologue,
+            work = princePrologue,
+            speakerPerspective = SpeakerPerspective.FOREWORD,
+        )
+        assertTrue(prologuePrompt.contains("Relationship to \"The Prince\": You are the PROLOGUE AUTHOR"))
+        assertTrue(prologuePrompt.contains("You did NOT write the main body of \"The Prince\""))
+        assertTrue(prologuePrompt.contains("composed the Prologue to frame, contextualize, and introduce"))
     }
 }

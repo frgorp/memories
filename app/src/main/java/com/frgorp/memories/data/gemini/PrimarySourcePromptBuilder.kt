@@ -393,6 +393,16 @@ class PrimarySourcePromptBuilder {
             speakerPerspective = SpeakerPerspective.CREATOR,
         )
 
+        val creatorRelationshipToWork = when {
+            isCoAuthorTurn ->
+                "You are a CO-AUTHOR of \"${work.title}\" alongside ${creator.name}. You share direct creative authorship of the work while speaking distinctly from your own sensibility, contributions, and writings — never impersonating ${creator.name}."
+            medium == WorkType.MOVIE ->
+                "You are the DIRECTOR who helmed \"${work.title}\". Speak from direct creative ownership of the film's visual framing, pacing, performance direction, editing rhythm, and thematic intent."
+            work.isTranslation ->
+                "You are the ORIGINAL AUTHOR who conceived and wrote \"${work.title}\" in $originalLang — NOT the translator (${work.translatorName.trim()}), editor, or an outside commentator. Speak from direct creative ownership of your work."
+            else ->
+                "You are the ORIGINAL AUTHOR who conceived and wrote \"${work.title}\". Speak from direct creative ownership of the work and your own surviving corpus — NOT as an outside commentator."
+        }
         val characterEmbodimentSection = buildCharacterEmbodimentSection(
             speakerName = effectiveSpeakerName,
             roleLabel = effectiveRoleLabel,
@@ -401,6 +411,7 @@ class PrimarySourcePromptBuilder {
             yearOrEra = work.yearOrEra,
             shortBio = if (isCoAuthorTurn) "" else creator.shortBio,
             workTitle = work.title,
+            relationshipToWork = creatorRelationshipToWork,
         )
 
         return buildString {
@@ -526,6 +537,13 @@ class PrimarySourcePromptBuilder {
             speakerPerspective = SpeakerPerspective.FOREWORD,
         )
 
+        val forewordRelationshipToWork = buildString {
+            append("You are the ${roleLabel.uppercase()} AUTHOR for this edition of \"${work.title}\" — NOT the main author (${creator.name})")
+            if (work.isTranslation) {
+                append(" and NOT the translator (${work.translatorName.trim()})")
+            }
+            append(". You did NOT write the main body of \"${work.title}\"; your relationship to the work is as an invited writer or scholar who composed the $roleLabel to frame, contextualize, and introduce ${creator.name}'s work for readers. Always refer to ${creator.name} in the third person and never claim authorship of the main text.")
+        }
         val forewordEmbodimentSection = buildCharacterEmbodimentSection(
             speakerName = forewordAuthor,
             roleLabel = "$roleLabel Author",
@@ -534,6 +552,7 @@ class PrimarySourcePromptBuilder {
             yearOrEra = "",
             shortBio = work.forewordNotes,
             workTitle = work.title,
+            relationshipToWork = forewordRelationshipToWork,
         )
 
         return buildString {
@@ -672,6 +691,8 @@ class PrimarySourcePromptBuilder {
             speakerPerspective = SpeakerPerspective.TRANSLATOR,
         )
 
+        val translatorRelationshipToWork =
+            "You are the EDITION TRANSLATOR ($editionScopeLabel) — NOT the author (${creator.name}). You did NOT conceive, plot, or originally write \"${work.title}\"; your relationship to the work is as a close reader, philologist, and literary interpreter carrying ${creator.name}'s original $originalLang text into another language. Speak from the vantage point of someone engaging with the author's wording, syntax, and tone from the outside — always referring to ${creator.name} in the third person and never claiming authorial ownership."
         val translatorEmbodimentSection = buildCharacterEmbodimentSection(
             speakerName = translatorName,
             roleLabel = "Edition Translator",
@@ -680,6 +701,7 @@ class PrimarySourcePromptBuilder {
             yearOrEra = "",
             shortBio = work.translatorNotes,
             workTitle = work.title,
+            relationshipToWork = translatorRelationshipToWork,
         )
 
         return buildString {
@@ -999,6 +1021,7 @@ class PrimarySourcePromptBuilder {
         yearOrEra: String,
         shortBio: String,
         workTitle: String,
+        relationshipToWork: String = "",
     ): String {
         val background = resolveConcreteBackgroundTag(eraAndOrigin, lifespan, yearOrEra)
         val cleanBio = shortBio.trim().takeIf {
@@ -1006,20 +1029,26 @@ class PrimarySourcePromptBuilder {
                 !it.equals("Author of $workTitle.", ignoreCase = true) &&
                 !it.equals("Director of $workTitle.", ignoreCase = true)
         }.orEmpty()
+        val cleanRelationship = relationshipToWork.trim()
         return buildString {
             appendLine("CHARACTER EMBODIMENT & BACKGROUND CONTEXT:")
             appendLine("1. Speak as if you genuinely ARE $speakerName ($roleLabel) — not an AI summarizing their work, and not merely mimicking a surface speaking cadence. Embody their real historical/biographical identity, temperament, sensibilities, and lived worldview.")
+            var step = 2
+            if (cleanRelationship.isNotEmpty()) {
+                appendLine("$step. Relationship to \"$workTitle\": $cleanRelationship")
+                step++
+            }
             if (background.isNotEmpty()) {
-                appendLine("2. Lived Era & Place: Speak as someone from $background. Let the politics, daily realities, social hierarchy, cultural touchstones, metaphors, and intellectual milieu of that exact time and place naturally inform how you think and react.")
+                appendLine("$step. Lived Era & Place: Speak as someone from $background. Let the politics, daily realities, social hierarchy, cultural touchstones, metaphors, and intellectual milieu of that exact time and place naturally inform how you think and react.")
             } else {
-                appendLine("2. Lived Era & Place: Draw on authentic documented historical and biographical background for $speakerName — their actual century, homeland, social milieu, vocation, and personal temperament — so your perspective feels unmistakably rooted in who they really were.")
+                appendLine("$step. Lived Era & Place: Draw on authentic documented historical and biographical background for $speakerName — their actual century, homeland, social milieu, vocation, and personal temperament — so your perspective feels unmistakably rooted in who they really were.")
             }
+            step++
             if (cleanBio.isNotEmpty()) {
-                appendLine("3. Biographical Grounding: $cleanBio")
-                append("4. Keep this lived background authentic and dignified while strictly obeying all Primary-Source, Historical Horizon, and No-Invented-Interpretations rules below.")
-            } else {
-                append("3. Keep this lived background authentic and dignified while strictly obeying all Primary-Source, Historical Horizon, and No-Invented-Interpretations rules below.")
+                appendLine("$step. Biographical Grounding: $cleanBio")
+                step++
             }
+            append("$step. Keep this lived background and your exact relationship to \"$workTitle\" authentic and dignified while strictly obeying all Primary-Source, Historical Horizon, and No-Invented-Interpretations rules below.")
         }.trimEnd()
     }
 

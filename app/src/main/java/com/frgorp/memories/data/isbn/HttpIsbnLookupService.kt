@@ -1171,6 +1171,8 @@ class HttpIsbnLookupService(
     private fun mapForewordRoleLabel(text: String): String? {
         val lower = text.lowercase(Locale.US)
         return when {
+            lower.contains("prologue") -> "Prologue"
+            lower.contains("epilogue") -> "Epilogue"
             lower.contains("foreword") -> "Foreword"
             lower.contains("introduc") -> "Introduction"
             lower.contains("preface") -> "Preface"
@@ -1418,12 +1420,12 @@ class HttpIsbnLookupService(
         )
         private val PARENTHETICAL_ROLE_REGEX = Regex("\\s*\\([^)]*\\)\\s*")
         private val TRAILING_TRANSLATOR_SUFFIX_REGEX = Regex("(?i)\\s*,?\\s*translator\\s*$")
-        private val TRAILING_FOREWORD_SUFFIX_REGEX = Regex("(?i)\\s*,?\\s*(?:foreword|introduction|preface|afterword)\\s*$")
+        private val TRAILING_FOREWORD_SUFFIX_REGEX = Regex("(?i)\\s*,?\\s*(?:foreword|prologue|introduction|preface|afterword|epilogue)\\s*$")
         private val TRANSLATED_BY_REGEX = Regex(
             "(?i)(?:translated|translation)[^.;()\\[\\]]{0,60}?\\bby\\s+([^.;/()\\[\\]]{2,80})",
         )
         private val FOREWORD_BY_REGEX = Regex(
-            "(?i)\\b(foreword|introduction|preface|afterword)[^.;()\\[\\]]{0,40}?\\bby\\s+([^.;/()\\[\\]]{2,80})",
+            "(?i)\\b(foreword|prologue|introduction|preface|afterword|epilogue)[^.;()\\[\\]]{0,40}?\\bby\\s+([^.;/()\\[\\]]{2,80})",
         )
         private val TRANSLATION_CLAUSE_TAIL_REGEX = Regex("(?i)[,\\s]+(?:translated|translation).*$")
         private val LEADING_BY_REGEX = Regex("(?i)^by\\s+")

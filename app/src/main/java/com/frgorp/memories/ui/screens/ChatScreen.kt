@@ -1608,9 +1608,22 @@ private fun SideBySideSpeakerSwitcher(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            val relationshipBanner = if (translatorSelected) {
+                "Sending to ${conversation.work.translatorName} (Translator) · Translated this edition, not the author"
+            } else {
+                "Sending to ${conversation.creator.name} (Author) · Original creator of the work"
+            }
+            Text(
+                text = relationshipBanner,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (translatorSelected) extended.translatorAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1731,7 +1744,7 @@ private fun SideBySideSpeakerSwitcher(
                             }
                         }
                         Text(
-                            text = if (isbnShort.isNotBlank()) "ISBN $isbnShort" else "This edition only",
+                            text = if (isbnShort.isNotBlank()) "Translator · ISBN $isbnShort" else "Translator · This edition",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1802,7 +1815,7 @@ private fun EditionSpeakerSelectorStrip(
                     perspective = SpeakerPerspective.CREATOR,
                     coAuthorName = null,
                     title = "Author · ${shortHistoricalFigureName(conversation.creator.name)}",
-                    subtitle = if (conversation.supportsTranslatorPerspective) "Original $origLang" else conversation.work.workType.creatorRoleLabel,
+                    subtitle = if (conversation.supportsTranslatorPerspective) "Original Author · $origLang" else "Original Author",
                     voiceName = conversation.lockedVoiceProfile.prebuiltVoiceName,
                     accent = extended.bookAccent,
                     container = extended.bookContainer,
@@ -1818,7 +1831,7 @@ private fun EditionSpeakerSelectorStrip(
                         perspective = SpeakerPerspective.CREATOR,
                         coAuthorName = coAuthor,
                         title = "Co-Author · ${shortHistoricalFigureName(coAuthor)}",
-                        subtitle = coAuthor,
+                        subtitle = "Co-Author · Shared creator",
                         voiceName = coVoice.prebuiltVoiceName,
                         accent = extended.bookAccent,
                         container = extended.bookContainer,
@@ -1835,7 +1848,7 @@ private fun EditionSpeakerSelectorStrip(
                         perspective = SpeakerPerspective.TRANSLATOR,
                         coAuthorName = null,
                         title = "Tr. ${shortHistoricalFigureName(conversation.work.translatorName)}",
-                        subtitle = if (isbnShort.isNotBlank()) "ISBN $isbnShort" else "Edition translator",
+                        subtitle = if (isbnShort.isNotBlank()) "Translator · ISBN $isbnShort" else "Translator · This edition",
                         voiceName = trVoice.prebuiltVoiceName,
                         accent = extended.translatorAccent,
                         container = extended.translatorContainer,
@@ -1853,7 +1866,7 @@ private fun EditionSpeakerSelectorStrip(
                         perspective = SpeakerPerspective.FOREWORD,
                         coAuthorName = null,
                         title = "$roleLabel · ${shortHistoricalFigureName(conversation.work.forewordAuthorName)}",
-                        subtitle = conversation.work.forewordAuthorName,
+                        subtitle = "$roleLabel Author · Framing essay",
                         voiceName = fwVoice.prebuiltVoiceName,
                         accent = extended.movieAccent,
                         container = extended.movieContainer,
@@ -1863,6 +1876,19 @@ private fun EditionSpeakerSelectorStrip(
                 )
             }
         }
+    }
+
+    val activeRelationshipBanner = when {
+        conversation.activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR && conversation.supportsTranslatorPerspective ->
+            "Sending to ${conversation.work.translatorName} (Translator) · Translated this edition, not the author"
+        conversation.activeSpeakerPerspective == SpeakerPerspective.FOREWORD && conversation.supportsForewordPerspective -> {
+            val fwRole = conversation.work.normalizedForewordRoleLabel
+            "Sending to ${conversation.work.forewordAuthorName} ($fwRole Author) · Wrote the ${fwRole.lowercase()}, not the main book"
+        }
+        conversation.effectiveActiveCoAuthorName != null ->
+            "Sending to ${conversation.effectiveActiveCoAuthorName} (Co-Author) · Shared creator of the work"
+        else ->
+            "Sending to ${conversation.creator.name} (Author) · Original creator of the work"
     }
 
     Surface(
@@ -1876,9 +1902,13 @@ private fun EditionSpeakerSelectorStrip(
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
-                text = "Sending to ${conversation.activeSpeakerDisplayName()} (${conversation.activeSpeakerRoleLabel()})",
+                text = activeRelationshipBanner,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    conversation.activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR -> extended.translatorAccent
+                    conversation.activeSpeakerPerspective == SpeakerPerspective.FOREWORD -> extended.movieAccent
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 2.dp),
@@ -2359,7 +2389,7 @@ private fun CreatorMessageCard(
             val name = message.speakerDisplayName.ifBlank {
                 conversation.work.forewordAuthorName.ifBlank { conversation.work.normalizedForewordRoleLabel }
             }
-            "$name · ${conversation.work.normalizedForewordRoleLabel}"
+            "$name · ${conversation.work.normalizedForewordRoleLabel} Author"
         }
         isCoAuthorTurn -> {
             val role = if (isBook) "Co-Author" else "Co-Director"
@@ -2371,9 +2401,10 @@ private fun CreatorMessageCard(
         isBookClub && clubParticipant != null -> clubParticipant.lifespan.ifBlank { conversation.work.title }
         isTranslatorTurn -> conversation.work.formattedIsbn
             .takeIf { it.isNotBlank() }
-            ?.let { "ISBN $it" }
-            ?: "This translation"
-        isForewordTurn -> "${conversation.work.normalizedForewordRoleLabel} · ${conversation.work.title}"
+            ?.let { "Translator · ISBN $it" }
+            ?: "Translated edition"
+        isForewordTurn -> "${conversation.work.normalizedForewordRoleLabel} Author · ${conversation.work.title}"
+        isCoAuthorTurn -> "Co-Author · ${conversation.work.title}"
         isBook && conversation.supportsTranslatorPerspective && conversation.work.originalLanguage.isNotBlank() ->
             "Original ${conversation.work.originalLanguage}"
         else -> conversation.work.title

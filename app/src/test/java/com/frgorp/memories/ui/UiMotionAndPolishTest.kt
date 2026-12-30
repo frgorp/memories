@@ -2403,12 +2403,20 @@ class UiMotionAndPolishTest {
 
         composeTestRule.onNodeWithText("The Prince").assertIsDisplayed()
         composeTestRule.onNodeWithText("Author · Niccolò Machiavelli").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Tr. George Bull").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sending to Niccolò Machiavelli (Author) · Original creator of the work")
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tr. George Bull").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(SpeakerPerspective.TRANSLATOR, activePerspective)
+        composeTestRule.onNodeWithText("Sending to George Bull (Translator) · Translated this edition, not the author")
+            .assertIsDisplayed()
+
         composeTestRule.onNodeWithText("Foreword · Tim Parks").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(SpeakerPerspective.FOREWORD, activePerspective)
-        composeTestRule.onNodeWithText("Sending to Tim Parks (Foreword)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sending to Tim Parks (Foreword Author) · Wrote the foreword, not the main book")
+            .assertIsDisplayed()
         composeTestRule.onNodeWithText("Ask Tim Parks (foreword)…").assertIsDisplayed()
 
         // Contributor selector must sit at the bottom right above the composer input, below the top bar
@@ -2491,7 +2499,8 @@ class UiMotionAndPolishTest {
         composeTestRule.waitForIdle()
 
         assertEquals("Terry Pratchett", activeCoAuthor)
-        composeTestRule.onNodeWithText("Sending to Terry Pratchett (Co-Author)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sending to Terry Pratchett (Co-Author) · Shared creator of the work")
+            .assertIsDisplayed()
         composeTestRule.onNodeWithText("Ask Terry Pratchett…").assertIsDisplayed()
 
         val coAuthorBounds = composeTestRule.onNodeWithText("Co-Author · Terry Pratchett").fetchSemanticsNode().boundsInRoot
