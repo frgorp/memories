@@ -74,36 +74,69 @@ Memories builds and runs locally with **zero checked-in secrets** and **no `goog
    ```
 2. **Optional build-time `.env` configuration** (gitignored; shell environment variables take precedence over `.env`, and matching `EXPO_PUBLIC_*` Penpal variables are accepted as a lower-priority fallback):
    ```bash
-   cp .env.example .env
+   make env-init   # Copies .env.example -> .env if .env does not already exist
    ```
    - `MEMORIES_GEMINI_API_KEY` — optional build-time default (you can also enter/update your BYOK key directly in the app's **Settings** screen; it is never synced to Firestore).
    - `MEMORIES_FIREBASE_API_KEY` / `MEMORIES_FIREBASE_ANDROID_API_KEY`, `MEMORIES_FIREBASE_PROJECT_ID`, `MEMORIES_FIREBASE_APP_ID` / `MEMORIES_FIREBASE_ANDROID_APP_ID`, `MEMORIES_FIREBASE_STORAGE_BUCKET`, `MEMORIES_FIREBASE_MESSAGING_SENDER_ID`, `MEMORIES_GOOGLE_WEB_CLIENT_ID` — optional Firebase Auth & Cloud Firestore configuration (can also be supplied at runtime under **Settings → Firebase Cloud Sync → Runtime Firebase Configuration**).
+   - `FIREBASE_APP_DISTRIBUTION_APP_ID`, `FIREBASE_APP_DISTRIBUTION_GROUPS`, `FIREBASE_APP_DISTRIBUTION_TESTERS` — optional defaults for `make distribute` (never bundled into `BuildConfig` or the APK; automatically reuses `MEMORIES_FIREBASE_ANDROID_APP_ID` / `MEMORIES_FIREBASE_APP_ID` when unset).
 3. **Deploy Firestore Security Rules (`firestore.rules`):**
    Enable **Authentication (Google Sign-In provider)** and **Cloud Firestore** in the Firebase Console, then deploy [`firestore.rules`](firestore.rules) to restrict `users/{userId}` subcollections (`meta/`, `conversations/`, `references/`) strictly to Google-authenticated owners (`request.auth.uid == userId && request.auth.token.firebase.sign_in_provider == 'google.com'`) while explicitly denying root `/users/{userId}` profile writes to prevent storing unnecessary PII.
 
-## Building, Testing & Regenerating Screenshots
+## Building, Distributing & Testing
 
-Requires **JDK 17** and **Android SDK 35** (`compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`).
+Requires **JDK 17–21** (with `javac` & `jlink`, auto-detected by `scripts/build-apk.sh`) and **Android SDK 35** (`compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`).
 
 ```bash
-# Point JAVA_HOME to JDK 17 and ANDROID_HOME to Android SDK 35 if not already set in your shell
-export JAVA_HOME=/path/to/jdk-17
-export ANDROID_HOME=/path/to/android-sdk
+# 1. Create gitignored .env (if needed) and verify JDK 17-21, Android SDK 35, and redacted .env status
+make env-init
+make apk-check
 
-# Run all JVM + Robolectric unit tests
-./gradlew :app:testDebugUnitTest
+# 2. Build a standalone, sideloadable release APK (./memories.apk) with auto-incremented versionCode/versionName
+make apk
 
-# Build debug APK and run Android Lint
-./gradlew :app:assembleDebug :app:lintDebug
+# Optional: build a debug APK (./memories.apk) or clean-rebuild release
+make apk-debug
+make apk-clean
+
+# Run all JVM + Robolectric unit tests and Android Lint
+make check
 
 # Regenerate the 4 portrait README screenshots headlessly via Roborazzi + Robolectric
 ./gradlew :app:testDebugUnitTest -Dmemories.recordScreenshots=true --tests "*ReadmeScreenshotTest"
 ```
 
-Install the debug APK onto a connected device via ADB:
+Install the built APK onto a connected device via ADB:
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r memories.apk
 ```
+
+### Private APK Distribution (Firebase App Distribution)
+
+To share `memories.apk` privately with invited testers (non-indexed, mirroring [Penpal](https://github.com/frgorp/penpal)), Memories includes `make distribute` powered by [Firebase App Distribution](https://firebase.google.com/docs/app-distribution):
+
+```bash
+# 1. One-time setup:
+#    - In Firebase Console -> Release & Monitor -> App Distribution, click "Get started"
+#    - Log in to the Firebase CLI once:
+firebase login   # (or: npx firebase-tools login)
+
+# 2. Verify Android App ID (auto-reuses MEMORIES_FIREBASE_ANDROID_APP_ID from .env), CLI, Auth, and APK
+make distribute-check
+
+# 3. Bump version, build a fresh release APK (./memories.apk), and upload privately
+make distribute
+
+# Optional: notify specific Firebase tester group(s) or tester email(s) and add custom release notes
+make distribute GROUPS=friends NOTES="Updated voice & translator view"
+make distribute TESTERS="alice@example.com,bob@example.com"
+
+# Optional: upload an already-built ./memories.apk without rebuilding
+make distribute-only
+```
+
+Every `make apk` / `make distribute` automatically increments Android `versionCode` (using `max(git commit count, previous local build + 1)`, persisted in gitignored `.memories-version-code`) and stamps `versionName` as `1.0.<versionCode>` via Gradle properties without dirtying `app/build.gradle.kts` in git. Override explicitly with `VERSION_NAME=1.2.0 VERSION_CODE=100 make apk`.
+
+By default, release APKs sign with the local Android debug keystore (matching Penpal's sideloadable workflow and Firebase Google Sign-In SHA-1 registration); to sign with a dedicated release keystore instead, set `MEMORIES_RELEASE_STORE_FILE`, `MEMORIES_RELEASE_STORE_PASSWORD`, `MEMORIES_RELEASE_KEY_ALIAS`, and `MEMORIES_RELEASE_KEY_PASSWORD` in `.env` or your shell environment.
 
 See [`AGENTS.md`](AGENTS.md) for the complete architecture guide, non-negotiable design invariants, and key files map.
 

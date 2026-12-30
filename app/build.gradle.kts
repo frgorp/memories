@@ -104,6 +104,35 @@ val googleWebClientId = resolveConfigValue(
     fallbackKeys = listOf("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID"),
 )
 
+val resolvedVersionCode = (
+    (findProperty("MEMORIES_VERSION_CODE") as? String)
+        ?: System.getenv("MEMORIES_VERSION_CODE")
+        ?: System.getenv("VERSION_CODE")
+)?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+
+val resolvedVersionName = (
+    (findProperty("MEMORIES_VERSION_NAME") as? String)
+        ?: System.getenv("MEMORIES_VERSION_NAME")
+        ?: System.getenv("VERSION_NAME")
+)?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0.0"
+
+val releaseStoreFilePath = resolveConfigValue(
+    primaryKeys = listOf("MEMORIES_RELEASE_STORE_FILE"),
+)
+val releaseStorePassword = resolveConfigValue(
+    primaryKeys = listOf("MEMORIES_RELEASE_STORE_PASSWORD"),
+)
+val releaseKeyAlias = resolveConfigValue(
+    primaryKeys = listOf("MEMORIES_RELEASE_KEY_ALIAS"),
+)
+val releaseKeyPassword = resolveConfigValue(
+    primaryKeys = listOf("MEMORIES_RELEASE_KEY_PASSWORD"),
+)
+val hasReleaseSigningConfig = releaseStoreFilePath.isNotEmpty() &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
+
 android {
     namespace = "com.frgorp.memories"
     compileSdk = 35
@@ -112,8 +141,8 @@ android {
         applicationId = "com.frgorp.memories"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -129,8 +158,27 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", googleWebClientId.toBuildConfigStringLiteral())
     }
 
+    signingConfigs {
+        if (hasReleaseSigningConfig) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            // Use custom release keystore when configured; otherwise sign with the
+            // debug keystore so `make apk` / `make distribute` produce a sideloadable APK
+            // whose SHA-1 matches local Firebase Google Sign-In registration (Penpal parity).
+            signingConfig = if (hasReleaseSigningConfig) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
