@@ -174,6 +174,7 @@ class ReadmeScreenshotTest {
                     onDismissChatError = {},
                     onDismissInfoMessage = {},
                     settings = defaultPreviewSettings(),
+                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 0),
                 )
             }
         }
@@ -235,6 +236,7 @@ class ReadmeScreenshotTest {
                     onDismissChatError = {},
                     onDismissInfoMessage = {},
                     settings = defaultPreviewSettings(),
+                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 0),
                 )
             }
         }
@@ -366,6 +368,7 @@ class ReadmeScreenshotTest {
                     onDismissInfoMessage = {},
                     settings = defaultPreviewSettings(),
                     audioQueueState = queueState,
+                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 0),
                 )
             }
         }

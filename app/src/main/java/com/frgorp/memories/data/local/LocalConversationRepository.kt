@@ -152,6 +152,26 @@ class LocalConversationRepository(
         lockedTranslatorVoiceProfile: VoiceProfile?,
         title: String,
         conversationId: String,
+    ): Conversation = createConversation(
+        creator = creator,
+        work = work,
+        lockedVoiceProfile = lockedVoiceProfile,
+        lockedTranslatorVoiceProfile = lockedTranslatorVoiceProfile,
+        lockedForewordVoiceProfile = null,
+        lockedCoAuthorVoiceProfiles = emptyMap(),
+        title = title,
+        conversationId = conversationId,
+    )
+
+    override suspend fun createConversation(
+        creator: CreatorPersona,
+        work: WorkContext,
+        lockedVoiceProfile: VoiceProfile,
+        lockedTranslatorVoiceProfile: VoiceProfile?,
+        lockedForewordVoiceProfile: VoiceProfile?,
+        lockedCoAuthorVoiceProfiles: Map<String, VoiceProfile>,
+        title: String,
+        conversationId: String,
     ): Conversation = mutex.withLock {
         ensureHydratedLocked()
         val now = clock()
@@ -167,7 +187,10 @@ class LocalConversationRepository(
             updatedAtEpochMs = nowMs,
             updatedAtIso = now.toString(),
             lockedTranslatorVoiceProfile = lockedTranslatorVoiceProfile,
+            lockedForewordVoiceProfile = lockedForewordVoiceProfile,
+            lockedCoAuthorVoiceProfiles = lockedCoAuthorVoiceProfiles,
             activeSpeakerPerspective = SpeakerPerspective.CREATOR,
+            activeCoAuthorName = null,
         )
         val updated = (listOf(conversation) + _conversations.value.filterNot { it.id == conversationId })
             .sortedByDescending { it.updatedAtEpochMs }
@@ -414,9 +437,56 @@ class LocalConversationRepository(
         }
     }
 
+    override suspend fun updateLockedForewordVoiceProfileDesign(
+        conversationId: String,
+        designedVoiceId: String?,
+        expiresAtIso: String?,
+    ) {
+        mutex.withLock {
+            ensureHydratedLocked()
+            val now = clock()
+            val nowMs = now.toEpochMilli()
+            var changed = false
+            val updated = _conversations.value.map { conv ->
+                val forewordProfile = conv.lockedForewordVoiceProfile
+                if (conv.id != conversationId || forewordProfile == null) {
+                    conv
+                } else {
+                    changed = true
+                    val normalizedId = designedVoiceId?.trim()?.takeIf { it.isNotEmpty() }
+                    conv.copy(
+                        lockedForewordVoiceProfile = forewordProfile.copy(
+                            designedVoiceId = normalizedId,
+                            designedVoiceExpiresAtIso = if (normalizedId == null) null else expiresAtIso,
+                        ),
+                        updatedAtEpochMs = nowMs,
+                        updatedAtIso = now.toString(),
+                    )
+                }
+            }
+            if (changed) {
+                val sorted = updated.sortedByDescending { it.updatedAtEpochMs }
+                persistConversations(sorted)
+                _conversations.value = sorted
+            }
+        }
+    }
+
     override suspend fun updateActiveSpeakerPerspective(
         conversationId: String,
         perspective: SpeakerPerspective,
+    ) {
+        updateActiveEditionSpeaker(
+            conversationId = conversationId,
+            perspective = perspective,
+            coAuthorName = null,
+        )
+    }
+
+    override suspend fun updateActiveEditionSpeaker(
+        conversationId: String,
+        perspective: SpeakerPerspective,
+        coAuthorName: String?,
     ) {
         mutex.withLock {
             ensureHydratedLocked()
@@ -427,17 +497,27 @@ class LocalConversationRepository(
                 if (conv.id != conversationId) {
                     conv
                 } else {
-                    val effective = if (perspective == SpeakerPerspective.TRANSLATOR && !conv.work.isTranslation) {
-                        SpeakerPerspective.CREATOR
-                    } else {
-                        perspective
+                    val effective = when {
+                        perspective == SpeakerPerspective.TRANSLATOR && !conv.work.isTranslation ->
+                            SpeakerPerspective.CREATOR
+                        perspective == SpeakerPerspective.FOREWORD && !conv.work.hasForewordAuthor ->
+                            SpeakerPerspective.CREATOR
+                        else -> perspective
                     }
-                    if (conv.activeSpeakerPerspective == effective) {
+                    val effectiveCoAuthor = if (effective == SpeakerPerspective.CREATOR) {
+                        coAuthorName?.trim()?.takeIf { candidate ->
+                            candidate.isNotEmpty() && conv.work.coAuthorNames.any { it.equals(candidate, ignoreCase = true) }
+                        }
+                    } else {
+                        null
+                    }
+                    if (conv.activeSpeakerPerspective == effective && conv.activeCoAuthorName == effectiveCoAuthor) {
                         conv
                     } else {
                         changed = true
                         conv.copy(
                             activeSpeakerPerspective = effective,
+                            activeCoAuthorName = effectiveCoAuthor,
                             updatedAtEpochMs = nowMs,
                             updatedAtIso = now.toString(),
                         )

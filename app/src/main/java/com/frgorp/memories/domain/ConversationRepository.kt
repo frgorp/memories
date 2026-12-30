@@ -47,6 +47,27 @@ interface ConversationRepository {
         conversationId = conversationId,
     )
 
+    suspend fun createConversation(
+        creator: CreatorPersona,
+        work: WorkContext,
+        lockedVoiceProfile: VoiceProfile,
+        lockedTranslatorVoiceProfile: VoiceProfile?,
+        lockedForewordVoiceProfile: VoiceProfile?,
+        lockedCoAuthorVoiceProfiles: Map<String, VoiceProfile> = emptyMap(),
+        title: String = work.title,
+        conversationId: String = UUID.randomUUID().toString(),
+    ): Conversation = createConversation(
+        creator = creator,
+        work = work,
+        lockedVoiceProfile = lockedVoiceProfile,
+        lockedTranslatorVoiceProfile = lockedTranslatorVoiceProfile,
+        title = title,
+        conversationId = conversationId,
+    ).copy(
+        lockedForewordVoiceProfile = lockedForewordVoiceProfile,
+        lockedCoAuthorVoiceProfiles = lockedCoAuthorVoiceProfiles,
+    )
+
     suspend fun appendMessage(conversationId: String, message: ChatMessage): Conversation?
 
     suspend fun updateMessageAudioPath(
@@ -90,6 +111,20 @@ interface ConversationRepository {
     suspend fun updateActiveSpeakerPerspective(
         conversationId: String,
         perspective: SpeakerPerspective,
+    ) = Unit
+
+    suspend fun updateActiveEditionSpeaker(
+        conversationId: String,
+        perspective: SpeakerPerspective,
+        coAuthorName: String? = null,
+    ) {
+        updateActiveSpeakerPerspective(conversationId, perspective)
+    }
+
+    suspend fun updateLockedForewordVoiceProfileDesign(
+        conversationId: String,
+        designedVoiceId: String?,
+        expiresAtIso: String?,
     ) = Unit
 
     /**

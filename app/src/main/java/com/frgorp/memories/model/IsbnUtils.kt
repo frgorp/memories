@@ -17,14 +17,22 @@ data class IsbnBookMetadata(
     val editionLabel: String = "",
     val originalLanguage: String = "",
     val translatorName: String = "",
+    val forewordAuthorName: String = "",
+    val forewordRoleLabel: String = "Foreword",
     val coverImageUrl: String = "",
     val sourceLabel: String = "",
 ) {
+    val splitAuthors: List<String>
+        get() = IsbnUtils.splitAuthorList(authors)
+
     val primaryAuthor: String
-        get() = authors.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        get() = splitAuthors.firstOrNull().orEmpty()
+
+    val coAuthors: List<String>
+        get() = splitAuthors.drop(1)
 
     val formattedAuthors: String
-        get() = authors.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+        get() = splitAuthors.joinToString(", ")
 
     val formattedIsbn: String
         get() = IsbnUtils.formatIsbnDisplay(isbn)
@@ -39,6 +47,7 @@ data class WorkAutocompleteSuggestion(
     val workType: WorkType,
     val title: String,
     val creatorName: String = "",
+    val coAuthorNames: List<String> = emptyList(),
     val creatorVoiceGender: VoiceGender? = null,
     val yearOrEra: String = "",
     val eraAndOrigin: String = "",
@@ -46,10 +55,15 @@ data class WorkAutocompleteSuggestion(
     val editionLabel: String = "",
     val originalLanguage: String = "",
     val translatorName: String = "",
+    val forewordAuthorName: String = "",
+    val forewordRoleLabel: String = "Foreword",
     val primarySources: List<String> = emptyList(),
     val coverImageUrl: String = "",
     val sourceLabel: String = "",
 ) {
+    val allAuthors: List<String>
+        get() = IsbnUtils.splitAuthorList(listOf(creatorName) + coAuthorNames)
+
     val formattedIsbn: String
         get() = if (isbn.isBlank()) "" else IsbnUtils.formatIsbnDisplay(isbn)
 }
@@ -70,6 +84,7 @@ data class CreatorResearchProfile(
     val eraAndOrigin: String = "",
     val nativeLanguage: String = "",
     val shortBio: String = "",
+    val intellectualStyle: String = "",
     val primarySources: List<String> = emptyList(),
     val accentHint: String = "",
     val sourceLabel: String = "",
@@ -84,6 +99,10 @@ object IsbnUtils {
     private val PREFIX_REGEX = Regex("(?i)^isbn(?:-?(?:10|13))?[:\\s]*")
     private val SEPARATOR_REGEX = Regex("[\\s-]+")
     private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
+    private val AUTHOR_MAJOR_SPLIT_REGEX = Regex("(?:\\s*;\\s*|\\s+\\|\\s+|\\s+&\\s+|\\s+and\\s+)", RegexOption.IGNORE_CASE)
+    private val AUTHOR_ROLE_PAREN_REGEX = Regex("\\s*\\([^)]*(?:author|editor|ed\\.|translat|foreword|introduc|preface|afterword|illustrator)[^)]*\\)\\s*", RegexOption.IGNORE_CASE)
+    private val AUTHOR_YEAR_SEGMENT_REGEX = Regex("^(?:c\\.\\s*)?\\d{3,4}\\s*(?:bce|ce|ad|bc)?(?:\\s*[-–]\\s*(?:\\d{1,4}\\s*(?:bce|ce|ad|bc)?)?)?$", RegexOption.IGNORE_CASE)
+    private val INITIAL_TOKEN_REGEX = Regex("^(?:[A-Z]\\.\\s*)+$")
     private val PURE_BARCODE_CHARS_REGEX = Regex("^[0-9Xx\\s-]+$")
     private val EXPLICIT_ISBN_LABEL_REGEX = Regex(
         "(?i)(?:urn:isbn:|\\bisbn(?:[- ]?(?:10|13))?\\s*[:=/]\\s*)([0-9][0-9\\s-]{8,16}[0-9Xx])(?![0-9A-Za-z])",
@@ -169,6 +188,113 @@ object IsbnUtils {
                 "${normalized.substring(0, 1)}-${normalized.substring(1, 5)}-${normalized.substring(5, 9)}-${normalized.substring(9, 10)}"
             else -> trimmed
         }
+    }
+
+    /**
+     * Splits a single bibliographic author string (which catalogs frequently pack as a comma-,
+     * semicolon-, or ampersand-separated list such as `"Niccolò Machiavelli, George Bull, Tim Parks"`
+     * or `"Neil Gaiman & Terry Pratchett"`) into clean, deduplicated individual author names while
+     * preserving inverted library `"Last, First"` entries (e.g., `"Austen, Jane"` -> `"Jane Austen"`).
+     */
+    fun splitAuthorNames(raw: String): List<String> {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty()) return emptyList()
+
+        val result = mutableListOf<String>()
+        val seenLower = mutableSetOf<String>()
+
+        fun addUnique(candidate: String) {
+            val normalized = candidate
+                .replace(AUTHOR_ROLE_PAREN_REGEX, " ")
+                .trim()
+                .trimEnd(',', ';', '.')
+                .trim()
+                .replace(Regex("\\s{2,}"), " ")
+            if (normalized.isEmpty()) return
+            if (AUTHOR_YEAR_SEGMENT_REGEX.matches(normalized)) return
+            val key = normalized.lowercase(Locale.ROOT)
+            if (seenLower.add(key)) {
+                result += normalized
+            }
+        }
+
+        val majorSegments = AUTHOR_MAJOR_SPLIT_REGEX.split(cleaned)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        for (segment in majorSegments) {
+            if (!segment.contains(',')) {
+                addUnique(segment)
+                continue
+            }
+            val commaParts = segment.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !AUTHOR_YEAR_SEGMENT_REGEX.matches(it) }
+            if (commaParts.isEmpty()) continue
+            if (commaParts.size == 1) {
+                addUnique(commaParts.first())
+                continue
+            }
+            if (commaParts.size == 2) {
+                val left = commaParts[0]
+                val right = commaParts[1]
+                val leftTokens = left.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val rightTokens = right.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val rightHasInitials = rightTokens.any { INITIAL_TOKEN_REGEX.matches(it) }
+                // Inverted catalog format ("Austen, Jane", "Tolkien, J. R. R."):
+                // single-token surname on left + 1 given name or initials on right.
+                // Multi-author strings ("Niccolò Machiavelli, Tim Parks", "Plato, Benjamin Jowett")
+                // have multi-word full names on left or right and MUST be split into distinct people.
+                val isInvertedSingleAuthor = leftTokens.size == 1 &&
+                    (rightTokens.size == 1 && !left.equals(right, ignoreCase = true) || rightHasInitials) &&
+                    !left.equals("Plato", ignoreCase = true) &&
+                    !left.equals("Aristotle", ignoreCase = true) &&
+                    !left.equals("Homer", ignoreCase = true) &&
+                    !left.equals("Virgil", ignoreCase = true) &&
+                    !left.equals("Seneca", ignoreCase = true) &&
+                    !left.equals("Voltaire", ignoreCase = true) &&
+                    !left.equals("Confucius", ignoreCase = true) &&
+                    !left.equals("Molière", ignoreCase = true) &&
+                    !left.equals("Sophocles", ignoreCase = true) &&
+                    !left.equals("Euripides", ignoreCase = true) &&
+                    !left.equals("Aeschylus", ignoreCase = true)
+                if (isInvertedSingleAuthor) {
+                    addUnique("$right $left")
+                } else {
+                    addUnique(left)
+                    addUnique(right)
+                }
+            } else {
+                commaParts.forEach(::addUnique)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Splits and deduplicates a list of raw bibliographic author strings (each of which may
+     * itself contain comma- or semicolon-separated authors), optionally excluding names already
+     * assigned to translator or foreword roles.
+     */
+    fun splitAuthorList(
+        rawAuthors: List<String>,
+        excludeNames: Collection<String> = emptyList(),
+    ): List<String> {
+        val excluded = excludeNames
+            .flatMap { splitAuthorNames(it) }
+            .map { it.lowercase(Locale.ROOT) }
+            .toSet()
+        val result = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (raw in rawAuthors) {
+            for (name in splitAuthorNames(raw)) {
+                val key = name.lowercase(Locale.ROOT)
+                if (key !in excluded && seen.add(key)) {
+                    result += name
+                }
+            }
+        }
+        return result
     }
 
     /**

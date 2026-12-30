@@ -99,19 +99,45 @@ object CuratedCatalog {
         translatorName: String = "",
         translatorNotes: String = "",
         translatorPrimarySources: List<String> = emptyList(),
+        coAuthorNames: List<String> = emptyList(),
+        forewordAuthorName: String = "",
+        forewordRoleLabel: String = "Foreword",
+        forewordNotes: String = "",
+        forewordPrimarySources: List<String> = emptyList(),
         coverImageUrl: String = "",
     ): Pair<CreatorPersona, WorkContext> {
-        val cleanCreator = creatorName.trim().ifEmpty {
+        val cleanTranslatorName = if (workType == WorkType.BOOK) translatorName.trim() else ""
+        val cleanForewordAuthor = if (workType == WorkType.BOOK) forewordAuthorName.trim() else ""
+        val cleanForewordRole = forewordRoleLabel.trim().ifEmpty { "Foreword" }
+        val splitAuthors = IsbnUtils.splitAuthorList(
+            rawAuthors = listOf(creatorName) + coAuthorNames,
+            excludeNames = listOf(cleanTranslatorName, cleanForewordAuthor),
+        ).ifEmpty { IsbnUtils.splitAuthorNames(creatorName) }
+        val cleanCreator = splitAuthors.firstOrNull().orEmpty().ifEmpty {
             if (workType == WorkType.BOOK) "Unknown Author" else "Unknown Director"
         }
+        val cleanCoAuthors = splitAuthors.drop(1).take(3)
         val cleanWork = workTitle.trim().ifEmpty {
             if (workType == WorkType.BOOK) "Untitled Book" else "Untitled Film"
         }
         val cleanIsbn = if (workType == WorkType.BOOK) IsbnUtils.normalizeIsbn(isbn) else ""
         val cleanEditionLabel = if (workType == WorkType.BOOK) editionLabel.trim() else ""
         val cleanOriginalLanguage = originalLanguage.trim()
-        val cleanTranslatorName = if (workType == WorkType.BOOK) translatorName.trim() else ""
         val cleanTranslatorNotes = if (workType == WorkType.BOOK) translatorNotes.trim() else ""
+        val cleanForewordNotes = if (workType == WorkType.BOOK) forewordNotes.trim() else ""
+        val cleanForewordSources = if (workType == WorkType.BOOK && cleanForewordAuthor.isNotEmpty()) {
+            forewordPrimarySources
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty {
+                    listOf(
+                        "$cleanForewordAuthor's $cleanForewordRole to $cleanWork",
+                        "Published books, essays, letters, and documented writings by $cleanForewordAuthor",
+                    )
+                }
+        } else {
+            emptyList()
+        }
         val cleanTranslatorSources = if (workType == WorkType.BOOK && cleanTranslatorName.isNotEmpty()) {
             translatorPrimarySources
                 .map { it.trim() }
@@ -194,6 +220,11 @@ object CuratedCatalog {
             translatorName = cleanTranslatorName,
             translatorPrimarySources = cleanTranslatorSources,
             translatorNotes = cleanTranslatorNotes,
+            coAuthorNames = cleanCoAuthors,
+            forewordAuthorName = cleanForewordAuthor,
+            forewordRoleLabel = cleanForewordRole,
+            forewordPrimarySources = cleanForewordSources,
+            forewordNotes = cleanForewordNotes,
             coverImageUrl = coverImageUrl.trim(),
         )
 
@@ -262,6 +293,7 @@ object CuratedCatalog {
         eraAndOrigin: String = "",
         lifespan: String = "",
         shortBio: String = "",
+        intellectualStyle: String = "",
         nativeLanguages: List<String> = emptyList(),
         primarySources: List<String> = emptyList(),
         accentLabel: String = "",
@@ -340,7 +372,9 @@ object CuratedCatalog {
             nativeLanguages = resolvedNativeLanguages,
             shortBio = resolvedShortBio,
             primarySources = resolvedPrimarySources,
-            intellectualStyle = "Reason strictly from $cleanName's own documented writings, letters, speeches, and historical worldview.",
+            intellectualStyle = intellectualStyle.trim().ifEmpty {
+                "Reason strictly from $cleanName's own documented writings, letters, speeches, and historical worldview."
+            },
             ambiguityPhilosophy = "Acknowledge genuine ambiguity in the work or gaps in surviving primary records rather than inventing interpretations.",
             historicalConstraints = "Stay strictly within $cleanName's verified lifespan and primary sources; when discussing a work written after their era, respond honestly from their historical perspective without anachronisms, forums, or third-party critics.",
             defaultWorks = emptyList(),
@@ -512,6 +546,7 @@ object CuratedCatalog {
         authorVoice: VoiceProfile,
         settings: AppSettings,
         conversationId: String = "",
+        preferredGender: VoiceGender? = null,
     ): VoiceProfile? {
         if (!work.isTranslation) return null
 
@@ -532,12 +567,24 @@ object CuratedCatalog {
             rawSeed
         }
 
-        val candidates = scholarlyTranslatorVoicePool.filterNot {
-            it.equals(authorVoice.prebuiltVoiceName, ignoreCase = true)
+        val genderFiltered = preferredGender?.let { gender ->
+            val pool = if (gender == VoiceGender.FEMALE) {
+                GeminiVoiceCatalog.femaleVoices
+            } else {
+                GeminiVoiceCatalog.maleVoices
+            }
+            pool.filterNot { it.name.equals(authorVoice.prebuiltVoiceName, ignoreCase = true) }
+        }.orEmpty()
+        val chosenVoice = if (genderFiltered.isNotEmpty()) {
+            genderFiltered[seed % genderFiltered.size]
+        } else {
+            val candidates = scholarlyTranslatorVoicePool.filterNot {
+                it.equals(authorVoice.prebuiltVoiceName, ignoreCase = true)
+            }
+            val chosenVoiceName = candidates[seed % candidates.size]
+            GeminiVoiceCatalog.byName(chosenVoiceName)
+                ?: GeminiVoiceCatalog.allVoices.first { !it.name.equals(authorVoice.prebuiltVoiceName, ignoreCase = true) }
         }
-        val chosenVoiceName = candidates[seed % candidates.size]
-        val chosenVoice = GeminiVoiceCatalog.byName(chosenVoiceName)
-            ?: GeminiVoiceCatalog.allVoices.first { !it.name.equals(authorVoice.prebuiltVoiceName, ignoreCase = true) }
 
         val speakingRateNote = "clear, scholarly, conversational"
         val baseDirective = buildString {
@@ -569,6 +616,160 @@ object CuratedCatalog {
             ttsModel = settings.ttsModel.ifBlank { GeminiModels.DEFAULT_TTS_MODEL },
             speakingRateNote = speakingRateNote,
         )
+    }
+
+    /**
+     * Produces the immutable per-conversation [VoiceProfile] for a book's Foreword / Introduction
+     * author, guaranteed strictly distinct from [authorVoice] and [translatorVoice].
+     */
+    fun resolveForewordVoiceProfileForConversation(
+        work: WorkContext,
+        authorVoice: VoiceProfile,
+        translatorVoice: VoiceProfile?,
+        settings: AppSettings,
+        conversationId: String = "",
+        preferredGender: VoiceGender? = null,
+        accentHint: String = "",
+    ): VoiceProfile? {
+        if (!work.hasForewordAuthor) return null
+
+        val usedVoices = buildSet {
+            add(authorVoice.prebuiltVoiceName.lowercase(Locale.US))
+            translatorVoice?.let { add(it.prebuiltVoiceName.lowercase(Locale.US)) }
+        }
+        val usedSeeds = buildSet {
+            add(authorVoice.voiceSeed)
+            translatorVoice?.let { add(it.voiceSeed) }
+        }
+        val seedKey = buildString {
+            append("foreword:")
+            append(work.normalizedIsbn.ifEmpty { work.id })
+            append(':')
+            append(work.forewordAuthorName.trim().lowercase(Locale.US))
+            if (conversationId.isNotBlank()) {
+                append(':')
+                append(conversationId)
+            }
+        }
+        var seed = VoiceProfile.deterministicSeedFrom(seedKey)
+        while (seed in usedSeeds) {
+            seed = if (seed == Int.MAX_VALUE) 1 else seed + 1
+        }
+
+        val preferredPool = when (preferredGender) {
+            VoiceGender.FEMALE -> GeminiVoiceCatalog.femaleVoices
+            VoiceGender.MALE -> GeminiVoiceCatalog.maleVoices
+            null -> GeminiVoiceCatalog.allVoices
+        }.filterNot { it.name.lowercase(Locale.US) in usedVoices }
+            .ifEmpty {
+                GeminiVoiceCatalog.allVoices.filterNot { it.name.lowercase(Locale.US) in usedVoices }
+            }
+        val chosenVoice = preferredPool[seed % preferredPool.size]
+        val roleLabel = work.normalizedForewordRoleLabel
+        val speakingRateNote = "articulate, reflective, essayistic"
+        val baseDirective = buildString {
+            append("Speak as ${work.forewordAuthorName.trim()}, author of the $roleLabel to ${work.title}, in clear, natural English")
+            if (accentHint.isNotBlank()) {
+                append(" ($accentHint)")
+            }
+            append(". Maintain a poised, distinct literary voice separate from the author and translator.")
+        }
+        val lockedDirective = composeAccentDirective(
+            baseDirective = baseDirective,
+            accentPolicy = settings.accentPolicy,
+            accentIntensity = settings.accentIntensity,
+            speakingRateNote = speakingRateNote,
+        )
+
+        return VoiceProfile(
+            prebuiltVoiceName = chosenVoice.name,
+            designedVoiceId = null,
+            designedVoiceExpiresAtIso = null,
+            voiceGender = chosenVoice.gender,
+            languageCode = "en-US",
+            voiceSeed = seed,
+            accentLabel = accentHint.trim().ifEmpty { "Distinct $roleLabel cadence (${work.forewordAuthorName.trim()})" },
+            accentDirective = lockedDirective,
+            accentPolicy = settings.accentPolicy,
+            accentIntensity = settings.accentIntensity,
+            ttsModel = settings.ttsModel.ifBlank { GeminiModels.DEFAULT_TTS_MODEL },
+            speakingRateNote = speakingRateNote,
+        )
+    }
+
+    /**
+     * Produces immutable locked [VoiceProfile]s for every split co-author in [WorkContext.coAuthorNames],
+     * guaranteeing zero duplicate prebuilt voices across Author, Translator, Foreword Author, and Co-Authors.
+     */
+    fun resolveCoAuthorVoiceProfilesForConversation(
+        work: WorkContext,
+        authorVoice: VoiceProfile,
+        translatorVoice: VoiceProfile?,
+        forewordVoice: VoiceProfile?,
+        settings: AppSettings,
+        conversationId: String = "",
+        researchedGendersByLowerName: Map<String, VoiceGender> = emptyMap(),
+        researchedAccentsByLowerName: Map<String, String> = emptyMap(),
+    ): Map<String, VoiceProfile> {
+        if (work.coAuthorNames.isEmpty()) return emptyMap()
+        val usedVoices = LinkedHashSet<String>().apply {
+            add(authorVoice.prebuiltVoiceName.lowercase(Locale.US))
+            translatorVoice?.let { add(it.prebuiltVoiceName.lowercase(Locale.US)) }
+            forewordVoice?.let { add(it.prebuiltVoiceName.lowercase(Locale.US)) }
+        }
+        val usedSeeds = LinkedHashSet<Int>().apply {
+            add(authorVoice.voiceSeed)
+            translatorVoice?.let { add(it.voiceSeed) }
+            forewordVoice?.let { add(it.voiceSeed) }
+        }
+        val resolved = LinkedHashMap<String, VoiceProfile>()
+        for (coAuthor in work.coAuthorNames.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.US) }) {
+            val lower = coAuthor.lowercase(Locale.US)
+            val gender = researchedGendersByLowerName[lower]
+            val accent = researchedAccentsByLowerName[lower].orEmpty()
+            var seed = VoiceProfile.deterministicSeedFrom("coauthor:${work.id}:$lower:$conversationId")
+            while (seed in usedSeeds) {
+                seed = if (seed == Int.MAX_VALUE) 1 else seed + 1
+            }
+            usedSeeds += seed
+            val pool = when (gender) {
+                VoiceGender.FEMALE -> GeminiVoiceCatalog.femaleVoices
+                VoiceGender.MALE -> GeminiVoiceCatalog.maleVoices
+                null -> GeminiVoiceCatalog.allVoices
+            }.filterNot { it.name.lowercase(Locale.US) in usedVoices }
+                .ifEmpty {
+                    GeminiVoiceCatalog.allVoices.filterNot { it.name.lowercase(Locale.US) in usedVoices }
+                }
+            val chosenVoice = pool[seed % pool.size]
+            usedVoices += chosenVoice.name.lowercase(Locale.US)
+
+            val baseDirective = buildString {
+                append("Speak as $coAuthor, co-author of ${work.title}, in clear, natural English")
+                if (accent.isNotBlank()) append(" ($accent)")
+                append(". Keep a distinct, authentic cadence separate from the other authors.")
+            }
+            val lockedDirective = composeAccentDirective(
+                baseDirective = baseDirective,
+                accentPolicy = settings.accentPolicy,
+                accentIntensity = settings.accentIntensity,
+                speakingRateNote = "measured, articulate",
+            )
+            resolved[coAuthor] = VoiceProfile(
+                prebuiltVoiceName = chosenVoice.name,
+                designedVoiceId = null,
+                designedVoiceExpiresAtIso = null,
+                voiceGender = chosenVoice.gender,
+                languageCode = "en-US",
+                voiceSeed = seed,
+                accentLabel = accent.ifEmpty { "Distinct co-author cadence ($coAuthor)" },
+                accentDirective = lockedDirective,
+                accentPolicy = settings.accentPolicy,
+                accentIntensity = settings.accentIntensity,
+                ttsModel = settings.ttsModel.ifBlank { GeminiModels.DEFAULT_TTS_MODEL },
+                speakingRateNote = "measured, articulate",
+            )
+        }
+        return resolved
     }
 
     fun composeAccentDirective(

@@ -156,6 +156,9 @@ data class MemoriesUiState(
     val isbnLookupState: IsbnLookupUiState = IsbnLookupUiState.Idle,
     val workAutocompleteSuggestions: List<WorkAutocompleteSuggestion> = emptyList(),
     val isSearchingWorkAutocomplete: Boolean = false,
+    val activeBookClubSeatSearchIndex: Int? = null,
+    val figureAutocompleteSuggestions: List<CreatorResearchProfile> = emptyList(),
+    val isSearchingFigureAutocomplete: Boolean = false,
     val creatorResearchState: CreatorResearchUiState = CreatorResearchUiState.Idle,
     val chatError: String? = null,
     val chatErrorRequiresSettings: Boolean = false,
@@ -182,6 +185,10 @@ data class CustomWorkRequest(
     val originalLanguage: String = "",
     val translatorName: String = "",
     val translatorNotes: String = "",
+    val coAuthorNames: List<String> = emptyList(),
+    val forewordAuthorName: String = "",
+    val forewordRoleLabel: String = "Foreword",
+    val forewordNotes: String = "",
     val voiceGender: VoiceGender = VoiceGender.MALE,
     val preferredVoiceName: String? = null,
     val userSelectedVoiceManually: Boolean = false,
@@ -206,6 +213,9 @@ private data class LocalTransientState(
     val isbnLookupState: IsbnLookupUiState = IsbnLookupUiState.Idle,
     val workAutocompleteSuggestions: List<WorkAutocompleteSuggestion> = emptyList(),
     val isSearchingWorkAutocomplete: Boolean = false,
+    val activeBookClubSeatSearchIndex: Int? = null,
+    val figureAutocompleteSuggestions: List<CreatorResearchProfile> = emptyList(),
+    val isSearchingFigureAutocomplete: Boolean = false,
     val creatorResearchState: CreatorResearchUiState = CreatorResearchUiState.Idle,
     val chatError: String? = null,
     val chatErrorConversationId: String? = null,
@@ -239,6 +249,7 @@ class MemoriesViewModel(
     private var skipCurrentQueueItemRequested: Boolean = false
     private var activeIsbnLookupJob: Job? = null
     private var activeWorkAutocompleteJob: Job? = null
+    private var activeFigureAutocompleteJob: Job? = null
     private var activeCreatorResearchJob: Job? = null
     private var lastHandledVoiceFinalKey: String? = null
 
@@ -377,6 +388,9 @@ class MemoriesViewModel(
             isbnLookupState = core.local.isbnLookupState,
             workAutocompleteSuggestions = core.local.workAutocompleteSuggestions,
             isSearchingWorkAutocomplete = core.local.isSearchingWorkAutocomplete,
+            activeBookClubSeatSearchIndex = core.local.activeBookClubSeatSearchIndex,
+            figureAutocompleteSuggestions = core.local.figureAutocompleteSuggestions,
+            isSearchingFigureAutocomplete = core.local.isSearchingFigureAutocomplete,
             creatorResearchState = core.local.creatorResearchState,
             chatError = activeChatError,
             chatErrorRequiresSettings = activeChatErrorRequiresSettings,
@@ -757,6 +771,56 @@ class MemoriesViewModel(
     }
 
     /**
+     * Debounced keyless historical figure autocomplete for Book Club seats (via Wikidata
+     * structured human facts: gender, lifespan, origin, occupation/movement, notable works).
+     */
+    fun searchBookClubFigureAutocomplete(seatIndex: Int, query: String) {
+        activeFigureAutocompleteJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            transient.update {
+                it.copy(
+                    activeBookClubSeatSearchIndex = null,
+                    figureAutocompleteSuggestions = emptyList(),
+                    isSearchingFigureAutocomplete = false,
+                )
+            }
+            return
+        }
+        transient.update {
+            it.copy(
+                activeBookClubSeatSearchIndex = seatIndex,
+                isSearchingFigureAutocomplete = true,
+            )
+        }
+        activeFigureAutocompleteJob = viewModelScope.launch {
+            delay(WORK_AUTOCOMPLETE_DEBOUNCE_MS)
+            val suggestions = container.isbnLookupService
+                .searchHistoricalFigures(trimmed, limit = 5)
+                .getOrDefault(emptyList())
+            transient.update {
+                it.copy(
+                    activeBookClubSeatSearchIndex = if (suggestions.isNotEmpty()) seatIndex else null,
+                    figureAutocompleteSuggestions = suggestions,
+                    isSearchingFigureAutocomplete = false,
+                )
+            }
+        }
+    }
+
+    fun clearBookClubFigureAutocomplete() {
+        activeFigureAutocompleteJob?.cancel()
+        activeFigureAutocompleteJob = null
+        transient.update {
+            it.copy(
+                activeBookClubSeatSearchIndex = null,
+                figureAutocompleteSuggestions = emptyList(),
+                isSearchingFigureAutocomplete = false,
+            )
+        }
+    }
+
+    /**
      * Debounced keyless research on an author or film director (via Wikidata structured person
      * facts) to resolve documented gender, lifespan, origin, native language, and notable primary
      * works before locking the conversation's voice profile.
@@ -852,11 +916,28 @@ class MemoriesViewModel(
                 settings = settings,
                 conversationId = conversationId,
             )
+            val lockedForewordProfile = CuratedCatalog.resolveForewordVoiceProfileForConversation(
+                work = resolvedWork,
+                authorVoice = lockedProfile,
+                translatorVoice = lockedTranslatorProfile,
+                settings = settings,
+                conversationId = conversationId,
+            )
+            val lockedCoAuthorProfiles = CuratedCatalog.resolveCoAuthorVoiceProfilesForConversation(
+                work = resolvedWork,
+                authorVoice = lockedProfile,
+                translatorVoice = lockedTranslatorProfile,
+                forewordVoice = lockedForewordProfile,
+                settings = settings,
+                conversationId = conversationId,
+            )
             val conversation = container.conversationRepository.createConversation(
                 creator = creator,
                 work = resolvedWork,
                 lockedVoiceProfile = lockedProfile,
                 lockedTranslatorVoiceProfile = lockedTranslatorProfile,
+                lockedForewordVoiceProfile = lockedForewordProfile,
+                lockedCoAuthorVoiceProfiles = lockedCoAuthorProfiles,
                 title = resolvedWork.title,
                 conversationId = conversationId,
             )
@@ -879,21 +960,85 @@ class MemoriesViewModel(
     fun createCustomConversation(request: CustomWorkRequest) {
         viewModelScope.launch {
             val settings = container.settingsRepository.settings.value
+            val splitAuthors = IsbnUtils.splitAuthorList(
+                rawAuthors = listOf(request.creatorName) + request.coAuthorNames,
+                excludeNames = listOf(request.translatorName, request.forewordAuthorName),
+            ).ifEmpty { IsbnUtils.splitAuthorNames(request.creatorName) }
+            val primaryCreatorName = splitAuthors.firstOrNull().orEmpty().ifBlank { request.creatorName.trim() }
+            val coAuthors = splitAuthors.drop(1).take(3)
+            val cleanTranslator = request.translatorName.trim()
+            val cleanForeword = request.forewordAuthorName.trim()
+
             val cachedFound = (transient.value.creatorResearchState as? CreatorResearchUiState.Found)
                 ?.takeIf {
-                    it.queryName.equals(request.creatorName.trim(), ignoreCase = true) ||
-                        it.profile.name.equals(request.creatorName.trim(), ignoreCase = true)
+                    it.queryName.equals(primaryCreatorName, ignoreCase = true) ||
+                        it.profile.name.equals(primaryCreatorName, ignoreCase = true)
                 }
                 ?.profile
-            val researched = cachedFound ?: if (request.creatorName.trim().length >= 2) {
-                withTimeoutOrNull(CREATOR_RESEARCH_SUBMIT_TIMEOUT_MS) {
-                    container.isbnLookupService.researchCreator(
-                        creatorName = request.creatorName,
-                        workType = request.workType,
-                    ).getOrNull()
+
+            // Concurrently research primary author, translator, foreword author, and co-authors
+            // so each contributor receives an accurate voice gender, lifespan, and primary sources.
+            val (researched, researchedTranslator, researchedForeword, researchedCoAuthors) = coroutineScope {
+                val primaryDeferred = async {
+                    cachedFound ?: if (primaryCreatorName.length >= 2) {
+                        withTimeoutOrNull(CREATOR_RESEARCH_SUBMIT_TIMEOUT_MS) {
+                            container.isbnLookupService.researchCreator(
+                                creatorName = primaryCreatorName,
+                                workType = request.workType,
+                            ).getOrNull()
+                        }
+                    } else {
+                        null
+                    }
                 }
-            } else {
-                null
+                val translatorDeferred = async {
+                    if (request.workType == WorkType.BOOK && cleanTranslator.length >= 2) {
+                        withTimeoutOrNull(CREATOR_RESEARCH_SUBMIT_TIMEOUT_MS) {
+                            container.isbnLookupService.researchCreator(
+                                creatorName = cleanTranslator,
+                                workType = WorkType.BOOK,
+                            ).getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                }
+                val forewordDeferred = async {
+                    if (request.workType == WorkType.BOOK && cleanForeword.length >= 2) {
+                        withTimeoutOrNull(CREATOR_RESEARCH_SUBMIT_TIMEOUT_MS) {
+                            container.isbnLookupService.researchCreator(
+                                creatorName = cleanForeword,
+                                workType = WorkType.BOOK,
+                            ).getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                }
+                val coAuthorDeferreds = coAuthors.map { coName ->
+                    async {
+                        val profile = if (coName.length >= 2) {
+                            withTimeoutOrNull(CREATOR_RESEARCH_SUBMIT_TIMEOUT_MS) {
+                                container.isbnLookupService.researchCreator(
+                                    creatorName = coName,
+                                    workType = request.workType,
+                                ).getOrNull()
+                            }
+                        } else {
+                            null
+                        }
+                        coName.lowercase() to profile
+                    }
+                }
+                val coMap = coAuthorDeferreds.awaitAll()
+                    .mapNotNull { (k, v) -> v?.let { k to it } }
+                    .toMap()
+                Quadruple(
+                    primaryDeferred.await(),
+                    translatorDeferred.await(),
+                    forewordDeferred.await(),
+                    coMap,
+                )
             }
 
             val effectiveVoiceGender = if (!request.userSelectedVoiceManually && researched?.voiceGender != null) {
@@ -927,7 +1072,7 @@ class MemoriesViewModel(
                 researched?.accentHint.orEmpty()
             }
             val effectiveOriginalLanguage = request.originalLanguage.trim().ifEmpty {
-                if (request.workType == WorkType.BOOK && request.translatorName.isBlank()) {
+                if (request.workType == WorkType.BOOK && cleanTranslator.isBlank()) {
                     researched?.nativeLanguage.orEmpty()
                 } else {
                     ""
@@ -937,10 +1082,19 @@ class MemoriesViewModel(
                 researched?.nativeLanguage?.takeIf { it.isNotBlank() },
                 effectiveOriginalLanguage.takeIf { it.isNotBlank() },
             ).distinct()
+            val effectiveForewordSources = if (cleanForeword.isNotEmpty()) {
+                val roleLabel = request.forewordRoleLabel.trim().ifEmpty { "Foreword" }
+                buildList {
+                    add("$cleanForeword's $roleLabel to ${request.workTitle.trim()}")
+                    researchedForeword?.primarySources?.forEach { add(it) }
+                }.distinct()
+            } else {
+                emptyList()
+            }
 
             val (creator, work) = CuratedCatalog.createCustomCreatorAndWork(
                 workType = request.workType,
-                creatorName = request.creatorName,
+                creatorName = primaryCreatorName,
                 workTitle = request.workTitle,
                 eraAndOrigin = effectiveEraAndOrigin,
                 yearOrEra = request.yearOrEra,
@@ -958,8 +1112,13 @@ class MemoriesViewModel(
                 isbn = request.isbn,
                 editionLabel = request.editionLabel,
                 originalLanguage = effectiveOriginalLanguage,
-                translatorName = request.translatorName,
+                translatorName = cleanTranslator,
                 translatorNotes = request.translatorNotes,
+                coAuthorNames = coAuthors,
+                forewordAuthorName = cleanForeword,
+                forewordRoleLabel = request.forewordRoleLabel,
+                forewordNotes = request.forewordNotes,
+                forewordPrimarySources = effectiveForewordSources,
                 coverImageUrl = request.coverImageUrl,
             )
 
@@ -984,6 +1143,29 @@ class MemoriesViewModel(
                 authorVoice = lockedProfile,
                 settings = settings,
                 conversationId = conversationId,
+                preferredGender = researchedTranslator?.voiceGender,
+            )
+            val lockedForewordProfile = CuratedCatalog.resolveForewordVoiceProfileForConversation(
+                work = resolvedWork,
+                authorVoice = lockedProfile,
+                translatorVoice = lockedTranslatorProfile,
+                settings = settings,
+                conversationId = conversationId,
+                preferredGender = researchedForeword?.voiceGender,
+                accentHint = researchedForeword?.accentHint.orEmpty(),
+            )
+            val lockedCoAuthorProfiles = CuratedCatalog.resolveCoAuthorVoiceProfilesForConversation(
+                work = resolvedWork,
+                authorVoice = lockedProfile,
+                translatorVoice = lockedTranslatorProfile,
+                forewordVoice = lockedForewordProfile,
+                settings = settings,
+                conversationId = conversationId,
+                researchedGendersByLowerName = researchedCoAuthors
+                    .mapNotNull { (k, v) -> v.voiceGender?.let { k to it } }
+                    .toMap(),
+                researchedAccentsByLowerName = researchedCoAuthors
+                    .mapValues { (_, v) -> v.accentHint },
             )
 
             val conversation = container.conversationRepository.createConversation(
@@ -991,6 +1173,8 @@ class MemoriesViewModel(
                 work = resolvedWork,
                 lockedVoiceProfile = lockedProfile,
                 lockedTranslatorVoiceProfile = lockedTranslatorProfile,
+                lockedForewordVoiceProfile = lockedForewordProfile,
+                lockedCoAuthorVoiceProfiles = lockedCoAuthorProfiles,
                 title = work.title,
                 conversationId = conversationId,
             )
@@ -1067,11 +1251,13 @@ class MemoriesViewModel(
                         CuratedCatalog.createCustomHistoricalFigure(
                             name = participant.name,
                             eraAndOrigin = researched.eraAndOrigin.ifBlank { participant.eraAndOrigin },
-                            lifespan = researched.lifespan,
-                            shortBio = researched.shortBio,
-                            nativeLanguages = listOfNotNull(researched.nativeLanguage.takeIf { it.isNotBlank() }),
-                            primarySources = researched.primarySources,
-                            accentLabel = researched.accentHint,
+                            lifespan = researched.lifespan.ifBlank { participant.lifespan },
+                            shortBio = researched.shortBio.ifBlank { participant.shortBio },
+                            intellectualStyle = researched.intellectualStyle.ifBlank { participant.intellectualStyle },
+                            nativeLanguages = listOfNotNull(researched.nativeLanguage.takeIf { it.isNotBlank() })
+                                .ifEmpty { participant.nativeLanguages },
+                            primarySources = researched.primarySources.ifEmpty { participant.primarySources },
+                            accentLabel = researched.accentHint.ifBlank { participant.defaultVoiceProfile.accentLabel },
                             workType = request.work.workType,
                             voiceGender = resolvedGender,
                             preferredVoiceName = preferredVoice,
@@ -1275,24 +1461,48 @@ class MemoriesViewModel(
      * and persists it onto the conversation.
      */
     fun selectSpeakerPerspective(perspective: SpeakerPerspective) {
+        selectEditionSpeaker(perspective = perspective, coAuthorName = null)
+    }
+
+    /**
+     * Selects who receives the user's next question on an edition with multiple contributors:
+     * primary Author, split Co-Author, edition Translator, or Foreword / Introduction Author.
+     */
+    fun selectEditionSpeaker(
+        perspective: SpeakerPerspective,
+        coAuthorName: String? = null,
+    ) {
         val conversationId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
             ?: return
         val conversation = container.conversationRepository.conversations.value
             .firstOrNull { it.id == conversationId } ?: return
-        val target = if (perspective == SpeakerPerspective.TRANSLATOR && !conversation.supportsTranslatorPerspective) {
-            SpeakerPerspective.CREATOR
+        val target = when {
+            perspective == SpeakerPerspective.TRANSLATOR && !conversation.supportsTranslatorPerspective ->
+                SpeakerPerspective.CREATOR
+            perspective == SpeakerPerspective.FOREWORD && !conversation.supportsForewordPerspective ->
+                SpeakerPerspective.CREATOR
+            else -> perspective
+        }
+        val targetCoAuthor = if (target == SpeakerPerspective.CREATOR) {
+            coAuthorName?.trim()?.takeIf { candidate ->
+                candidate.isNotEmpty() && conversation.work.coAuthorNames.any { it.equals(candidate, ignoreCase = true) }
+            }
         } else {
-            perspective
+            null
         }
         viewModelScope.launch {
-            container.conversationRepository.updateActiveSpeakerPerspective(conversationId, target)
+            container.conversationRepository.updateActiveEditionSpeaker(
+                conversationId = conversationId,
+                perspective = target,
+                coAuthorName = targetCoAuthor,
+            )
             triggerBackgroundConversationSync()
         }
     }
 
     /**
-     * Quick side-by-side comparison action: asks either the Translator (scoped to this ISBN)
-     * or the Author (original-language primary text) about the current passage or latest exchange.
+     * Quick side-by-side comparison action: asks the Translator, Foreword / Introduction Author,
+     * or primary Author about the current passage or latest exchange.
      */
     fun askPerspectiveAboutCurrentPassage(perspective: SpeakerPerspective) {
         val conversationId = (transient.value.destination as? MemoriesDestination.Chat)?.conversationId
@@ -1300,14 +1510,26 @@ class MemoriesViewModel(
         val conversation = container.conversationRepository.conversations.value
             .firstOrNull { it.id == conversationId } ?: return
         if (perspective == SpeakerPerspective.TRANSLATOR && !conversation.supportsTranslatorPerspective) return
+        if (perspective == SpeakerPerspective.FOREWORD && !conversation.supportsForewordPerspective) return
 
         val work = conversation.work
         val origLang = work.originalLanguage.ifBlank { "original-language" }
-        val prompt = if (perspective == SpeakerPerspective.TRANSLATOR) {
-            val isbnPart = work.formattedIsbn.takeIf { it.isNotBlank() }?.let { " (ISBN $it)" }.orEmpty()
-            "As the translator of this edition$isbnPart, why did you render this passage the way you did, what do you think ${conversation.creator.name} was thinking in the $origLang text, and where did the original leave things open?"
-        } else {
-            "Returning to your original $origLang text, how does your intended meaning compare with how ${work.translatorName} rendered this passage—and where did you leave it open to the reader?"
+        val prompt = when (perspective) {
+            SpeakerPerspective.TRANSLATOR -> {
+                val isbnPart = work.formattedIsbn.takeIf { it.isNotBlank() }?.let { " (ISBN $it)" }.orEmpty()
+                "As the translator of this edition$isbnPart, why did you render this passage the way you did, what do you think ${conversation.creator.name} was thinking in the $origLang text, and where did the original leave things open?"
+            }
+            SpeakerPerspective.FOREWORD -> {
+                val roleLabel = work.normalizedForewordRoleLabel.lowercase()
+                "From the perspective of your $roleLabel and your own writings, how do you frame this passage in ${work.title}, and what tension does it highlight?"
+            }
+            SpeakerPerspective.CREATOR -> {
+                if (work.isTranslation) {
+                    "Returning to your original $origLang text, how does your intended meaning compare with how ${work.translatorName} rendered this passage—and where did you leave it open to the reader?"
+                } else {
+                    "Speaking directly from ${work.title}, how do you view this passage—and where did you leave it open to the reader?"
+                }
+            }
         }
         sendMessage(overrideText = prompt, overridePerspective = perspective)
     }
@@ -1665,19 +1887,25 @@ class MemoriesViewModel(
                 }
 
                 val requestedPerspective = overridePerspective ?: currentConversation.activeSpeakerPerspective
-                val effectivePerspective = if (
+                val effectivePerspective = when {
                     requestedPerspective == SpeakerPerspective.TRANSLATOR &&
-                    currentConversation.supportsTranslatorPerspective
-                ) {
-                    SpeakerPerspective.TRANSLATOR
-                } else {
-                    SpeakerPerspective.CREATOR
+                        currentConversation.supportsTranslatorPerspective ->
+                        SpeakerPerspective.TRANSLATOR
+                    requestedPerspective == SpeakerPerspective.FOREWORD &&
+                        currentConversation.supportsForewordPerspective ->
+                        SpeakerPerspective.FOREWORD
+                    else -> SpeakerPerspective.CREATOR
                 }
 
                 if (effectivePerspective != currentConversation.activeSpeakerPerspective) {
-                    container.conversationRepository.updateActiveSpeakerPerspective(
+                    container.conversationRepository.updateActiveEditionSpeaker(
                         conversationId = conversationId,
                         perspective = effectivePerspective,
+                        coAuthorName = if (effectivePerspective == SpeakerPerspective.CREATOR) {
+                            currentConversation.effectiveActiveCoAuthorName
+                        } else {
+                            null
+                        },
                     )
                 }
 
@@ -1741,10 +1969,16 @@ class MemoriesViewModel(
                         if (!isActive || activeChatJobTokens[conversationId] != jobToken) {
                             return@fold
                         }
-                        val speakerName = if (effectivePerspective == SpeakerPerspective.TRANSLATOR) {
-                            currentConversation.work.translatorName.ifBlank { "Translator" }
-                        } else {
-                            currentConversation.creator.name
+                        val speakerName = when {
+                            effectivePerspective == SpeakerPerspective.TRANSLATOR ->
+                                currentConversation.work.translatorName.ifBlank { "Translator" }
+                            effectivePerspective == SpeakerPerspective.FOREWORD ->
+                                currentConversation.work.forewordAuthorName.ifBlank {
+                                    currentConversation.work.normalizedForewordRoleLabel
+                                }
+                            currentConversation.effectiveActiveCoAuthorName != null ->
+                                currentConversation.effectiveActiveCoAuthorName!!
+                            else -> currentConversation.creator.name
                         }
                         val creatorMsg = ChatMessage(
                             id = UUID.randomUUID().toString(),
@@ -2036,10 +2270,12 @@ class MemoriesViewModel(
         if (conversation.isBookClub && !message.speakerCreatorId.isNullOrBlank()) {
             conversation.participantById(message.speakerCreatorId)?.name?.let { return it }
         }
-        return if (message.speakerPerspective == SpeakerPerspective.TRANSLATOR) {
-            conversation.work.translatorName.ifBlank { "Translator" }
-        } else {
-            conversation.creator.name
+        return when (message.speakerPerspective) {
+            SpeakerPerspective.TRANSLATOR -> conversation.work.translatorName.ifBlank { "Translator" }
+            SpeakerPerspective.FOREWORD -> conversation.work.forewordAuthorName.ifBlank {
+                conversation.work.normalizedForewordRoleLabel
+            }
+            SpeakerPerspective.CREATOR -> conversation.creator.name
         }
     }
 
@@ -2059,9 +2295,25 @@ class MemoriesViewModel(
         val isTranslatorSpeaker = !conversation.isBookClub &&
             message.speakerPerspective == SpeakerPerspective.TRANSLATOR &&
             conversation.lockedTranslatorVoiceProfile != null
+        val isForewordSpeaker = !conversation.isBookClub &&
+            message.speakerPerspective == SpeakerPerspective.FOREWORD &&
+            conversation.lockedForewordVoiceProfile != null
+        val messageCoAuthorName = if (
+            !conversation.isBookClub &&
+            message.speakerPerspective == SpeakerPerspective.CREATOR &&
+            message.speakerDisplayName.isNotBlank() &&
+            !message.speakerDisplayName.equals(conversation.creator.name, ignoreCase = true)
+        ) {
+            message.speakerDisplayName
+        } else {
+            null
+        }
         var voiceProfile = when {
             conversation.isBookClub -> conversation.voiceProfileForParticipant(message.speakerCreatorId)
-            else -> conversation.voiceProfileFor(message.speakerPerspective)
+            else -> conversation.voiceProfileFor(
+                perspective = message.speakerPerspective,
+                coAuthorName = messageCoAuthorName,
+            )
         }
         val speakerPersona = if (isBookClubSpeaker) {
             conversation.participantById(message.speakerCreatorId!!) ?: conversation.creator
@@ -2096,6 +2348,14 @@ class MemoriesViewModel(
                         expiresAtIso = expiresAtIso,
                     )
                 }
+                isForewordSpeaker -> {
+                    container.conversationRepository.updateLockedForewordVoiceProfileDesign(
+                        conversationId = conversationId,
+                        designedVoiceId = designedId,
+                        expiresAtIso = expiresAtIso,
+                    )
+                }
+                messageCoAuthorName != null -> Unit
                 else -> {
                     container.conversationRepository.updateLockedVoiceProfileDesign(
                         conversationId = conversationId,
@@ -2712,6 +2972,13 @@ class MemoriesViewModel(
         val syncStatus: SyncStatus,
         val audioState: SpeechAudioState,
         val voiceState: VoiceInputState,
+    )
+
+    private data class Quadruple<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
     )
 
     companion object {

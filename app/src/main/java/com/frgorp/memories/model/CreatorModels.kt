@@ -36,14 +36,17 @@ enum class WorkType(
 
 /**
  * Active speaker perspective within a conversation:
- * - [CREATOR]: the book's author or film's director.
+ * - [CREATOR]: the book's author (or co-author) or film's director.
  * - [TRANSLATOR]: for translated books, the edition's translator discussing original-language nuance,
  *   lexical choices, and what primary textual evidence suggests the author was thinking.
+ * - [FOREWORD]: for editions with a foreword, introduction, preface, or afterword author, speaking
+ *   from that contributor's own foreword/introduction and their own documented written works.
  */
 @Serializable
 enum class SpeakerPerspective(val displayName: String) {
     CREATOR("Author / Director"),
     TRANSLATOR("Translator"),
+    FOREWORD("Foreword / Intro"),
 }
 
 /**
@@ -63,6 +66,7 @@ enum class PrimarySourceType(val displayLabel: String) {
     DIRECTOR_ESSAY_OR_BOOK("Director Essay / Book"),
     PRODUCTION_NOTE("Production Note / Storyboard"),
     TRANSLATOR_NOTES("Translator Introduction / Notes"),
+    FOREWORD_OR_INTRODUCTION("Foreword / Introduction"),
     ORIGINAL_LANGUAGE_TEXT("Original-Language Text / Lexicon"),
     EXTRAPOLATION_FROM_CORPUS("Extrapolation from Primary Corpus"),
 }
@@ -114,10 +118,29 @@ data class WorkContext(
     val translatorName: String = "",
     val translatorPrimarySources: List<String> = emptyList(),
     val translatorNotes: String = "",
+    val coAuthorNames: List<String> = emptyList(),
+    val forewordAuthorName: String = "",
+    val forewordRoleLabel: String = "Foreword",
+    val forewordPrimarySources: List<String> = emptyList(),
+    val forewordNotes: String = "",
     val coverImageUrl: String = "",
 ) {
     val isTranslation: Boolean
         get() = workType == WorkType.BOOK && translatorName.isNotBlank()
+
+    val hasForewordAuthor: Boolean
+        get() = workType == WorkType.BOOK && forewordAuthorName.isNotBlank()
+
+    val normalizedForewordRoleLabel: String
+        get() = forewordRoleLabel.trim().ifEmpty { "Foreword" }
+
+    val allAuthorNames: List<String>
+        get() = buildList {
+            if (creatorName.isNotBlank()) add(creatorName.trim())
+            coAuthorNames.map { it.trim() }.filter { it.isNotEmpty() }.forEach { co ->
+                if (none { it.equals(co, ignoreCase = true) }) add(co)
+            }
+        }
 
     val normalizedIsbn: String
         get() = IsbnUtils.normalizeIsbn(isbn)

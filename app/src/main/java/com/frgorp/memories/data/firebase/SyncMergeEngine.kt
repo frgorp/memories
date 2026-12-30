@@ -603,6 +603,21 @@ object SyncMergeEngine {
             localConv.lockedTranslatorVoiceProfile != null -> localConv.lockedTranslatorVoiceProfile
             else -> remoteConv.lockedTranslatorVoiceProfile
         }
+        val mergedForewordVoiceProfile = when {
+            localConv.lockedForewordVoiceProfile != null && remoteConv.lockedForewordVoiceProfile != null ->
+                mergeLockedVoiceProfile(
+                    localProfile = localConv.lockedForewordVoiceProfile,
+                    remoteProfile = remoteConv.lockedForewordVoiceProfile,
+                    remoteIsNewer = remoteIsNewer,
+                )
+            localConv.lockedForewordVoiceProfile != null -> localConv.lockedForewordVoiceProfile
+            else -> remoteConv.lockedForewordVoiceProfile
+        }
+        val mergedCoAuthorVoiceProfiles = mergeLockedParticipantVoiceProfiles(
+            localProfiles = localConv.lockedCoAuthorVoiceProfiles,
+            remoteProfiles = remoteConv.lockedCoAuthorVoiceProfiles,
+            remoteIsNewer = remoteIsNewer,
+        )
         val mergedClubParticipants = if (localConv.clubParticipants.isNotEmpty()) {
             localConv.clubParticipants
         } else {
@@ -636,6 +651,8 @@ object SyncMergeEngine {
             creator = if (mergedClubParticipants.isNotEmpty()) mergedClubParticipants.first() else metadataSource.creator,
             lockedVoiceProfile = mergedVoiceProfile,
             lockedTranslatorVoiceProfile = mergedTranslatorVoiceProfile,
+            lockedForewordVoiceProfile = mergedForewordVoiceProfile,
+            lockedCoAuthorVoiceProfiles = mergedCoAuthorVoiceProfiles,
             clubParticipants = mergedClubParticipants,
             lockedParticipantVoiceProfiles = mergedParticipantVoiceProfiles,
             activeClubSpeakerId = mergedActiveClubSpeakerId,

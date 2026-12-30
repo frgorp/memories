@@ -29,6 +29,11 @@ interface IsbnLookupService {
         workType: WorkType = WorkType.BOOK,
     ): Result<CreatorResearchProfile?> = Result.success(null)
 
+    suspend fun searchHistoricalFigures(
+        query: String,
+        limit: Int = 5,
+    ): Result<List<CreatorResearchProfile>> = Result.success(emptyList())
+
     companion object {
         val NoOp: IsbnLookupService = object : IsbnLookupService {
             override suspend fun lookupByIsbn(isbn: String): Result<IsbnBookMetadata?> =

@@ -70,6 +70,7 @@ import com.frgorp.memories.model.SourceCitation
 import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.SpeechAudioState
 import com.frgorp.memories.model.SyncStatus
+import com.frgorp.memories.model.VoiceGender
 import com.frgorp.memories.model.VoiceInputState
 import com.frgorp.memories.model.WorkAutocompleteSuggestion
 import com.frgorp.memories.model.WorkType
@@ -194,6 +195,7 @@ class UiMotionAndPolishTest {
                     onDismissChatError = {},
                     onDismissInfoMessage = {},
                     onSelectSpeakerPerspective = { activePerspective = it },
+                    listState = rememberLazyListState(initialFirstVisibleItemIndex = 0),
                 )
             }
         }
@@ -957,6 +959,7 @@ class UiMotionAndPolishTest {
 
         composeTestRule.onNodeWithText("Book Title *").performTextInput("To Live")
         composeTestRule.onNodeWithText("Author Name *").performTextInput("Yu Hua")
+        composeTestRule.onNodeWithText("VOICE LOCK (LOCKED FOR CONVERSATION)").performScrollTo()
         composeTestRule.onNodeWithText("Native").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Begin Dialogue").performClick()
@@ -1798,6 +1801,7 @@ class UiMotionAndPolishTest {
                         onDismissChatError = {},
                         onDismissInfoMessage = {},
                         onSelectSpeakerPerspective = { activePerspective = it },
+                        listState = rememberLazyListState(initialFirstVisibleItemIndex = 0),
                     )
 
                     "club" -> ChatScreenContent(
@@ -2113,6 +2117,7 @@ class UiMotionAndPolishTest {
                         onStopAudio = {},
                         onDismissChatError = {},
                         onDismissInfoMessage = {},
+                        listState = rememberLazyListState(initialFirstVisibleItemIndex = 0),
                     )
                 }
             }
@@ -2164,6 +2169,232 @@ class UiMotionAndPolishTest {
         composeTestRule.onNodeWithText("Starting Passage (Optional)")
             .performScrollTo()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+    }
+
+    @Test
+    fun reopeningConversationTopAlignsToLastMessageCard() {
+        val base = buildMarcusPreviewConversation(SpeakerPerspective.CREATOR)
+        val manyMessages = (1..8).map { idx ->
+            ChatMessage(
+                id = "msg-$idx",
+                role = if (idx % 2 == 1) MessageRole.USER else MessageRole.CREATOR,
+                text = "Turn number $idx — brief reflection on Meditations Book IV.",
+                createdAtEpochMs = idx * 1_000L,
+                speakerDisplayName = if (idx % 2 == 0) base.creator.name else "",
+            )
+        }
+        val conversation = base.copy(
+            work = base.work.copy(activeReference = null),
+            messages = manyMessages,
+        )
+        var showChat by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                if (showChat) {
+                    ChatScreenContent(
+                        conversation = conversation,
+                        composerText = "",
+                        isGeneratingReply = false,
+                        autoSpeakReplies = true,
+                        showPrimarySourceCitations = true,
+                        audioState = SpeechAudioState.Idle,
+                        voiceInputState = VoiceInputState.Idle,
+                        chatError = null,
+                        infoMessage = null,
+                        onBack = { showChat = false },
+                        onComposerTextChanged = {},
+                        onSendMessage = {},
+                        onToggleAutoSpeak = {},
+                        onMicClick = {},
+                        onDismissVoiceError = {},
+                        onUpdatePinnedReference = {},
+                        onBookmarkReference = {},
+                        onTogglePlayback = {},
+                        onReplayMessage = {},
+                        onRetryAudio = {},
+                        onStopAudio = {},
+                        onDismissChatError = {},
+                        onDismissInfoMessage = {},
+                    )
+                }
+            }
+        }
+
+        // First open: last message card (Turn 8) is displayed at the top of the message feed,
+        // and earlier turns are scrolled above the viewport.
+        composeTestRule.onNodeWithText("Turn number 8", substring = true).assertIsDisplayed()
+        assertTrue(
+            "Expected Turn 1 to be scrolled above viewport when top-aligned to last message card",
+            composeTestRule.onAllNodesWithText("Turn number 1", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            "Expected Turn 6 to be scrolled above viewport when top-aligned to last message card",
+            composeTestRule.onAllNodesWithText("Turn number 6", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+
+        // Leave conversation and click back into it -> still top-aligned to Turn 8
+        showChat = false
+        composeTestRule.waitForIdle()
+        showChat = true
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Turn number 8", substring = true).assertIsDisplayed()
+        assertTrue(
+            "Expected Turn 6 to be scrolled above viewport after reopening conversation",
+            composeTestRule.onAllNodesWithText("Turn number 6", substring = true)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+    }
+
+    @Test
+    fun editionSpeakerSelectorAllowsTargetingAuthorTranslatorOrForewordAuthor() {
+        val settings = AppSettings()
+        val (machiavelli, prince) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Niccolò Machiavelli",
+            workTitle = "The Prince",
+            isbn = "9780140449150",
+            originalLanguage = "Italian",
+            translatorName = "George Bull",
+            forewordAuthorName = "Tim Parks",
+            forewordRoleLabel = "Foreword",
+        )
+        val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(machiavelli, "prince-ui", settings)
+        val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
+            work = prince,
+            authorVoice = authorVoice,
+            settings = settings,
+            conversationId = "prince-ui",
+        )!!
+        val forewordVoice = CuratedCatalog.resolveForewordVoiceProfileForConversation(
+            work = prince,
+            authorVoice = authorVoice,
+            translatorVoice = translatorVoice,
+            settings = settings,
+            conversationId = "prince-ui",
+        )!!
+        val baseConv = Conversation(
+            id = "prince-ui",
+            title = "The Prince",
+            creator = machiavelli,
+            work = prince,
+            lockedVoiceProfile = authorVoice,
+            lockedTranslatorVoiceProfile = translatorVoice,
+            lockedForewordVoiceProfile = forewordVoice,
+            createdAtEpochMs = 1_000L,
+            updatedAtEpochMs = 1_000L,
+            updatedAtIso = "2026-12-30T04:00:00Z",
+        )
+        var activePerspective by mutableStateOf(SpeakerPerspective.CREATOR)
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                ChatScreenContent(
+                    conversation = baseConv.copy(activeSpeakerPerspective = activePerspective),
+                    composerText = "",
+                    isGeneratingReply = false,
+                    autoSpeakReplies = true,
+                    showPrimarySourceCitations = true,
+                    audioState = SpeechAudioState.Idle,
+                    voiceInputState = VoiceInputState.Idle,
+                    chatError = null,
+                    infoMessage = null,
+                    onBack = {},
+                    onComposerTextChanged = {},
+                    onSendMessage = {},
+                    onToggleAutoSpeak = {},
+                    onMicClick = {},
+                    onDismissVoiceError = {},
+                    onUpdatePinnedReference = {},
+                    onBookmarkReference = {},
+                    onTogglePlayback = {},
+                    onReplayMessage = {},
+                    onRetryAudio = {},
+                    onStopAudio = {},
+                    onDismissChatError = {},
+                    onDismissInfoMessage = {},
+                    onSelectEditionSpeaker = { p, _ -> activePerspective = p },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("The Prince").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Author · Niccolò Machiavelli").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tr. George Bull").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Foreword · Tim Parks").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(SpeakerPerspective.FOREWORD, activePerspective)
+        composeTestRule.onNodeWithText("Sending to Tim Parks (Foreword)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ask Tim Parks (foreword)…").assertIsDisplayed()
+    }
+
+    @Test
+    fun bookClubSetupDialogAutocompletesHistoricalFiguresAndAutoPopulatesPersonalityGenderAndAccent() {
+        val arendtProfile = com.frgorp.memories.model.CreatorResearchProfile(
+            name = "Hannah Arendt",
+            voiceGender = VoiceGender.FEMALE,
+            lifespan = "1906–1975",
+            eraAndOrigin = "Hanover, Germany (1906–1975)",
+            nativeLanguage = "German",
+            shortBio = "German-American political theorist (1906–1975).",
+            intellectualStyle = "Speak with the authentic sensibility of Hannah Arendt (political theorist, philosopher), reasoning directly from The Origins of Totalitarianism, The Human Condition.",
+            primarySources = listOf("The Origins of Totalitarianism", "The Human Condition"),
+            accentHint = "Natural, dignified cadence suited to Hanover, Germany",
+            sourceLabel = "Wikidata",
+        )
+        var suggestions by mutableStateOf<List<com.frgorp.memories.model.CreatorResearchProfile>>(emptyList())
+        var activeSeat by mutableStateOf<Int?>(null)
+        var launched: BookClubSetupRequest? = null
+
+        composeTestRule.setContent {
+            MemoriesTheme(darkTheme = false, reducedMotion = true) {
+                BookClubSetupDialog(
+                    onDismiss = {},
+                    onStartCustomClub = { launched = it },
+                    activeFigureSeatSearchIndex = activeSeat,
+                    figureAutocompleteSuggestions = suggestions,
+                    onSearchFigureAutocomplete = { seatIdx, q ->
+                        if (q.trim().length >= 2) {
+                            activeSeat = seatIdx
+                            suggestions = listOf(arendtProfile)
+                        }
+                    },
+                    onClearFigureAutocomplete = {
+                        activeSeat = null
+                        suggestions = emptyList()
+                    },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithText("Book Title *").performTextInput("The Republic")
+        composeTestRule.onNodeWithText("Seat 1 · Figure *").performScrollTo().performTextInput("Aristotle")
+        // Clear seat 1 suggestions by typing into seat 2 and selecting Hannah Arendt autocomplete
+        composeTestRule.onNodeWithText("Seat 2 · Figure *").performScrollTo().performTextInput("Hannah")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Hannah Arendt (1906–1975)").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Verify auto-populated confirmation pill appears and submitted participant carries full researched persona
+        composeTestRule.onNodeWithText("Auto-populated · Female voice", substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Start Book Club").performClick()
+        composeTestRule.waitForIdle()
+
+        val seatedArendt = launched?.participants?.firstOrNull { it.name == "Hannah Arendt" }
+        assertTrue("Expected Hannah Arendt in submitted Book Club participants", seatedArendt != null)
+        assertEquals(VoiceGender.FEMALE, seatedArendt!!.defaultVoiceProfile.voiceGender)
+        assertEquals("1906–1975", seatedArendt.lifespan)
+        assertEquals("Hanover, Germany (1906–1975)", seatedArendt.eraAndOrigin)
+        assertTrue(seatedArendt.intellectualStyle.contains("political theorist"))
+        assertTrue(seatedArendt.defaultVoiceProfile.accentLabel.contains("Hanover, Germany"))
+        assertTrue(seatedArendt.primarySources.contains("The Human Condition"))
     }
 
     private fun SemanticsNodeInteraction.assertTouchHeightAtLeast(minHeight: Dp): SemanticsNodeInteraction {

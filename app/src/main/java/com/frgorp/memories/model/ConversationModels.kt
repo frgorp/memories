@@ -57,7 +57,10 @@ data class Conversation(
     val updatedAtIso: String,
     val isArchived: Boolean = false,
     val lockedTranslatorVoiceProfile: VoiceProfile? = null,
+    val lockedForewordVoiceProfile: VoiceProfile? = null,
+    val lockedCoAuthorVoiceProfiles: Map<String, VoiceProfile> = emptyMap(),
     val activeSpeakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
+    val activeCoAuthorName: String? = null,
     val responseLanguageOverride: ResponseLanguageMode? = null,
     val clubParticipants: List<CreatorPersona> = emptyList(),
     val lockedParticipantVoiceProfiles: Map<String, VoiceProfile> = emptyMap(),
@@ -69,18 +72,70 @@ data class Conversation(
     val supportsTranslatorPerspective: Boolean
         get() = !isBookClub && work.isTranslation && lockedTranslatorVoiceProfile != null
 
+    val supportsForewordPerspective: Boolean
+        get() = !isBookClub && work.hasForewordAuthor && lockedForewordVoiceProfile != null
+
+    val supportsCoAuthorSelector: Boolean
+        get() = !isBookClub && work.coAuthorNames.isNotEmpty() && lockedCoAuthorVoiceProfiles.isNotEmpty()
+
+    val supportsEditionSpeakerSelector: Boolean
+        get() = !isBookClub && (supportsTranslatorPerspective || supportsForewordPerspective || supportsCoAuthorSelector)
+
+    val effectiveActiveCoAuthorName: String?
+        get() = if (activeSpeakerPerspective == SpeakerPerspective.CREATOR) {
+            activeCoAuthorName?.trim()?.takeIf { candidate ->
+                candidate.isNotEmpty() && work.coAuthorNames.any { it.equals(candidate, ignoreCase = true) }
+            }
+        } else {
+            null
+        }
+
     fun participantById(id: String): CreatorPersona? =
         clubParticipants.firstOrNull { it.id == id }
 
     fun voiceProfileForParticipant(creatorId: String?): VoiceProfile =
         creatorId?.let { lockedParticipantVoiceProfiles[it] } ?: lockedVoiceProfile
 
-    fun voiceProfileFor(perspective: SpeakerPerspective = activeSpeakerPerspective): VoiceProfile =
-        if (perspective == SpeakerPerspective.TRANSLATOR && lockedTranslatorVoiceProfile != null) {
+    fun voiceProfileForCoAuthor(coAuthorName: String?): VoiceProfile {
+        val clean = coAuthorName?.trim().orEmpty()
+        if (clean.isEmpty()) return lockedVoiceProfile
+        return lockedCoAuthorVoiceProfiles.entries
+            .firstOrNull { it.key.equals(clean, ignoreCase = true) }
+            ?.value
+            ?: lockedVoiceProfile
+    }
+
+    fun voiceProfileFor(
+        perspective: SpeakerPerspective = activeSpeakerPerspective,
+        coAuthorName: String? = if (perspective == SpeakerPerspective.CREATOR) effectiveActiveCoAuthorName else null,
+    ): VoiceProfile = when {
+        perspective == SpeakerPerspective.TRANSLATOR && lockedTranslatorVoiceProfile != null ->
             lockedTranslatorVoiceProfile
-        } else {
-            lockedVoiceProfile
-        }
+        perspective == SpeakerPerspective.FOREWORD && lockedForewordVoiceProfile != null ->
+            lockedForewordVoiceProfile
+        perspective == SpeakerPerspective.CREATOR && !coAuthorName.isNullOrBlank() ->
+            voiceProfileForCoAuthor(coAuthorName)
+        else -> lockedVoiceProfile
+    }
+
+    fun activeSpeakerDisplayName(): String = when {
+        activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR && supportsTranslatorPerspective ->
+            work.translatorName.trim().ifEmpty { "Translator" }
+        activeSpeakerPerspective == SpeakerPerspective.FOREWORD && supportsForewordPerspective ->
+            work.forewordAuthorName.trim().ifEmpty { work.normalizedForewordRoleLabel }
+        effectiveActiveCoAuthorName != null -> effectiveActiveCoAuthorName!!
+        else -> creator.name
+    }
+
+    fun activeSpeakerRoleLabel(): String = when {
+        activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR && supportsTranslatorPerspective ->
+            "Translator"
+        activeSpeakerPerspective == SpeakerPerspective.FOREWORD && supportsForewordPerspective ->
+            work.normalizedForewordRoleLabel
+        effectiveActiveCoAuthorName != null ->
+            if (work.workType == WorkType.BOOK) "Co-Author" else "Co-Director"
+        else -> work.workType.creatorRoleLabel
+    }
     /**
      * Returns a copy safe to upload to Firestore, stripping all device-local audio cache paths
      * while preserving conversation text, citations, context references, and locked voice settings.

@@ -102,6 +102,8 @@ fun BookClubScreenContent(
     onDismissInfoMessage: () -> Unit = {},
     onSearchWorkAutocomplete: (String, WorkType) -> Unit = { _, _ -> },
     onClearWorkAutocomplete: () -> Unit = {},
+    onSearchFigureAutocomplete: (Int, String) -> Unit = { _, _ -> },
+    onClearFigureAutocomplete: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
     var showBookClubDialog by rememberSaveable { mutableStateOf(false) }
@@ -453,16 +455,23 @@ fun BookClubScreenContent(
             onDismiss = {
                 showBookClubDialog = false
                 onClearWorkAutocomplete()
+                onClearFigureAutocomplete()
             },
             onStartCustomClub = { request ->
                 showBookClubDialog = false
                 onClearWorkAutocomplete()
+                onClearFigureAutocomplete()
                 onStartBookClub(request)
             },
             autocompleteSuggestions = state.workAutocompleteSuggestions,
             isSearchingAutocomplete = state.isSearchingWorkAutocomplete,
             onSearchAutocomplete = onSearchWorkAutocomplete,
             onClearAutocomplete = onClearWorkAutocomplete,
+            activeFigureSeatSearchIndex = state.activeBookClubSeatSearchIndex,
+            figureAutocompleteSuggestions = state.figureAutocompleteSuggestions,
+            isSearchingFigureAutocomplete = state.isSearchingFigureAutocomplete,
+            onSearchFigureAutocomplete = onSearchFigureAutocomplete,
+            onClearFigureAutocomplete = onClearFigureAutocomplete,
         )
     }
 

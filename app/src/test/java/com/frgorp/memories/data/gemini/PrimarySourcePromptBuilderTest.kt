@@ -11,6 +11,7 @@ import com.frgorp.memories.model.SpeakerPerspective
 import com.frgorp.memories.model.VoiceProfile
 import com.frgorp.memories.model.WorkContext
 import com.frgorp.memories.model.WorkType
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -633,5 +634,48 @@ class PrimarySourcePromptBuilderTest {
         assertTrue(clubPrompt.contains("BREVITY & HIGH-SIGNAL CONCISENESS (HARD RULE)"))
         assertTrue(clubPrompt.contains("2–3 crisp sentences"))
         assertTrue(clubPrompt.contains("Cut pleasantries, throat-clearing"))
+    }
+
+    @Test
+    fun forewordAndCoAuthorPromptsMaintainDistinctFirstPersonIdentityAndBrevity() {
+        val (machiavelli, prince) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Niccolò Machiavelli",
+            workTitle = "The Prince",
+            isbn = "9780140449150",
+            originalLanguage = "Italian",
+            translatorName = "George Bull",
+            forewordAuthorName = "Tim Parks",
+            forewordRoleLabel = "Foreword",
+        )
+
+        val forewordPrompt = builder.buildSystemPrompt(
+            creator = machiavelli,
+            work = prince,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.FOREWORD,
+        )
+        assertTrue(forewordPrompt.contains("first-person voice of Tim Parks"))
+        assertTrue(forewordPrompt.contains("NEVER impersonate Niccolò Machiavelli or translator George Bull"))
+        assertTrue(forewordPrompt.contains("FOREWORD_OR_INTRODUCTION"))
+        assertTrue(forewordPrompt.contains("BREVITY & HIGH-SIGNAL CONCISENESS (HARD RULE)"))
+
+        val (gaiman, goodOmens) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Neil Gaiman, Terry Pratchett",
+            workTitle = "Good Omens",
+        )
+        assertEquals("Neil Gaiman", gaiman.name)
+        assertEquals(listOf("Terry Pratchett"), goodOmens.coAuthorNames)
+
+        val coAuthorPrompt = builder.buildSystemPrompt(
+            creator = gaiman,
+            work = goodOmens,
+            strictPrimarySourceMode = true,
+            speakerPerspective = SpeakerPerspective.CREATOR,
+            activeCoAuthorName = "Terry Pratchett",
+        )
+        assertTrue(coAuthorPrompt.contains("first-person voice of Terry Pratchett, Co-Author"))
+        assertTrue(coAuthorPrompt.contains("do NOT impersonate Neil Gaiman"))
     }
 }

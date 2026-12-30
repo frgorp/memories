@@ -176,7 +176,12 @@ object FirestoreCodec {
             "work" to toFirestoreMap(sanitized.work),
             "lockedVoiceProfile" to toFirestoreMap(sanitized.lockedVoiceProfile),
             "lockedTranslatorVoiceProfile" to sanitized.lockedTranslatorVoiceProfile?.let { toFirestoreMap(it) },
+            "lockedForewordVoiceProfile" to sanitized.lockedForewordVoiceProfile?.let { toFirestoreMap(it) },
+            "lockedCoAuthorVoiceProfiles" to sanitized.lockedCoAuthorVoiceProfiles.mapValues { (_, profile) ->
+                toFirestoreMap(profile)
+            },
             "activeSpeakerPerspective" to sanitized.activeSpeakerPerspective.name,
+            "activeCoAuthorName" to sanitized.activeCoAuthorName,
             "responseLanguageOverride" to sanitized.responseLanguageOverride?.name,
             "clubParticipants" to sanitized.clubParticipants.map { toFirestoreMap(it) },
             "lockedParticipantVoiceProfiles" to encodedParticipantVoices,
@@ -201,6 +206,21 @@ object FirestoreCodec {
         val lockedTranslatorVoice = data["lockedTranslatorVoiceProfile"]
             .asStringKeyMap()
             ?.let(::fromFirestoreVoiceProfileMap)
+        val lockedForewordVoice = data["lockedForewordVoiceProfile"]
+            .asStringKeyMap()
+            ?.let(::fromFirestoreVoiceProfileMap)
+        val rawCoAuthorVoices = data["lockedCoAuthorVoiceProfiles"].asStringKeyMap()
+        val lockedCoAuthorVoiceProfiles = LinkedHashMap<String, VoiceProfile>()
+        if (rawCoAuthorVoices != null) {
+            for ((coAuthorName, rawProfile) in rawCoAuthorVoices) {
+                val cleanName = coAuthorName.trim()
+                val decodedProfile = rawProfile.asStringKeyMap()?.let(::fromFirestoreVoiceProfileMap)
+                if (cleanName.isNotEmpty() && decodedProfile != null) {
+                    lockedCoAuthorVoiceProfiles[cleanName] = decodedProfile
+                }
+            }
+        }
+        val activeCoAuthorName = (data["activeCoAuthorName"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
         val clubParticipants = (data["clubParticipants"] as? List<*>)
             ?.mapNotNull { item -> item.asStringKeyMap()?.let(::fromFirestoreCreatorMap) }
@@ -239,7 +259,10 @@ object FirestoreCodec {
             updatedAtIso = updatedAtIso,
             isArchived = data.booleanOrDefault("isArchived", false),
             lockedTranslatorVoiceProfile = lockedTranslatorVoice,
+            lockedForewordVoiceProfile = lockedForewordVoice,
+            lockedCoAuthorVoiceProfiles = lockedCoAuthorVoiceProfiles,
             activeSpeakerPerspective = parseEnum(data["activeSpeakerPerspective"], SpeakerPerspective.CREATOR),
+            activeCoAuthorName = activeCoAuthorName,
             responseLanguageOverride = parseNullableEnum<ResponseLanguageMode>(data["responseLanguageOverride"]),
             clubParticipants = clubParticipants,
             lockedParticipantVoiceProfiles = lockedParticipantVoiceProfiles,
@@ -347,6 +370,11 @@ object FirestoreCodec {
         "translatorName" to work.translatorName,
         "translatorPrimarySources" to work.translatorPrimarySources,
         "translatorNotes" to work.translatorNotes,
+        "coAuthorNames" to work.coAuthorNames,
+        "forewordAuthorName" to work.forewordAuthorName,
+        "forewordRoleLabel" to work.forewordRoleLabel,
+        "forewordPrimarySources" to work.forewordPrimarySources,
+        "forewordNotes" to work.forewordNotes,
         "coverImageUrl" to work.coverImageUrl,
     )
 
@@ -371,6 +399,11 @@ object FirestoreCodec {
             translatorName = data.stringOrDefault("translatorName", ""),
             translatorPrimarySources = data.stringList("translatorPrimarySources"),
             translatorNotes = data.stringOrDefault("translatorNotes", ""),
+            coAuthorNames = data.stringList("coAuthorNames"),
+            forewordAuthorName = data.stringOrDefault("forewordAuthorName", ""),
+            forewordRoleLabel = data.stringOrDefault("forewordRoleLabel", "Foreword"),
+            forewordPrimarySources = data.stringList("forewordPrimarySources"),
+            forewordNotes = data.stringOrDefault("forewordNotes", ""),
             coverImageUrl = data.stringOrDefault("coverImageUrl", ""),
         )
     }

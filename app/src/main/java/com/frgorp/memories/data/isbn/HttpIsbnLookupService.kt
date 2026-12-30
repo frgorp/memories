@@ -75,9 +75,28 @@ class HttpIsbnLookupService(
         }
 
         return withContext(ioDispatcher) {
-            val profile = queryWikidataCreator(primaryName, workType)
+            val profile = queryWikidataPeople(primaryName, workType, limit = 1).firstOrNull()
             creatorResearchCache[cacheKey] = CachedCreatorResearch(profile)
             Result.success(profile)
+        }
+    }
+
+    override suspend fun searchHistoricalFigures(
+        query: String,
+        limit: Int,
+    ): Result<List<CreatorResearchProfile>> {
+        val trimmed = query.trim()
+        val effectiveLimit = limit.coerceIn(1, 8)
+        if (trimmed.length < 2) {
+            return Result.success(emptyList())
+        }
+        return withContext(ioDispatcher) {
+            val profiles = queryWikidataPeople(trimmed, WorkType.BOOK, limit = effectiveLimit)
+            profiles.forEach { profile ->
+                val key = "${WorkType.BOOK.name}:${profile.name.lowercase(Locale.US)}"
+                creatorResearchCache.putIfAbsent(key, CachedCreatorResearch(profile))
+            }
+            Result.success(profiles)
         }
     }
 
@@ -141,11 +160,12 @@ class HttpIsbnLookupService(
             val doc = element as? JsonObject ?: return@mapNotNull null
             val title = doc.stringField("title")
             if (title.isEmpty()) return@mapNotNull null
-            val authors = doc.arrayField("author_name")
+            val rawAuthors = doc.arrayField("author_name")
                 .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
                 .filter { it.isNotEmpty() }
-                .distinct()
-            val creatorName = authors.take(2).joinToString(", ")
+            val splitAuthors = IsbnUtils.splitAuthorList(rawAuthors)
+            val creatorName = splitAuthors.firstOrNull().orEmpty()
+            val coAuthorNames = splitAuthors.drop(1).take(3)
             val year = doc.stringField("first_publish_year")
                 .ifEmpty { extractYear(doc.firstStringInArray("publish_year")) }
             val publisher = doc.firstStringInArray("publisher")
@@ -177,6 +197,7 @@ class HttpIsbnLookupService(
                 workType = WorkType.BOOK,
                 title = title,
                 creatorName = creatorName,
+                coAuthorNames = coAuthorNames,
                 yearOrEra = year,
                 eraAndOrigin = eraAndOrigin,
                 isbn = bestIsbn,
@@ -212,11 +233,10 @@ class HttpIsbnLookupService(
             val title = info.stringField("title")
             if (title.isEmpty()) return@mapNotNull null
             val subtitle = info.stringField("subtitle")
-            val authors = info.arrayField("authors")
+            val description = info.stringField("description")
+            val rawAuthors = info.arrayField("authors")
                 .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
                 .filter { it.isNotEmpty() }
-                .distinct()
-            val creatorName = authors.take(2).joinToString(", ")
             val publisher = info.stringField("publisher")
             val year = extractYear(info.stringField("publishedDate"))
             val identifiers = info.arrayField("industryIdentifiers")
@@ -224,6 +244,16 @@ class HttpIsbnLookupService(
                 .filter { IsbnUtils.isValidIsbn(it) }
             val bestIsbn = identifiers.firstOrNull { it.length == 13 } ?: identifiers.firstOrNull().orEmpty()
             val translatorName = extractTranslatorFromText(subtitle)
+                .ifEmpty { extractTranslatorFromText(description) }
+            val (forewordAuthorName, forewordRoleLabel) = extractForewordFromText(subtitle)
+                .takeIf { it.first.isNotEmpty() }
+                ?: extractForewordFromText(description)
+            val splitAuthors = IsbnUtils.splitAuthorList(
+                rawAuthors = rawAuthors,
+                excludeNames = listOf(translatorName, forewordAuthorName),
+            ).ifEmpty { IsbnUtils.splitAuthorList(rawAuthors) }
+            val creatorName = splitAuthors.firstOrNull().orEmpty()
+            val coAuthorNames = splitAuthors.drop(1).take(3)
             val originalLanguage = if (translatorName.isEmpty()) {
                 mapLanguageCodeToDisplayName(info.stringField("language"))
             } else {
@@ -237,12 +267,15 @@ class HttpIsbnLookupService(
                 workType = WorkType.BOOK,
                 title = title,
                 creatorName = creatorName,
+                coAuthorNames = coAuthorNames,
                 yearOrEra = year,
                 eraAndOrigin = buildOriginLabel(placeOrCountry = "", language = originalLanguage, year = year),
                 isbn = bestIsbn,
                 editionLabel = buildEditionLabel("", publisher, year, ""),
                 originalLanguage = originalLanguage,
                 translatorName = translatorName,
+                forewordAuthorName = forewordAuthorName,
+                forewordRoleLabel = forewordRoleLabel,
                 primarySources = buildSuggestedPrimarySources(
                     workType = WorkType.BOOK,
                     title = title,
@@ -455,20 +488,22 @@ class HttpIsbnLookupService(
         return ids
     }
 
-    private suspend fun queryWikidataCreator(
-        creatorName: String,
+    private suspend fun queryWikidataPeople(
+        query: String,
         workType: WorkType,
-    ): CreatorResearchProfile? {
+        limit: Int,
+    ): List<CreatorResearchProfile> {
         val base = wikidataBaseUrl.trim().trimEnd('/')
-        if (base.isEmpty()) return null
+        if (base.isEmpty()) return emptyList()
 
-        val encoded = URLEncoder.encode(creatorName, StandardCharsets.UTF_8.name())
-        val searchUrl = "$base/w/api.php?action=wbsearchentities&search=$encoded&language=en&format=json&limit=8"
+        val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+        val searchLimit = (limit * 2 + 4).coerceIn(8, 15)
+        val searchUrl = "$base/w/api.php?action=wbsearchentities&search=$encoded&language=en&format=json&limit=$searchLimit"
         val searchResults = fetchJsonBody(searchUrl)
             ?.let(::parseJsonObject)
             ?.arrayField("search")
-            ?: return null
-        if (searchResults.isEmpty()) return null
+            ?: return emptyList()
+        if (searchResults.isEmpty()) return emptyList()
 
         val rankedIds = searchResults.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
@@ -481,7 +516,8 @@ class HttpIsbnLookupService(
                 return@mapNotNull null
             }
             var score = 0
-            if (label.equals(creatorName, ignoreCase = true)) score += 10
+            if (label.equals(query, ignoreCase = true)) score += 10
+            if (label.startsWith(query, ignoreCase = true)) score += 4
             if (workType == WorkType.MOVIE && (descLower.contains("director") || descLower.contains("filmmaker"))) {
                 score += 6
             }
@@ -495,57 +531,41 @@ class HttpIsbnLookupService(
         }.sortedByDescending { it.second }
             .map { it.first }
             .distinct()
-            .take(4)
+            .take((limit + 3).coerceAtMost(8))
 
-        if (rankedIds.isEmpty()) return null
+        if (rankedIds.isEmpty()) return emptyList()
 
         val idsParam = rankedIds.joinToString("|")
         val entitiesObj = fetchJsonBody(
             "$base/w/api.php?action=wbgetentities&ids=$idsParam&props=labels|descriptions|claims&languages=en&format=json",
-        )?.let(::parseJsonObject)?.get("entities") as? JsonObject ?: return null
+        )?.let(::parseJsonObject)?.get("entities") as? JsonObject ?: return emptyList()
 
-        // Select the highest-ranked entity confirmed as human (`P31 = Q5`)
-        val chosenEntity = rankedIds.firstNotNullOfOrNull { qid ->
-            val entity = entitiesObj[qid] as? JsonObject ?: return@firstNotNullOfOrNull null
-            val claims = entity["claims"] as? JsonObject ?: return@firstNotNullOfOrNull null
+        // Keep only entities confirmed as human (`P31 = Q5`)
+        val humanEntities = rankedIds.mapNotNull { qid ->
+            val entity = entitiesObj[qid] as? JsonObject ?: return@mapNotNull null
+            val claims = entity["claims"] as? JsonObject ?: return@mapNotNull null
             val instances = extractClaimEntityIds(claims, "P31", max = 6)
             if ("Q5" in instances) entity else null
-        } ?: return null
+        }.take(limit)
 
-        val claims = chosenEntity["claims"] as? JsonObject ?: return null
-        val resolvedName = ((chosenEntity["labels"] as? JsonObject)?.get("en") as? JsonObject)
-            ?.stringField("value")
-            .orEmpty()
-            .ifEmpty { creatorName }
-        val rawDescription = ((chosenEntity["descriptions"] as? JsonObject)?.get("en") as? JsonObject)
-            ?.stringField("value")
-            .orEmpty()
+        if (humanEntities.isEmpty()) return emptyList()
 
-        val voiceGender = extractVoiceGenderFromClaims(claims)
-        val birthYear = extractClaimHistoricalYear(claims, "P569")
-        val deathYear = extractClaimHistoricalYear(claims, "P570")
-        val lifespan = when {
-            birthYear.isNotEmpty() && deathYear.isNotEmpty() -> "$birthYear–$deathYear"
-            birthYear.isNotEmpty() -> "b. $birthYear"
-            deathYear.isNotEmpty() -> "d. $deathYear"
-            else -> ""
+        // Batch-resolve all referenced citizenship, birthplace, language, notable works,
+        // occupation (P106), and intellectual movement (P135) labels in ONE request.
+        val allRefIds = linkedSetOf<String>()
+        for (entity in humanEntities) {
+            val claims = entity["claims"] as? JsonObject ?: continue
+            allRefIds += extractClaimEntityIds(claims, "P27", max = 2)
+            allRefIds += extractClaimEntityIds(claims, "P19", max = 1)
+            allRefIds += extractClaimEntityIds(claims, "P103", max = 1)
+            allRefIds += extractClaimEntityIds(claims, "P1412", max = 1)
+            allRefIds += extractClaimEntityIds(claims, "P800", max = 4)
+            allRefIds += extractClaimEntityIds(claims, "P106", max = 3)
+            allRefIds += extractClaimEntityIds(claims, "P135", max = 2)
         }
 
-        val citizenshipIds = extractClaimEntityIds(claims, "P27", max = 2)
-        val birthplaceIds = extractClaimEntityIds(claims, "P19", max = 1)
-        val nativeLangIds = extractClaimEntityIds(claims, "P103", max = 1)
-        val spokenLangIds = extractClaimEntityIds(claims, "P1412", max = 1)
-        val notableWorkIds = extractClaimEntityIds(claims, "P800", max = 4)
-
-        val refIds = linkedSetOf<String>().apply {
-            addAll(citizenshipIds)
-            addAll(birthplaceIds)
-            addAll(nativeLangIds)
-            addAll(spokenLangIds)
-            addAll(notableWorkIds)
-        }
-        val refLabels = if (refIds.isNotEmpty()) {
-            val refParam = refIds.take(20).joinToString("|")
+        val refLabels = if (allRefIds.isNotEmpty()) {
+            val refParam = allRefIds.take(45).joinToString("|")
             val refEntities = fetchJsonBody(
                 "$base/w/api.php?action=wbgetentities&ids=$refParam&props=labels&languages=en&format=json",
             )?.let(::parseJsonObject)?.get("entities") as? JsonObject
@@ -562,63 +582,103 @@ class HttpIsbnLookupService(
             emptyMap()
         }
 
-        val countries = citizenshipIds.mapNotNull { refLabels[it] }.distinct()
-        val birthplace = birthplaceIds.firstNotNullOfOrNull { refLabels[it] }.orEmpty()
-        val nativeLanguage = (nativeLangIds + spokenLangIds)
-            .firstNotNullOfOrNull { refLabels[it] }
-            .orEmpty()
-        val notableWorks = notableWorkIds.mapNotNull { refLabels[it] }.distinct()
+        return humanEntities.mapNotNull { entity ->
+            val claims = entity["claims"] as? JsonObject ?: return@mapNotNull null
+            val resolvedName = ((entity["labels"] as? JsonObject)?.get("en") as? JsonObject)
+                ?.stringField("value")
+                .orEmpty()
+                .ifEmpty { query }
+            val rawDescription = ((entity["descriptions"] as? JsonObject)?.get("en") as? JsonObject)
+                ?.stringField("value")
+                .orEmpty()
 
-        val geoOrigin = when {
-            birthplace.isNotEmpty() && countries.isNotEmpty() &&
-                !countries.first().equals(birthplace, ignoreCase = true) ->
-                "$birthplace, ${countries.first()}"
-            countries.isNotEmpty() -> countries.joinToString(" · ")
-            birthplace.isNotEmpty() -> birthplace
-            else -> ""
-        }
-        val eraAndOrigin = when {
-            geoOrigin.isNotEmpty() && lifespan.isNotEmpty() -> "$geoOrigin ($lifespan)"
-            geoOrigin.isNotEmpty() -> geoOrigin
-            lifespan.isNotEmpty() -> lifespan
-            else -> ""
-        }
-        val shortBio = if (rawDescription.isNotEmpty()) {
-            val capitalized = rawDescription.replaceFirstChar {
-                if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
+            val voiceGender = extractVoiceGenderFromClaims(claims)
+            val birthYear = extractClaimHistoricalYear(claims, "P569")
+            val deathYear = extractClaimHistoricalYear(claims, "P570")
+            val lifespan = when {
+                birthYear.isNotEmpty() && deathYear.isNotEmpty() -> "$birthYear–$deathYear"
+                birthYear.isNotEmpty() -> "b. $birthYear"
+                deathYear.isNotEmpty() -> "d. $deathYear"
+                else -> ""
             }
-            if (lifespan.isNotEmpty() && !capitalized.contains(birthYear.ifEmpty { lifespan })) {
-                "$capitalized ($lifespan)."
+
+            val countries = extractClaimEntityIds(claims, "P27", max = 2).mapNotNull { refLabels[it] }.distinct()
+            val birthplace = extractClaimEntityIds(claims, "P19", max = 1).firstNotNullOfOrNull { refLabels[it] }.orEmpty()
+            val nativeLanguage = (extractClaimEntityIds(claims, "P103", max = 1) + extractClaimEntityIds(claims, "P1412", max = 1))
+                .firstNotNullOfOrNull { refLabels[it] }
+                .orEmpty()
+            val notableWorks = extractClaimEntityIds(claims, "P800", max = 4).mapNotNull { refLabels[it] }.distinct()
+            val occupations = extractClaimEntityIds(claims, "P106", max = 3).mapNotNull { refLabels[it] }.distinct()
+            val movements = extractClaimEntityIds(claims, "P135", max = 2).mapNotNull { refLabels[it] }.distinct()
+
+            val geoOrigin = when {
+                birthplace.isNotEmpty() && countries.isNotEmpty() &&
+                    !countries.first().equals(birthplace, ignoreCase = true) ->
+                    "$birthplace, ${countries.first()}"
+                countries.isNotEmpty() -> countries.joinToString(" · ")
+                birthplace.isNotEmpty() -> birthplace
+                else -> ""
+            }
+            val eraAndOrigin = when {
+                geoOrigin.isNotEmpty() && lifespan.isNotEmpty() -> "$geoOrigin ($lifespan)"
+                geoOrigin.isNotEmpty() -> geoOrigin
+                lifespan.isNotEmpty() -> lifespan
+                else -> ""
+            }
+            val shortBio = if (rawDescription.isNotEmpty()) {
+                val capitalized = rawDescription.replaceFirstChar {
+                    if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
+                }
+                if (lifespan.isNotEmpty() && !capitalized.contains(birthYear.ifEmpty { lifespan })) {
+                    "$capitalized ($lifespan)."
+                } else {
+                    "$capitalized."
+                }
             } else {
-                "$capitalized."
+                ""
             }
-        } else {
-            ""
-        }
-        val primarySources = buildList {
-            notableWorks.forEach { add(it) }
-            when (workType) {
-                WorkType.BOOK -> add("Published writings, letters, journals, and essays by $resolvedName")
-                WorkType.MOVIE -> add("Films, screenplays, recorded interviews, commentaries, and essays by $resolvedName")
+            val intellectualStyle = buildString {
+                val roleLead = when {
+                    occupations.isNotEmpty() && movements.isNotEmpty() ->
+                        "${occupations.joinToString(", ")} associated with ${movements.joinToString(", ")}"
+                    occupations.isNotEmpty() -> occupations.joinToString(", ")
+                    rawDescription.isNotEmpty() -> rawDescription
+                    else -> "historical thinker"
+                }
+                append("Speak with the authentic sensibility of $resolvedName ($roleLead)")
+                if (notableWorks.isNotEmpty()) {
+                    append(", reasoning directly from ${notableWorks.take(3).joinToString(", ")} and surviving writings")
+                } else {
+                    append(", reasoning strictly from surviving primary writings, letters, and documented statements")
+                }
+                append(".")
             }
-        }.distinct()
-        val accentHint = when {
-            geoOrigin.isNotEmpty() -> "Natural, dignified cadence suited to $geoOrigin"
-            nativeLanguage.isNotEmpty() -> "Natural, dignified $nativeLanguage-inflected cadence"
-            else -> ""
-        }
+            val primarySources = buildList {
+                notableWorks.forEach { add(it) }
+                when (workType) {
+                    WorkType.BOOK -> add("Published writings, letters, journals, and essays by $resolvedName")
+                    WorkType.MOVIE -> add("Films, screenplays, recorded interviews, commentaries, and essays by $resolvedName")
+                }
+            }.distinct()
+            val accentHint = when {
+                geoOrigin.isNotEmpty() -> "Natural, dignified cadence suited to $geoOrigin"
+                nativeLanguage.isNotEmpty() -> "Natural, dignified $nativeLanguage-inflected cadence"
+                else -> ""
+            }
 
-        return CreatorResearchProfile(
-            name = resolvedName,
-            voiceGender = voiceGender,
-            lifespan = lifespan,
-            eraAndOrigin = eraAndOrigin,
-            nativeLanguage = nativeLanguage,
-            shortBio = shortBio,
-            primarySources = primarySources,
-            accentHint = accentHint,
-            sourceLabel = SOURCE_WIKIDATA,
-        )
+            CreatorResearchProfile(
+                name = resolvedName,
+                voiceGender = voiceGender,
+                lifespan = lifespan,
+                eraAndOrigin = eraAndOrigin,
+                nativeLanguage = nativeLanguage,
+                shortBio = shortBio,
+                intellectualStyle = intellectualStyle,
+                primarySources = primarySources,
+                accentHint = accentHint,
+                sourceLabel = SOURCE_WIKIDATA,
+            )
+        }.distinctBy { it.name.lowercase(Locale.US) }
     }
 
     private fun extractVoiceGenderFromClaims(claims: JsonObject): VoiceGender? {
@@ -734,12 +794,21 @@ class HttpIsbnLookupService(
             byStatement = byStatement,
             subtitle = subtitle,
         )
+        val (forewordAuthorName, forewordRoleLabel) = extractOpenLibraryForeword(
+            editionObj = editionObj,
+            byStatement = byStatement,
+            subtitle = subtitle,
+        )
 
-        val authors = resolveOpenLibraryAuthors(
+        val rawAuthors = resolveOpenLibraryAuthors(
             base = base,
             editionObj = editionObj,
             byStatement = byStatement,
         )
+        val authors = IsbnUtils.splitAuthorList(
+            rawAuthors = rawAuthors,
+            excludeNames = listOf(translatorName, forewordAuthorName),
+        ).ifEmpty { IsbnUtils.splitAuthorList(rawAuthors) }
 
         val originalLanguage = extractOpenLibraryOriginalLanguage(
             editionObj = editionObj,
@@ -755,6 +824,8 @@ class HttpIsbnLookupService(
             editionLabel = editionLabel,
             originalLanguage = originalLanguage,
             translatorName = translatorName,
+            forewordAuthorName = forewordAuthorName,
+            forewordRoleLabel = forewordRoleLabel,
             coverImageUrl = "https://covers.openlibrary.org/b/isbn/$normalizedIsbn-M.jpg?default=false",
             sourceLabel = SOURCE_OPEN_LIBRARY,
         )
@@ -839,10 +910,10 @@ class HttpIsbnLookupService(
         if (title.isEmpty()) return null
 
         val subtitle = matchedVolume.stringField("subtitle")
-        val authors = matchedVolume.arrayField("authors")
+        val description = matchedVolume.stringField("description")
+        val rawAuthors = matchedVolume.arrayField("authors")
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
             .filter { it.isNotEmpty() }
-            .distinct()
         val publisher = matchedVolume.stringField("publisher")
         val publishedYear = extractYear(matchedVolume.stringField("publishedDate"))
         val editionLabel = buildEditionLabel(
@@ -852,6 +923,14 @@ class HttpIsbnLookupService(
             physicalFormat = "",
         )
         val translatorName = extractTranslatorFromText(subtitle)
+            .ifEmpty { extractTranslatorFromText(description) }
+        val (forewordAuthorName, forewordRoleLabel) = extractForewordFromText(subtitle)
+            .takeIf { it.first.isNotEmpty() }
+            ?: extractForewordFromText(description)
+        val authors = IsbnUtils.splitAuthorList(
+            rawAuthors = rawAuthors,
+            excludeNames = listOf(translatorName, forewordAuthorName),
+        ).ifEmpty { IsbnUtils.splitAuthorList(rawAuthors) }
         val languageCode = matchedVolume.stringField("language")
         val originalLanguage = if (translatorName.isEmpty()) {
             mapLanguageCodeToDisplayName(languageCode)
@@ -868,6 +947,8 @@ class HttpIsbnLookupService(
             editionLabel = editionLabel,
             originalLanguage = originalLanguage,
             translatorName = translatorName,
+            forewordAuthorName = forewordAuthorName,
+            forewordRoleLabel = forewordRoleLabel,
             coverImageUrl = extractGoogleBooksThumbnail(matchedVolume).ifEmpty {
                 "https://covers.openlibrary.org/b/isbn/$normalizedIsbn-M.jpg?default=false"
             },
@@ -991,6 +1072,67 @@ class HttpIsbnLookupService(
         // 3. Free-text `by_statement` or `subtitle` ("translated ... by <Name>")
         return extractTranslatorFromText(byStatement)
             .ifEmpty { extractTranslatorFromText(subtitle) }
+    }
+
+    private fun extractOpenLibraryForeword(
+        editionObj: JsonObject,
+        byStatement: String,
+        subtitle: String,
+    ): Pair<String, String> {
+        // 1. Structured `contributors: [{ "name": "...", "role": "Foreword" | "Introduction" | "Preface" | "Afterword" }]`
+        editionObj.arrayField("contributors").forEach { element ->
+            val obj = element as? JsonObject ?: return@forEach
+            val role = obj.stringField("role")
+            val name = obj.stringField("name")
+            val matchedLabel = mapForewordRoleLabel(role)
+            if (name.isNotEmpty() && matchedLabel != null) {
+                return name to matchedLabel
+            }
+        }
+
+        // 2. String `contributions: ["Tim Parks (Introduction)", "Christian Gauss (Foreword)"]`
+        editionObj.arrayField("contributions").forEach { element ->
+            val entry = (element as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val matchedLabel = mapForewordRoleLabel(entry)
+            if (entry.isNotEmpty() && matchedLabel != null) {
+                val cleaned = entry
+                    .replace(PARENTHETICAL_ROLE_REGEX, "")
+                    .replace(TRAILING_FOREWORD_SUFFIX_REGEX, "")
+                    .trim()
+                    .trimEnd(',', ';', '-')
+                    .trim()
+                if (cleaned.isNotEmpty()) {
+                    return cleaned to matchedLabel
+                }
+            }
+        }
+
+        // 3. Free-text `by_statement` or `subtitle` ("with an introduction by <Name>", "foreword by <Name>")
+        return extractForewordFromText(byStatement)
+            .takeIf { it.first.isNotEmpty() }
+            ?: extractForewordFromText(subtitle)
+    }
+
+    private fun mapForewordRoleLabel(text: String): String? {
+        val lower = text.lowercase(Locale.US)
+        return when {
+            lower.contains("foreword") -> "Foreword"
+            lower.contains("introduc") -> "Introduction"
+            lower.contains("preface") -> "Preface"
+            lower.contains("afterword") -> "Afterword"
+            else -> null
+        }
+    }
+
+    private fun extractForewordFromText(text: String): Pair<String, String> {
+        if (text.isBlank()) return "" to "Foreword"
+        val match = FOREWORD_BY_REGEX.find(text) ?: return "" to "Foreword"
+        val role = mapForewordRoleLabel(match.groupValues[1]) ?: "Foreword"
+        val name = match.groupValues[2]
+            .trim()
+            .trimEnd('.', ',', ';', ':', ')', ']')
+            .trim()
+        return name to role
     }
 
     private fun extractOpenLibraryOriginalLanguage(
@@ -1221,8 +1363,12 @@ class HttpIsbnLookupService(
         )
         private val PARENTHETICAL_ROLE_REGEX = Regex("\\s*\\([^)]*\\)\\s*")
         private val TRAILING_TRANSLATOR_SUFFIX_REGEX = Regex("(?i)\\s*,?\\s*translator\\s*$")
+        private val TRAILING_FOREWORD_SUFFIX_REGEX = Regex("(?i)\\s*,?\\s*(?:foreword|introduction|preface|afterword)\\s*$")
         private val TRANSLATED_BY_REGEX = Regex(
             "(?i)(?:translated|translation)[^.;()\\[\\]]{0,60}?\\bby\\s+([^.;/()\\[\\]]{2,80})",
+        )
+        private val FOREWORD_BY_REGEX = Regex(
+            "(?i)\\b(foreword|introduction|preface|afterword)[^.;()\\[\\]]{0,40}?\\bby\\s+([^.;/()\\[\\]]{2,80})",
         )
         private val TRANSLATION_CLAUSE_TAIL_REGEX = Regex("(?i)[,\\s]+(?:translated|translation).*$")
         private val LEADING_BY_REGEX = Regex("(?i)^by\\s+")

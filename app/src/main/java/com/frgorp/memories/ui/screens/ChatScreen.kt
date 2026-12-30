@@ -26,6 +26,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -46,7 +47,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -119,6 +120,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -204,6 +207,7 @@ fun ChatScreenContent(
     isDesigningVoice: Boolean = false,
     settings: AppSettings = AppSettings(),
     onSelectSpeakerPerspective: (SpeakerPerspective) -> Unit = {},
+    onSelectEditionSpeaker: (SpeakerPerspective, String?) -> Unit = { p, _ -> onSelectSpeakerPerspective(p) },
     onAskPerspectiveAboutPassage: (SpeakerPerspective) -> Unit = {},
     onSelectBookLanguageOverride: (ResponseLanguageMode?) -> Unit = {},
     audioQueueState: AudioQueueUiState = AudioQueueUiState(),
@@ -217,7 +221,10 @@ fun ChatScreenContent(
     onCancelGeneratingReply: () -> Unit = {},
     onRetryLastTurn: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (conversation.messages.size - 1).coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = 0,
+    ),
 ) {
     var showVoiceDialog by rememberSaveable { mutableStateOf(false) }
     var showReferenceDialog by rememberSaveable { mutableStateOf(false) }
@@ -246,6 +253,9 @@ fun ChatScreenContent(
     val isBookClub = conversation.isBookClub
     val isTranslatorActive = conversation.supportsTranslatorPerspective &&
         conversation.activeSpeakerPerspective == SpeakerPerspective.TRANSLATOR
+    val isForewordActive = conversation.supportsForewordPerspective &&
+        conversation.activeSpeakerPerspective == SpeakerPerspective.FOREWORD
+    val activeCoAuthorName = conversation.effectiveActiveCoAuthorName
     val activeClubSpeakerIndex = if (isBookClub && conversation.activeClubSpeakerId != null) {
         conversation.clubParticipants.indexOfFirst { it.id == conversation.activeClubSpeakerId }
     } else {
@@ -260,6 +270,7 @@ fun ChatScreenContent(
         isBookClub && activeClubSpeakerIndex >= 0 -> bookClubSeatColors(activeClubSpeakerIndex).accent
         isBookClub -> extended.voiceBrass
         isTranslatorActive -> extended.translatorAccent
+        isForewordActive -> extended.movieAccent
         isBook -> extended.bookAccent
         else -> extended.movieAccent
     }
@@ -298,20 +309,36 @@ fun ChatScreenContent(
     val canRetryFailedTurn = !isGeneratingReply &&
         conversation.messages.lastOrNull()?.role == MessageRole.USER
 
-    // Smooth auto-scroll only when new messages arrive or reply generation starts (preserves initial framing)
+    // Top-align to the last message card when switching conversations or receiving new turns
+    var previousConversationId by remember { mutableStateOf(conversation.id) }
     var previousMessageCount by remember(conversation.id) { mutableIntStateOf(conversation.messages.size) }
     var previousGenerating by remember(conversation.id) { mutableStateOf(isGeneratingReply) }
     LaunchedEffect(conversation.id, conversation.messages.size, isGeneratingReply) {
+        val switchedConversation = conversation.id != previousConversationId
         val addedMessage = conversation.messages.size > previousMessageCount
         val startedGenerating = isGeneratingReply && !previousGenerating
+        previousConversationId = conversation.id
         previousMessageCount = conversation.messages.size
         previousGenerating = isGeneratingReply
-        if (addedMessage || startedGenerating) {
-            val targetIndex = (conversation.messages.size - 1 + if (isGeneratingReply) 1 else 0).coerceAtLeast(0)
-            if (reducedMotion) {
-                listState.scrollToItem(targetIndex)
-            } else {
-                listState.animateScrollToItem(targetIndex)
+        when {
+            switchedConversation && conversation.messages.isNotEmpty() -> {
+                listState.scrollToItem(conversation.messages.lastIndex, scrollOffset = 0)
+            }
+            startedGenerating -> {
+                val targetIndex = conversation.messages.size.coerceAtLeast(0)
+                if (reducedMotion) {
+                    listState.scrollToItem(targetIndex, scrollOffset = 0)
+                } else {
+                    listState.animateScrollToItem(targetIndex, scrollOffset = 0)
+                }
+            }
+            addedMessage -> {
+                val targetIndex = conversation.messages.lastIndex.coerceAtLeast(0)
+                if (reducedMotion) {
+                    listState.scrollToItem(targetIndex, scrollOffset = 0)
+                } else {
+                    listState.animateScrollToItem(targetIndex, scrollOffset = 0)
+                }
             }
         }
     }
@@ -458,6 +485,22 @@ fun ChatScreenContent(
                             } else {
                                 onPlayBookClubTable()
                             }
+                        },
+                        onInspectVoices = { showVoiceDialog = true },
+                        onOpenLanguageDialog = { showLanguageDialog = true },
+                    )
+                } else if (conversation.supportsForewordPerspective || conversation.supportsCoAuthorSelector) {
+                    EditionSpeakerSelectorStrip(
+                        conversation = conversation,
+                        resolvedLanguage = resolvedLanguage,
+                        onSelectSpeaker = { perspective, coAuthor ->
+                            if (
+                                perspective != conversation.activeSpeakerPerspective ||
+                                coAuthor != conversation.effectiveActiveCoAuthorName
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelectEditionSpeaker(perspective, coAuthor)
                         },
                         onInspectVoices = { showVoiceDialog = true },
                         onOpenLanguageDialog = { showLanguageDialog = true },
@@ -617,86 +660,118 @@ fun ChatScreenContent(
         }
 
         // Message Feed or Empty Primary-Source Welcome State
-        LazyColumn(
-            state = listState,
+        val lastMessageId = conversation.messages.lastOrNull()?.id
+        var lastMessageHeightPx by remember(conversation.id, lastMessageId) { mutableIntStateOf(0) }
+        val density = LocalDensity.current
+        val inviteCandidates = remember(conversation, isBookClub, hasClubReplies, isGeneratingReply) {
+            if (isBookClub && hasClubReplies && !isGeneratingReply) {
+                computeClubInviteCandidates(conversation)
+            } else {
+                emptyList()
+            }
+        }
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (conversation.messages.isEmpty()) {
-                item(key = "empty_state") {
-                    ChatEmptyState(
-                        conversation = conversation,
-                        hasEffectiveGeminiApiKey = hasEffectiveGeminiApiKey,
-                        onOpenSettings = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenSettings()
-                        },
-                        onSelectStarter = { prompt ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSendMessage(prompt)
-                        },
-                        onPinReference = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showReferenceDialog = true
-                        },
-                        modifier = Modifier.animateItem(),
-                    )
-                }
+            val feedViewportHeight = maxHeight
+            val lastMessageHeightDp = with(density) { lastMessageHeightPx.toDp() }
+            val extraBelowLastMessage = if (inviteCandidates.isNotEmpty()) 68.dp else 0.dp
+            val trailingTopAlignSpacerHeight = if (conversation.messages.size > 1 && !isGeneratingReply) {
+                (feedViewportHeight - lastMessageHeightDp - extraBelowLastMessage - 22.dp).coerceAtLeast(0.dp)
             } else {
-                items(
-                    items = conversation.messages,
-                    key = { it.id },
-                ) { message ->
-                    when (message.role) {
-                        MessageRole.USER -> UserMessageBubble(
-                            message = message,
-                            modifier = Modifier.animateItem(),
-                        )
-                        MessageRole.CREATOR -> CreatorMessageCard(
+                0.dp
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (conversation.messages.isEmpty()) {
+                    item(key = "empty_state") {
+                        ChatEmptyState(
                             conversation = conversation,
-                            message = message,
-                            showCitations = showPrimarySourceCitations,
-                            audioState = audioState,
-                            isDesigningVoice = isDesigningVoice,
-                            onTogglePlayback = {
+                            hasEffectiveGeminiApiKey = hasEffectiveGeminiApiKey,
+                            onOpenSettings = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePlayback(message)
+                                onOpenSettings()
                             },
-                            onReplay = {
+                            onSelectStarter = { prompt ->
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onReplayMessage(message)
+                                onSendMessage(prompt)
                             },
-                            onRetryAudio = {
+                            onPinReference = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onRetryAudio(message)
+                                showReferenceDialog = true
                             },
-                            onStopAudio = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onStopAudio()
-                            },
-                            modifier = Modifier.animateItem(),
-                            onAskOtherPerspective = if (conversation.supportsTranslatorPerspective) {
-                                { target ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onAskPerspectiveAboutPassage(target)
-                                }
-                            } else {
-                                null
-                            },
-                        )
-                        MessageRole.SYSTEM -> SystemNoteCard(
-                            message = message,
                             modifier = Modifier.animateItem(),
                         )
                     }
+                } else {
+                    val lastMessageIndex = conversation.messages.lastIndex
+                    itemsIndexed(
+                        items = conversation.messages,
+                        key = { _, message -> message.id },
+                    ) { index, message ->
+                        val itemModifier = if (index == lastMessageIndex) {
+                            Modifier
+                                .animateItem()
+                                .onSizeChanged { size ->
+                                    if (lastMessageHeightPx != size.height) {
+                                        lastMessageHeightPx = size.height
+                                    }
+                                }
+                        } else {
+                            Modifier.animateItem()
+                        }
+                        when (message.role) {
+                            MessageRole.USER -> UserMessageBubble(
+                                message = message,
+                                modifier = itemModifier,
+                            )
+                            MessageRole.CREATOR -> CreatorMessageCard(
+                                conversation = conversation,
+                                message = message,
+                                showCitations = showPrimarySourceCitations,
+                                audioState = audioState,
+                                isDesigningVoice = isDesigningVoice,
+                                onTogglePlayback = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTogglePlayback(message)
+                                },
+                                onReplay = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onReplayMessage(message)
+                                },
+                                onRetryAudio = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRetryAudio(message)
+                                },
+                                onStopAudio = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onStopAudio()
+                                },
+                                modifier = itemModifier,
+                                onAskOtherPerspective = if (conversation.supportsTranslatorPerspective) {
+                                    { target ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onAskPerspectiveAboutPassage(target)
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                            MessageRole.SYSTEM -> SystemNoteCard(
+                                message = message,
+                                modifier = itemModifier,
+                            )
+                        }
+                    }
                 }
-            }
 
-            if (isBookClub && hasClubReplies && !isGeneratingReply) {
-                val inviteCandidates = computeClubInviteCandidates(conversation)
                 if (inviteCandidates.isNotEmpty()) {
                     item(key = "club_invite_bar") {
                         ClubInviteModerationBar(
@@ -710,28 +785,36 @@ fun ChatScreenContent(
                         )
                     }
                 }
-            }
 
-            if (isGeneratingReply) {
-                item(key = "generating") {
-                    WaitingOnGeminiCard(
-                        speakerLabel = when {
-                            isBookClub ->
-                                "Waiting on Gemini · Book Club ($clubWaitingSummary)"
-                            isTranslatorActive ->
-                                "${conversation.work.translatorName.ifBlank { "Translator" }} is examining the translation…"
-                            isBook ->
-                                "${conversation.creator.name} is consulting primary sources…"
-                            else ->
-                                "${conversation.creator.name} is revisiting the film…"
-                        },
-                        accentColor = accentColor,
-                        onCancel = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCancelGeneratingReply()
-                        },
-                        modifier = Modifier.animateItem(),
-                    )
+                if (isGeneratingReply) {
+                    item(key = "generating") {
+                        WaitingOnGeminiCard(
+                            speakerLabel = when {
+                                isBookClub ->
+                                    "Waiting on Gemini · Book Club ($clubWaitingSummary)"
+                                isTranslatorActive ->
+                                    "${conversation.work.translatorName.ifBlank { "Translator" }} is examining the translation…"
+                                isForewordActive ->
+                                    "${conversation.work.forewordAuthorName.ifBlank { conversation.work.normalizedForewordRoleLabel }} is consulting the ${conversation.work.normalizedForewordRoleLabel.lowercase()}…"
+                                activeCoAuthorName != null ->
+                                    "$activeCoAuthorName is consulting primary sources…"
+                                isBook ->
+                                    "${conversation.creator.name} is consulting primary sources…"
+                                else ->
+                                    "${conversation.creator.name} is revisiting the film…"
+                            },
+                            accentColor = accentColor,
+                            onCancel = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCancelGeneratingReply()
+                            },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                } else if (trailingTopAlignSpacerHeight > 0.dp) {
+                    item(key = "last_message_top_alignment_spacer") {
+                        Spacer(modifier = Modifier.height(trailingTopAlignSpacerHeight))
+                    }
                 }
             }
         }
@@ -924,6 +1007,7 @@ fun ChatScreenContent(
             speakerShortHint = when {
                 isBookClub -> "Book Club ($clubWaitingSummary)"
                 isTranslatorActive -> "Examining edition notes"
+                isForewordActive -> "Consulting ${conversation.work.normalizedForewordRoleLabel.lowercase()}"
                 isBook -> "Consulting primary sources"
                 else -> "Revisiting the film"
             },
@@ -1038,6 +1122,10 @@ fun ChatScreenContent(
                             "Ask all ${conversation.clubParticipants.size} figures at the table…"
                         isTranslatorActive ->
                             "Ask ${conversation.work.translatorName} (this ISBN)…"
+                        isForewordActive ->
+                            "Ask ${conversation.work.forewordAuthorName} (${conversation.work.normalizedForewordRoleLabel.lowercase()})…"
+                        activeCoAuthorName != null ->
+                            "Ask $activeCoAuthorName…"
                         isBook && conversation.supportsTranslatorPerspective ->
                             "Ask ${conversation.creator.name} (original)…"
                         isBook ->
@@ -1139,6 +1227,10 @@ fun ChatScreenContent(
             workType = conversation.work.workType,
             lockedTranslatorVoiceProfile = conversation.lockedTranslatorVoiceProfile,
             translatorName = conversation.work.translatorName,
+            lockedForewordVoiceProfile = conversation.lockedForewordVoiceProfile,
+            forewordAuthorName = conversation.work.forewordAuthorName,
+            forewordRoleLabel = conversation.work.normalizedForewordRoleLabel,
+            lockedCoAuthorVoiceProfiles = conversation.lockedCoAuthorVoiceProfiles,
             formattedIsbn = conversation.work.formattedIsbn,
             clubParticipants = conversation.clubParticipants,
             lockedParticipantVoiceProfiles = conversation.lockedParticipantVoiceProfiles,
@@ -1579,6 +1671,252 @@ private fun SideBySideSpeakerSwitcher(
     }
 }
 
+/**
+ * Horizontally scrollable contributor selector for editions with 2–4+ distinct speakers
+ * (e.g., Author, split Co-Author(s), Edition Translator, and Foreword / Introduction Author),
+ * allowing the user to direct any question to a specific contributor in their own locked voice.
+ */
+@Composable
+private fun EditionSpeakerSelectorStrip(
+    conversation: Conversation,
+    resolvedLanguage: ResolvedResponseLanguage,
+    onSelectSpeaker: (SpeakerPerspective, String?) -> Unit,
+    onInspectVoices: () -> Unit,
+    onOpenLanguageDialog: () -> Unit,
+) {
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
+    val origLang = conversation.work.originalLanguage.ifBlank { "source text" }
+    val isbnShort = conversation.work.formattedIsbn
+
+    data class EditionSpeakerTab(
+        val id: String,
+        val perspective: SpeakerPerspective,
+        val coAuthorName: String?,
+        val title: String,
+        val subtitle: String,
+        val voiceName: String,
+        val accent: Color,
+        val container: Color,
+        val onContainer: Color,
+        val border: Color,
+    )
+
+    val tabs = remember(conversation) {
+        buildList {
+            add(
+                EditionSpeakerTab(
+                    id = "author",
+                    perspective = SpeakerPerspective.CREATOR,
+                    coAuthorName = null,
+                    title = "Author · ${shortHistoricalFigureName(conversation.creator.name)}",
+                    subtitle = if (conversation.supportsTranslatorPerspective) "Original $origLang" else conversation.work.workType.creatorRoleLabel,
+                    voiceName = conversation.lockedVoiceProfile.prebuiltVoiceName,
+                    accent = extended.bookAccent,
+                    container = extended.bookContainer,
+                    onContainer = extended.onBookContainer,
+                    border = extended.bookBorder,
+                ),
+            )
+            conversation.work.coAuthorNames.forEach { coAuthor ->
+                val coVoice = conversation.voiceProfileForCoAuthor(coAuthor)
+                add(
+                    EditionSpeakerTab(
+                        id = "coauthor_$coAuthor",
+                        perspective = SpeakerPerspective.CREATOR,
+                        coAuthorName = coAuthor,
+                        title = "Co-Author · ${shortHistoricalFigureName(coAuthor)}",
+                        subtitle = coAuthor,
+                        voiceName = coVoice.prebuiltVoiceName,
+                        accent = extended.bookAccent,
+                        container = extended.bookContainer,
+                        onContainer = extended.onBookContainer,
+                        border = extended.bookBorder,
+                    ),
+                )
+            }
+            if (conversation.supportsTranslatorPerspective) {
+                val trVoice = conversation.lockedTranslatorVoiceProfile!!
+                add(
+                    EditionSpeakerTab(
+                        id = "translator",
+                        perspective = SpeakerPerspective.TRANSLATOR,
+                        coAuthorName = null,
+                        title = "Tr. ${shortHistoricalFigureName(conversation.work.translatorName)}",
+                        subtitle = if (isbnShort.isNotBlank()) "ISBN $isbnShort" else "Edition translator",
+                        voiceName = trVoice.prebuiltVoiceName,
+                        accent = extended.translatorAccent,
+                        container = extended.translatorContainer,
+                        onContainer = extended.onTranslatorContainer,
+                        border = extended.translatorBorder,
+                    ),
+                )
+            }
+            if (conversation.supportsForewordPerspective) {
+                val fwVoice = conversation.lockedForewordVoiceProfile!!
+                val roleLabel = conversation.work.normalizedForewordRoleLabel
+                add(
+                    EditionSpeakerTab(
+                        id = "foreword",
+                        perspective = SpeakerPerspective.FOREWORD,
+                        coAuthorName = null,
+                        title = "$roleLabel · ${shortHistoricalFigureName(conversation.work.forewordAuthorName)}",
+                        subtitle = conversation.work.forewordAuthorName,
+                        voiceName = fwVoice.prebuiltVoiceName,
+                        accent = extended.movieAccent,
+                        container = extended.movieContainer,
+                        onContainer = extended.onMovieContainer,
+                        border = extended.movieBorder,
+                    ),
+                )
+            }
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 0.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    tabs.forEach { tab ->
+                        val isSelected = conversation.activeSpeakerPerspective == tab.perspective &&
+                            (
+                                tab.perspective != SpeakerPerspective.CREATOR ||
+                                    conversation.effectiveActiveCoAuthorName.equals(tab.coAuthorName, ignoreCase = true)
+                                )
+                        val bg by animateColorAsState(
+                            targetValue = if (isSelected) tab.container else MaterialTheme.colorScheme.surface,
+                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                            label = "EditionTabBg_${tab.id}",
+                        )
+                        val borderColor by animateColorAsState(
+                            targetValue = if (isSelected) tab.accent else MaterialTheme.colorScheme.outlineVariant,
+                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                            label = "EditionTabBorder_${tab.id}",
+                        )
+                        val borderWidth by animateDpAsState(
+                            targetValue = if (isSelected) 1.35.dp else 0.75.dp,
+                            animationSpec = MemoriesMotion.dpSpec(reducedMotion),
+                            label = "EditionTabStroke_${tab.id}",
+                        )
+                        val labelColor by animateColorAsState(
+                            targetValue = if (isSelected) tab.onContainer else MaterialTheme.colorScheme.onSurface,
+                            animationSpec = MemoriesMotion.colorSpec(reducedMotion),
+                            label = "EditionTabLabel_${tab.id}",
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .selectable(
+                                    selected = isSelected,
+                                    role = Role.Tab,
+                                    onClick = { onSelectSpeaker(tab.perspective, tab.coAuthorName) },
+                                ),
+                            shape = RoundedCornerShape(10.dp),
+                            color = bg,
+                            border = BorderStroke(borderWidth, borderColor),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = tab.title,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = labelColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            tint = extended.voiceBrass,
+                                            modifier = Modifier.size(10.dp),
+                                        )
+                                        Text(
+                                            text = tab.voiceName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = extended.voiceBrass,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = tab.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = onInspectVoices,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Inspect all locked voices",
+                        tint = extended.voiceBrass,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Sending to ${conversation.activeSpeakerDisplayName()} (${conversation.activeSpeakerRoleLabel()})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                ResponseLanguagePill(
+                    resolvedLanguage = resolvedLanguage,
+                    workType = conversation.work.workType,
+                    onClick = onOpenLanguageDialog,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun PinnedContextCard(
     reference: ContextReference,
@@ -1919,20 +2257,31 @@ private fun CreatorMessageCard(
         0
     }
     val clubSeatColors = if (isBookClub) bookClubSeatColors(clubSeatIndex) else null
+    val isForewordTurn = !isBookClub && message.speakerPerspective == SpeakerPerspective.FOREWORD
+    val isCoAuthorTurn = !isBookClub &&
+        message.speakerPerspective == SpeakerPerspective.CREATOR &&
+        message.speakerDisplayName.isNotBlank() &&
+        !message.speakerDisplayName.equals(conversation.creator.name, ignoreCase = true)
     val accent = when {
         clubSeatColors != null -> clubSeatColors.accent
         isTranslatorTurn -> extended.translatorAccent
+        isForewordTurn -> extended.movieAccent
         isBook -> extended.bookAccent
         else -> extended.movieAccent
     }
     val cardBorderColor = when {
         clubSeatColors != null -> clubSeatColors.border
         isTranslatorTurn -> extended.translatorBorder
+        isForewordTurn -> extended.movieBorder
         else -> extended.creatorBubbleBorder
     }
     val speakerVoiceProfile = when {
         isBookClub -> conversation.voiceProfileForParticipant(
             message.speakerCreatorId ?: clubParticipant?.id,
+        )
+        isCoAuthorTurn -> conversation.voiceProfileFor(
+            perspective = SpeakerPerspective.CREATOR,
+            coAuthorName = message.speakerDisplayName,
         )
         else -> conversation.voiceProfileFor(message.speakerPerspective)
     }
@@ -1945,6 +2294,16 @@ private fun CreatorMessageCard(
             val name = message.speakerDisplayName.ifBlank { conversation.work.translatorName.ifBlank { "Translator" } }
             "$name · Translator"
         }
+        isForewordTurn -> {
+            val name = message.speakerDisplayName.ifBlank {
+                conversation.work.forewordAuthorName.ifBlank { conversation.work.normalizedForewordRoleLabel }
+            }
+            "$name · ${conversation.work.normalizedForewordRoleLabel}"
+        }
+        isCoAuthorTurn -> {
+            val role = if (isBook) "Co-Author" else "Co-Director"
+            "${message.speakerDisplayName} · $role"
+        }
         else -> "${conversation.creator.name} · ${conversation.creator.roleLabel}"
     }
     val scopeBadge = when {
@@ -1953,6 +2312,7 @@ private fun CreatorMessageCard(
             .takeIf { it.isNotBlank() }
             ?.let { "ISBN $it" }
             ?: "This translation"
+        isForewordTurn -> "${conversation.work.normalizedForewordRoleLabel} · ${conversation.work.title}"
         isBook && conversation.supportsTranslatorPerspective && conversation.work.originalLanguage.isNotBlank() ->
             "Original ${conversation.work.originalLanguage}"
         else -> conversation.work.title

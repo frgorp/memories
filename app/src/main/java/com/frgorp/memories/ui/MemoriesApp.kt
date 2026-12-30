@@ -267,6 +267,8 @@ fun MemoriesApp(
                             onDismissInfoMessage = viewModel::dismissInfoMessage,
                             onSearchWorkAutocomplete = viewModel::searchWorkAutocomplete,
                             onClearWorkAutocomplete = viewModel::clearWorkAutocomplete,
+                            onSearchFigureAutocomplete = viewModel::searchBookClubFigureAutocomplete,
+                            onClearFigureAutocomplete = viewModel::clearBookClubFigureAutocomplete,
                         )
                     }
 
@@ -318,6 +320,7 @@ fun MemoriesApp(
                                 isDesigningVoice = uiState.isDesigningVoice,
                                 settings = uiState.settings,
                                 onSelectSpeakerPerspective = viewModel::selectSpeakerPerspective,
+                                onSelectEditionSpeaker = viewModel::selectEditionSpeaker,
                                 onAskPerspectiveAboutPassage = viewModel::askPerspectiveAboutCurrentPassage,
                                 onSelectBookLanguageOverride = { mode ->
                                     viewModel.setBookResponseLanguageOverride(

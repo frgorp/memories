@@ -336,21 +336,37 @@ class GeminiCreatorChatService(
         val effectiveModel = chatModel.trim().ifEmpty { GeminiModels.DEFAULT_CHAT_MODEL }
         val effectiveReference = contextReference?.takeUnless { it.isEmpty }
             ?: conversation.work.activeReference?.takeUnless { it.isEmpty }
-        val effectivePerspective = if (
-            speakerPerspective == SpeakerPerspective.TRANSLATOR && conversation.work.isTranslation
-        ) {
-            SpeakerPerspective.TRANSLATOR
+        val effectivePerspective = when {
+            speakerPerspective == SpeakerPerspective.TRANSLATOR && conversation.work.isTranslation ->
+                SpeakerPerspective.TRANSLATOR
+            speakerPerspective == SpeakerPerspective.FOREWORD && conversation.work.hasForewordAuthor ->
+                SpeakerPerspective.FOREWORD
+            else -> SpeakerPerspective.CREATOR
+        }
+        val effectiveCoAuthor = if (effectivePerspective == SpeakerPerspective.CREATOR) {
+            conversation.effectiveActiveCoAuthorName
         } else {
-            SpeakerPerspective.CREATOR
+            null
         }
 
-        val systemPrompt = buildSystemPrompt(
-            creator = conversation.creator,
-            work = conversation.work,
-            strictPrimarySourceMode = strictPrimarySourceMode,
-            speakerPerspective = effectivePerspective,
-            resolvedLanguage = resolvedLanguage,
-        )
+        val systemPrompt = if (effectiveCoAuthor != null) {
+            promptBuilder.buildSystemPrompt(
+                creator = conversation.creator,
+                work = conversation.work,
+                strictPrimarySourceMode = strictPrimarySourceMode,
+                speakerPerspective = effectivePerspective,
+                resolvedLanguage = resolvedLanguage,
+                activeCoAuthorName = effectiveCoAuthor,
+            )
+        } else {
+            buildSystemPrompt(
+                creator = conversation.creator,
+                work = conversation.work,
+                strictPrimarySourceMode = strictPrimarySourceMode,
+                speakerPerspective = effectivePerspective,
+                resolvedLanguage = resolvedLanguage,
+            )
+        }
 
         val requestBodyJson = buildRequestJson(
             conversation = conversation,
@@ -769,17 +785,26 @@ class GeminiCreatorChatService(
             historyMessages
         }
 
-        val effectivePerspective = if (
-            speakerPerspective == SpeakerPerspective.TRANSLATOR && conversation.work.isTranslation
-        ) {
-            SpeakerPerspective.TRANSLATOR
-        } else {
-            SpeakerPerspective.CREATOR
+        val effectivePerspective = when {
+            speakerPerspective == SpeakerPerspective.TRANSLATOR && conversation.work.isTranslation ->
+                SpeakerPerspective.TRANSLATOR
+            speakerPerspective == SpeakerPerspective.FOREWORD && conversation.work.hasForewordAuthor ->
+                SpeakerPerspective.FOREWORD
+            else -> SpeakerPerspective.CREATOR
         }
 
-        val needsSpeakerLabels = conversation.work.isTranslation && (
-            effectivePerspective == SpeakerPerspective.TRANSLATOR ||
-                priorTurns.any { it.role == MessageRole.CREATOR && it.speakerPerspective != effectivePerspective }
+        val hasMultipleContributors = conversation.work.isTranslation ||
+            conversation.work.hasForewordAuthor ||
+            conversation.work.coAuthorNames.isNotEmpty()
+        val needsSpeakerLabels = hasMultipleContributors && (
+            effectivePerspective != SpeakerPerspective.CREATOR ||
+                conversation.effectiveActiveCoAuthorName != null ||
+                priorTurns.any { it.role == MessageRole.CREATOR && it.speakerPerspective != effectivePerspective } ||
+                priorTurns.any {
+                    it.role == MessageRole.CREATOR &&
+                        it.speakerDisplayName.isNotBlank() &&
+                        !it.speakerDisplayName.equals(conversation.creator.name, ignoreCase = true)
+                }
             )
 
         val currentUserText = promptBuilder.formatUserTurnWithContext(
@@ -810,9 +835,19 @@ class GeminiCreatorChatService(
                                 val isbnPart = conversation.work.formattedIsbn.takeIf { it.isNotEmpty() }?.let { ", ISBN $it" }.orEmpty()
                                 "$name (Translator$isbnPart)"
                             }
+                            SpeakerPerspective.FOREWORD -> {
+                                val name = msg.speakerDisplayName.trim().ifEmpty { conversation.work.forewordAuthorName.trim() }
+                                val role = conversation.work.normalizedForewordRoleLabel
+                                "$name ($role Author)"
+                            }
                             SpeakerPerspective.CREATOR -> {
                                 val name = msg.speakerDisplayName.trim().ifEmpty { conversation.creator.name }
-                                "$name (${conversation.work.workType.creatorRoleLabel})"
+                                val role = if (!name.equals(conversation.creator.name, ignoreCase = true)) {
+                                    "Co-${conversation.work.workType.creatorRoleLabel}"
+                                } else {
+                                    conversation.work.workType.creatorRoleLabel
+                                }
+                                "$name ($role)"
                             }
                         }
                         "[Speaker: $speakerLabel] $trimmed"

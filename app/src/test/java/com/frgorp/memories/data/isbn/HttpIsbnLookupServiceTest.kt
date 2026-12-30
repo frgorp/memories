@@ -678,4 +678,135 @@ class HttpIsbnLookupServiceTest {
         assertTrue(offline.isSuccess)
         assertNull(offline.getOrThrow())
     }
+
+    @Test
+    fun openLibraryAndGoogleBooksSplitCommaSeparatedAuthorsAndExtractForewordAuthor() = runTest {
+        openLibraryServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("/isbn/9780140449150.json") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "title": "The Prince",
+                              "by_statement": "Niccolò Machiavelli ; translated by George Bull ; with an introduction by Anthony Grafton",
+                              "publishers": ["Penguin Classics"],
+                              "publish_date": "2003",
+                              "authors": [{"key": "/authors/OL1A"}],
+                              "contributors": [
+                                {"name": "George Bull", "role": "Translator"},
+                                {"name": "Anthony Grafton", "role": "Introduction"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("/authors/OL1A.json") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"name": "Niccolò Machiavelli, George Bull, Anthony Grafton"}""")
+                    path.contains("/search.json") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "docs": [
+                                {
+                                  "title": "Good Omens",
+                                  "author_name": ["Neil Gaiman, Terry Pratchett"],
+                                  "first_publish_year": 1990
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val service = createService()
+        val prince = service.lookupByIsbn("9780140449150").getOrThrow()
+        assertNotNull(prince)
+        assertEquals(listOf("Niccolò Machiavelli"), prince!!.authors)
+        assertEquals("George Bull", prince.translatorName)
+        assertEquals("Anthony Grafton", prince.forewordAuthorName)
+        assertEquals("Introduction", prince.forewordRoleLabel)
+
+        val searchResults = service.searchWorks("Good Omens", WorkType.BOOK).getOrThrow()
+        assertEquals(1, searchResults.size)
+        assertEquals("Neil Gaiman", searchResults.single().creatorName)
+        assertEquals(listOf("Terry Pratchett"), searchResults.single().coAuthorNames)
+    }
+
+    @Test
+    fun searchHistoricalFiguresReturnsResearchedPeopleWithGenderPersonalityAccentAndSources() = runTest {
+        wikidataServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("action=wbsearchentities") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "search": [
+                                {"id": "Q60025", "label": "Hannah Arendt", "description": "German-American political theorist and philosopher"},
+                                {"id": "Q77777", "label": "Hannah Arendt", "description": "2012 biographical film"}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("action=wbgetentities") && path.contains("Q60025") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "entities": {
+                                "Q60025": {
+                                  "labels": {"en": {"value": "Hannah Arendt"}},
+                                  "descriptions": {"en": {"value": "German-American political theorist and philosopher"}},
+                                  "claims": {
+                                    "P31": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}}}],
+                                    "P21": [{"mainsnak": {"datavalue": {"value": {"id": "Q6581072"}}}}],
+                                    "P569": [{"mainsnak": {"datavalue": {"value": {"time": "+1906-10-14T00:00:00Z"}}}}],
+                                    "P570": [{"mainsnak": {"datavalue": {"value": {"time": "+1975-12-04T00:00:00Z"}}}}],
+                                    "P27": [{"mainsnak": {"datavalue": {"value": {"id": "Q183"}}}}],
+                                    "P106": [{"mainsnak": {"datavalue": {"value": {"id": "Q4964182"}}}}],
+                                    "P800": [{"mainsnak": {"datavalue": {"value": {"id": "Q1151065"}}}}]
+                                  }
+                                }
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                    path.contains("action=wbgetentities") && path.contains("Q183") -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "entities": {
+                                "Q183": {"labels": {"en": {"value": "Germany"}}},
+                                "Q4964182": {"labels": {"en": {"value": "philosopher"}}},
+                                "Q1151065": {"labels": {"en": {"value": "The Human Condition"}}}
+                              }
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val figures = createService().searchHistoricalFigures("Hannah", limit = 5).getOrThrow()
+        assertEquals(1, figures.size)
+        val arendt = figures.single()
+        assertEquals("Hannah Arendt", arendt.name)
+        assertEquals(VoiceGender.FEMALE, arendt.voiceGender)
+        assertEquals("1906–1975", arendt.lifespan)
+        assertTrue(arendt.intellectualStyle.contains("philosopher"))
+        assertTrue(arendt.intellectualStyle.contains("The Human Condition"))
+        assertTrue(arendt.accentHint.contains("Germany"))
+        assertTrue(arendt.primarySources.contains("The Human Condition"))
+    }
 }

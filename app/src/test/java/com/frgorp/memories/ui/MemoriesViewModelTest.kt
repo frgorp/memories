@@ -1785,6 +1785,67 @@ class MemoriesViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun editionWithAuthorTranslatorAndForewordLocksDistinctResearchedVoicesAndSwitchesSpeakers() = runTest(testDispatcher) {
+        val fakeContainer = FakeAppContainer()
+        fakeContainer.fakeIsbnLookup.researchByName["niccolò machiavelli"] = CreatorResearchProfile(
+            name = "Niccolò Machiavelli",
+            voiceGender = VoiceGender.MALE,
+            lifespan = "1469–1527",
+            eraAndOrigin = "Florence, Italy (1469–1527)",
+        )
+        fakeContainer.fakeIsbnLookup.researchByName["george bull"] = CreatorResearchProfile(
+            name = "George Bull",
+            voiceGender = VoiceGender.MALE,
+        )
+        fakeContainer.fakeIsbnLookup.researchByName["mary beard"] = CreatorResearchProfile(
+            name = "Mary Beard",
+            voiceGender = VoiceGender.FEMALE,
+            lifespan = "b. 1955",
+            primarySources = listOf("SPQR: A History of Ancient Rome"),
+        )
+        val viewModel = MemoriesViewModel(fakeContainer)
+        val collectJob = launch { viewModel.uiState.collect {} }
+
+        viewModel.createCustomConversation(
+            CustomWorkRequest(
+                workType = WorkType.BOOK,
+                workTitle = "The Prince",
+                creatorName = "Niccolò Machiavelli, George Bull, Mary Beard",
+                isbn = "9780140449150",
+                originalLanguage = "Italian",
+                translatorName = "George Bull",
+                forewordAuthorName = "Mary Beard",
+                forewordRoleLabel = "Foreword",
+            ),
+        )
+        advanceUntilIdle()
+
+        val conv = fakeContainer.fakeConversations.conversations.value.single()
+        assertEquals("The Prince", conv.title)
+        assertEquals("Niccolò Machiavelli", conv.creator.name)
+        assertTrue("Translator and foreworder must not duplicate as co-authors", conv.work.coAuthorNames.isEmpty())
+        assertTrue(conv.supportsTranslatorPerspective)
+        assertTrue(conv.supportsForewordPerspective)
+        assertEquals(VoiceGender.FEMALE, conv.lockedForewordVoiceProfile?.voiceGender)
+
+        val voices = setOf(
+            conv.lockedVoiceProfile.prebuiltVoiceName,
+            conv.lockedTranslatorVoiceProfile!!.prebuiltVoiceName,
+            conv.lockedForewordVoiceProfile!!.prebuiltVoiceName,
+        )
+        assertEquals(3, voices.size)
+
+        // Switch active speaker to Foreword author and verify persisted state
+        viewModel.selectEditionSpeaker(SpeakerPerspective.FOREWORD)
+        advanceUntilIdle()
+        val updated = fakeContainer.fakeConversations.conversations.value.single()
+        assertEquals(SpeakerPerspective.FOREWORD, updated.activeSpeakerPerspective)
+        assertEquals("Mary Beard", updated.activeSpeakerDisplayName())
+
+        collectJob.cancel()
+    }
 }
 
 private class FakeAppContainer(
@@ -2213,6 +2274,26 @@ private class FakeConversationRepository : ConversationRepository {
         lockedTranslatorVoiceProfile: VoiceProfile?,
         title: String,
         conversationId: String,
+    ): Conversation = createConversation(
+        creator = creator,
+        work = work,
+        lockedVoiceProfile = lockedVoiceProfile,
+        lockedTranslatorVoiceProfile = lockedTranslatorVoiceProfile,
+        lockedForewordVoiceProfile = null,
+        lockedCoAuthorVoiceProfiles = emptyMap(),
+        title = title,
+        conversationId = conversationId,
+    )
+
+    override suspend fun createConversation(
+        creator: CreatorPersona,
+        work: WorkContext,
+        lockedVoiceProfile: VoiceProfile,
+        lockedTranslatorVoiceProfile: VoiceProfile?,
+        lockedForewordVoiceProfile: VoiceProfile?,
+        lockedCoAuthorVoiceProfiles: Map<String, VoiceProfile>,
+        title: String,
+        conversationId: String,
     ): Conversation {
         val now = System.currentTimeMillis()
         val conv = Conversation(
@@ -2222,6 +2303,8 @@ private class FakeConversationRepository : ConversationRepository {
             work = work,
             lockedVoiceProfile = lockedVoiceProfile,
             lockedTranslatorVoiceProfile = lockedTranslatorVoiceProfile,
+            lockedForewordVoiceProfile = lockedForewordVoiceProfile,
+            lockedCoAuthorVoiceProfiles = lockedCoAuthorVoiceProfiles,
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
             updatedAtIso = Instant.ofEpochMilli(now).toString(),
@@ -2323,9 +2406,21 @@ private class FakeConversationRepository : ConversationRepository {
         conversationId: String,
         perspective: SpeakerPerspective,
     ) {
+        updateActiveEditionSpeaker(conversationId, perspective, null)
+    }
+
+    override suspend fun updateActiveEditionSpeaker(
+        conversationId: String,
+        perspective: SpeakerPerspective,
+        coAuthorName: String?,
+    ) {
         _conversations.update { list ->
             list.map { c ->
-                if (c.id == conversationId) c.copy(activeSpeakerPerspective = perspective) else c
+                if (c.id == conversationId) {
+                    c.copy(activeSpeakerPerspective = perspective, activeCoAuthorName = coAuthorName)
+                } else {
+                    c
+                }
             }
         }
     }

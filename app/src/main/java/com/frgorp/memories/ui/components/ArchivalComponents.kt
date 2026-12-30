@@ -125,6 +125,7 @@ import com.frgorp.memories.model.AuthUser
 import com.frgorp.memories.model.ContextReference
 import com.frgorp.memories.model.Conversation
 import com.frgorp.memories.model.CreatorPersona
+import com.frgorp.memories.model.CreatorResearchProfile
 import com.frgorp.memories.model.CuratedCatalog
 import com.frgorp.memories.model.GeminiVoiceCatalog
 import com.frgorp.memories.model.IsbnUtils
@@ -583,6 +584,10 @@ fun VoiceProfileDetailDialog(
     workType: WorkType = WorkType.BOOK,
     lockedTranslatorVoiceProfile: VoiceProfile? = null,
     translatorName: String = "",
+    lockedForewordVoiceProfile: VoiceProfile? = null,
+    forewordAuthorName: String = "",
+    forewordRoleLabel: String = "Foreword",
+    lockedCoAuthorVoiceProfiles: Map<String, VoiceProfile> = emptyMap(),
     formattedIsbn: String = "",
     clubParticipants: List<CreatorPersona> = emptyList(),
     lockedParticipantVoiceProfiles: Map<String, VoiceProfile> = emptyMap(),
@@ -590,6 +595,9 @@ fun VoiceProfileDetailDialog(
     val extended = MemoriesTheme.extendedColors
     val creatorAccent = if (workType == WorkType.BOOK) extended.bookAccent else extended.movieAccent
     val isBookClub = clubParticipants.size >= 2
+    val hasMultipleEditionVoices = lockedTranslatorVoiceProfile != null ||
+        lockedForewordVoiceProfile != null ||
+        lockedCoAuthorVoiceProfiles.isNotEmpty()
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -603,7 +611,7 @@ fun VoiceProfileDetailDialog(
             Text(
                 text = when {
                     isBookClub -> "Locked Book Club Voices"
-                    lockedTranslatorVoiceProfile != null -> "Locked Conversation Voices"
+                    hasMultipleEditionVoices -> "Locked Conversation Voices"
                     else -> "Locked Conversation Voice"
                 },
                 style = MaterialTheme.typography.titleLarge,
@@ -618,8 +626,8 @@ fun VoiceProfileDetailDialog(
                     text = when {
                         isBookClub ->
                             "All ${clubParticipants.size} seated historical figures have distinct, non-overlapping Gemini voices locked for $workTitle so each speaker remains acoustically recognizable on every turn."
-                        lockedTranslatorVoiceProfile != null ->
-                            "Both speakers have distinct, immutable voices locked for $workTitle so $creatorName and $translatorName remain acoustically consistent on every turn."
+                        hasMultipleEditionVoices ->
+                            "Every contributor on $workTitle has a distinct, immutable voice locked so each speaker remains acoustically consistent on every turn."
                         else ->
                             "To preserve acoustic and accent consistency for $creatorName ($workTitle), this voice profile was locked when the conversation began and is sent identically on every spoken turn."
                     },
@@ -648,12 +656,27 @@ fun VoiceProfileDetailDialog(
                         accentColor = creatorAccent,
                         voiceProfile = voiceProfile,
                     )
+                    lockedCoAuthorVoiceProfiles.forEach { (coName, coVoice) ->
+                        VoiceLockSection(
+                            heading = "CO-${workType.creatorRoleLabel.uppercase()} VOICE · $coName",
+                            accentColor = creatorAccent,
+                            voiceProfile = coVoice,
+                        )
+                    }
                     if (lockedTranslatorVoiceProfile != null) {
                         val isbnLabel = formattedIsbn.takeIf { it.isNotBlank() }?.let { " · ISBN $it" }.orEmpty()
                         VoiceLockSection(
                             heading = "TRANSLATOR VOICE · ${translatorName.ifBlank { "Edition Translator" }}$isbnLabel",
                             accentColor = extended.translatorAccent,
                             voiceProfile = lockedTranslatorVoiceProfile,
+                        )
+                    }
+                    if (lockedForewordVoiceProfile != null) {
+                        val roleUpper = forewordRoleLabel.trim().ifEmpty { "Foreword" }.uppercase()
+                        VoiceLockSection(
+                            heading = "$roleUpper VOICE · ${forewordAuthorName.ifBlank { forewordRoleLabel }}",
+                            accentColor = extended.movieAccent,
+                            voiceProfile = lockedForewordVoiceProfile,
                         )
                     }
                 }
@@ -1019,6 +1042,10 @@ fun CustomWorkDialog(
     var originalLanguage by rememberSaveable { mutableStateOf("") }
     var translatorName by rememberSaveable { mutableStateOf("") }
     var translatorNotes by rememberSaveable { mutableStateOf("") }
+    var coAuthorsRaw by rememberSaveable { mutableStateOf("") }
+    var forewordAuthorName by rememberSaveable { mutableStateOf("") }
+    var forewordRoleLabel by rememberSaveable { mutableStateOf("Foreword") }
+    var forewordNotes by rememberSaveable { mutableStateOf("") }
     var coverImageUrl by rememberSaveable { mutableStateOf("") }
     var voiceGender by rememberSaveable { mutableStateOf(VoiceGender.MALE) }
     var selectedVoiceName by rememberSaveable { mutableStateOf(GeminiVoiceCatalog.defaultForGender(VoiceGender.MALE).name) }
@@ -1046,9 +1073,12 @@ fun CustomWorkDialog(
         if (meta.title.isNotBlank()) {
             workTitle = meta.title
         }
-        if (meta.formattedAuthors.isNotBlank()) {
-            creatorName = meta.formattedAuthors
-            onResearchCreator(meta.primaryAuthor.ifBlank { meta.formattedAuthors }, WorkType.BOOK)
+        if (meta.splitAuthors.isNotEmpty()) {
+            creatorName = meta.primaryAuthor
+            if (meta.coAuthors.isNotEmpty()) {
+                coAuthorsRaw = meta.coAuthors.joinToString(", ")
+            }
+            onResearchCreator(meta.primaryAuthor, WorkType.BOOK)
         }
         if (meta.publishedYear.isNotBlank()) {
             yearOrEra = meta.publishedYear
@@ -1062,6 +1092,10 @@ fun CustomWorkDialog(
         }
         if (meta.translatorName.isNotBlank()) {
             translatorName = meta.translatorName
+        }
+        if (meta.forewordAuthorName.isNotBlank()) {
+            forewordAuthorName = meta.forewordAuthorName
+            forewordRoleLabel = meta.forewordRoleLabel.ifBlank { "Foreword" }
         }
         if (meta.coverImageUrl.isNotBlank()) {
             coverImageUrl = meta.coverImageUrl
@@ -1229,6 +1263,9 @@ fun CustomWorkDialog(
                             creatorName = suggestion.creatorName
                             onResearchCreator(suggestion.creatorName, workType)
                         }
+                        if (suggestion.coAuthorNames.isNotEmpty()) {
+                            coAuthorsRaw = suggestion.coAuthorNames.joinToString(", ")
+                        }
                         if (!userSelectedVoiceManually && suggestion.creatorVoiceGender != null) {
                             voiceGender = suggestion.creatorVoiceGender
                             if (GeminiVoiceCatalog.byName(selectedVoiceName)?.gender != suggestion.creatorVoiceGender) {
@@ -1265,6 +1302,10 @@ fun CustomWorkDialog(
                             }
                             if (suggestion.translatorName.isNotBlank()) {
                                 translatorName = suggestion.translatorName
+                            }
+                            if (suggestion.forewordAuthorName.isNotBlank()) {
+                                forewordAuthorName = suggestion.forewordAuthorName
+                                forewordRoleLabel = suggestion.forewordRoleLabel.ifBlank { "Foreword" }
                             }
                             if (
                                 suggestion.isbn.isNotBlank() &&
@@ -1531,8 +1572,8 @@ fun CustomWorkDialog(
                         OutlinedTextField(
                             value = translatorName,
                             onValueChange = { translatorName = it },
-                            label = { Text("Translator Name (enables side-by-side Translator mode)") },
-                            placeholder = { Text("e.g. Gregory Hays") },
+                            label = { Text("Translator Name (adds Translator speaker)") },
+                            placeholder = { Text("e.g. George Bull") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1546,6 +1587,29 @@ fun CustomWorkDialog(
                                 onValueChange = { translatorNotes = it },
                                 label = { Text("Translator Approach / Notes (optional)") },
                                 placeholder = { Text("Key lexical choices or preface focus…") },
+                                minLines = 2,
+                                maxLines = 3,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = forewordAuthorName,
+                            onValueChange = { forewordAuthorName = it },
+                            label = { Text("Foreword / Intro Author (adds speaker)") },
+                            placeholder = { Text("e.g. Tim Parks or Christian Gauss") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AnimatedVisibility(
+                            visible = forewordAuthorName.isNotBlank(),
+                            enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+                            exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+                        ) {
+                            OutlinedTextField(
+                                value = forewordNotes,
+                                onValueChange = { forewordNotes = it },
+                                label = { Text("$forewordRoleLabel Focus / Notes (optional)") },
+                                placeholder = { Text("Key themes or framing from their foreword/introduction…") },
                                 minLines = 2,
                                 maxLines = 3,
                                 modifier = Modifier.fillMaxWidth(),
@@ -1886,6 +1950,10 @@ fun CustomWorkDialog(
                             originalLanguage = originalLanguage,
                             translatorName = translatorName,
                             translatorNotes = translatorNotes,
+                            coAuthorNames = IsbnUtils.splitAuthorNames(coAuthorsRaw),
+                            forewordAuthorName = forewordAuthorName,
+                            forewordRoleLabel = forewordRoleLabel,
+                            forewordNotes = forewordNotes,
                             voiceGender = voiceGender,
                             preferredVoiceName = selectedVoiceName,
                             userSelectedVoiceManually = userSelectedVoiceManually,
@@ -2703,6 +2771,11 @@ fun BookClubSetupDialog(
     isSearchingAutocomplete: Boolean = false,
     onSearchAutocomplete: (String, WorkType) -> Unit = { _, _ -> },
     onClearAutocomplete: () -> Unit = {},
+    activeFigureSeatSearchIndex: Int? = null,
+    figureAutocompleteSuggestions: List<CreatorResearchProfile> = emptyList(),
+    isSearchingFigureAutocomplete: Boolean = false,
+    onSearchFigureAutocomplete: (Int, String) -> Unit = { _, _ -> },
+    onClearFigureAutocomplete: () -> Unit = {},
 ) {
     val extended = MemoriesTheme.extendedColors
     val reducedMotion = LocalReducedMotion.current
@@ -2739,12 +2812,15 @@ fun BookClubSetupDialog(
     var seat1Name by rememberSaveable { mutableStateOf("") }
     var seat1Gender by rememberSaveable { mutableStateOf(VoiceGender.MALE) }
     var seat1GenderManual by rememberSaveable { mutableStateOf(false) }
+    var seat1Profile by remember { mutableStateOf<CreatorResearchProfile?>(null) }
     var seat2Name by rememberSaveable { mutableStateOf("") }
     var seat2Gender by rememberSaveable { mutableStateOf(VoiceGender.MALE) }
     var seat2GenderManual by rememberSaveable { mutableStateOf(false) }
+    var seat2Profile by remember { mutableStateOf<CreatorResearchProfile?>(null) }
     var seat3Name by rememberSaveable { mutableStateOf("") }
     var seat3Gender by rememberSaveable { mutableStateOf(VoiceGender.FEMALE) }
     var seat3GenderManual by rememberSaveable { mutableStateOf(false) }
+    var seat3Profile by remember { mutableStateOf<CreatorResearchProfile?>(null) }
 
     var showOptionalPassage by rememberSaveable { mutableStateOf(false) }
     var sectionOrScene by rememberSaveable { mutableStateOf("") }
@@ -2769,13 +2845,20 @@ fun BookClubSetupDialog(
     }
     val effectiveUseArchiveWork = useArchiveWork && selectedArchiveWork != null
 
-    val rawSeatEntries = listOf(
-        Triple(seat1Name.trim(), seat1Gender, seat1GenderManual),
-        Triple(seat2Name.trim(), seat2Gender, seat2GenderManual),
-        Triple(seat3Name.trim(), seat3Gender, seat3GenderManual),
-    ).filter { it.first.isNotEmpty() }
+    data class SeatEntry(
+        val name: String,
+        val gender: VoiceGender,
+        val isGenderManual: Boolean,
+        val researchedProfile: CreatorResearchProfile?,
+    )
 
-    val distinctSeatEntries = rawSeatEntries.distinctBy { it.first.lowercase() }
+    val rawSeatEntries = listOf(
+        SeatEntry(seat1Name.trim(), seat1Gender, seat1GenderManual, seat1Profile),
+        SeatEntry(seat2Name.trim(), seat2Gender, seat2GenderManual, seat2Profile),
+        SeatEntry(seat3Name.trim(), seat3Gender, seat3GenderManual, seat3Profile),
+    ).filter { it.name.isNotEmpty() }
+
+    val distinctSeatEntries = rawSeatEntries.distinctBy { it.name.lowercase() }
     val hasDuplicateFigureName = rawSeatEntries.size != distinctSeatEntries.size
 
     val hasValidWork = if (effectiveUseArchiveWork) {
@@ -2797,29 +2880,35 @@ fun BookClubSetupDialog(
             seat1Name.trim().lowercase() == targetLower -> {
                 seat1Name = ""
                 seat1GenderManual = false
+                seat1Profile = null
             }
             seat2Name.trim().lowercase() == targetLower -> {
                 seat2Name = ""
                 seat2GenderManual = false
+                seat2Profile = null
             }
             seat3Name.trim().lowercase() == targetLower -> {
                 seat3Name = ""
                 seat3GenderManual = false
+                seat3Profile = null
             }
             seat1Name.isBlank() -> {
                 seat1Name = figure.name
                 seat1Gender = figure.defaultVoiceProfile.voiceGender
                 seat1GenderManual = true
+                seat1Profile = null
             }
             seat2Name.isBlank() -> {
                 seat2Name = figure.name
                 seat2Gender = figure.defaultVoiceProfile.voiceGender
                 seat2GenderManual = true
+                seat2Profile = null
             }
             seat3Name.isBlank() -> {
                 seat3Name = figure.name
                 seat3Gender = figure.defaultVoiceProfile.voiceGender
                 seat3GenderManual = true
+                seat3Profile = null
             }
         }
     }
@@ -3157,11 +3246,28 @@ fun BookClubSetupDialog(
                     label = "Seat 1 · Figure *",
                     placeholder = "e.g. Aristotle",
                     name = seat1Name,
-                    onNameChange = { seat1Name = it },
+                    onNameChange = { next ->
+                        seat1Name = next
+                        seat1Profile = null
+                        onSearchFigureAutocomplete(0, next)
+                    },
                     gender = seat1Gender,
                     onGenderChange = {
                         seat1Gender = it
                         seat1GenderManual = true
+                    },
+                    researchedProfile = seat1Profile,
+                    autocompleteSuggestions = if (activeFigureSeatSearchIndex == 0) figureAutocompleteSuggestions else emptyList(),
+                    isSearchingAutocomplete = activeFigureSeatSearchIndex == 0 && isSearchingFigureAutocomplete,
+                    onSelectSuggestion = { profile ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        seat1Name = profile.name
+                        profile.voiceGender?.let {
+                            seat1Gender = it
+                            seat1GenderManual = false
+                        }
+                        seat1Profile = profile
+                        onClearFigureAutocomplete()
                     },
                 )
                 BookClubFigureSeatInput(
@@ -3169,11 +3275,28 @@ fun BookClubSetupDialog(
                     label = "Seat 2 · Figure *",
                     placeholder = "e.g. Hannah Arendt",
                     name = seat2Name,
-                    onNameChange = { seat2Name = it },
+                    onNameChange = { next ->
+                        seat2Name = next
+                        seat2Profile = null
+                        onSearchFigureAutocomplete(1, next)
+                    },
                     gender = seat2Gender,
                     onGenderChange = {
                         seat2Gender = it
                         seat2GenderManual = true
+                    },
+                    researchedProfile = seat2Profile,
+                    autocompleteSuggestions = if (activeFigureSeatSearchIndex == 1) figureAutocompleteSuggestions else emptyList(),
+                    isSearchingAutocomplete = activeFigureSeatSearchIndex == 1 && isSearchingFigureAutocomplete,
+                    onSelectSuggestion = { profile ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        seat2Name = profile.name
+                        profile.voiceGender?.let {
+                            seat2Gender = it
+                            seat2GenderManual = false
+                        }
+                        seat2Profile = profile
+                        onClearFigureAutocomplete()
                     },
                 )
                 BookClubFigureSeatInput(
@@ -3181,11 +3304,28 @@ fun BookClubSetupDialog(
                     label = "Seat 3 · Optional",
                     placeholder = "e.g. Michel de Montaigne",
                     name = seat3Name,
-                    onNameChange = { seat3Name = it },
+                    onNameChange = { next ->
+                        seat3Name = next
+                        seat3Profile = null
+                        onSearchFigureAutocomplete(2, next)
+                    },
                     gender = seat3Gender,
                     onGenderChange = {
                         seat3Gender = it
                         seat3GenderManual = true
+                    },
+                    researchedProfile = seat3Profile,
+                    autocompleteSuggestions = if (activeFigureSeatSearchIndex == 2) figureAutocompleteSuggestions else emptyList(),
+                    isSearchingAutocomplete = activeFigureSeatSearchIndex == 2 && isSearchingFigureAutocomplete,
+                    onSelectSuggestion = { profile ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        seat3Name = profile.name
+                        profile.voiceGender?.let {
+                            seat3Gender = it
+                            seat3GenderManual = false
+                        }
+                        seat3Profile = profile
+                        onClearFigureAutocomplete()
                     },
                 )
 
@@ -3288,14 +3428,34 @@ fun BookClubSetupDialog(
                     }
                     val archiveFigureByLowerName = archiveFigures.associateBy { it.name.trim().lowercase() }
                     val manualGenderIds = mutableSetOf<String>()
-                    val participants = distinctSeatEntries.map { (name, gender, isManual) ->
-                        val resolved = archiveFigureByLowerName[name.lowercase()]
-                            ?: CuratedCatalog.createCustomHistoricalFigure(
-                                name = name,
+                    val participants = distinctSeatEntries.map { seat ->
+                        val profile = seat.researchedProfile
+                        val resolved = if (profile != null) {
+                            CuratedCatalog.createCustomHistoricalFigure(
+                                name = profile.name.ifBlank { seat.name },
+                                eraAndOrigin = profile.eraAndOrigin,
+                                lifespan = profile.lifespan,
+                                shortBio = profile.shortBio,
+                                intellectualStyle = profile.intellectualStyle,
+                                nativeLanguages = listOfNotNull(profile.nativeLanguage.takeIf { it.isNotBlank() }),
+                                primarySources = profile.primarySources,
+                                accentLabel = profile.accentHint,
                                 workType = selectedWorkType,
-                                voiceGender = gender,
+                                voiceGender = if (seat.isGenderManual) {
+                                    seat.gender
+                                } else {
+                                    profile.voiceGender ?: seat.gender
+                                },
                             )
-                        if (isManual) manualGenderIds += resolved.id
+                        } else {
+                            archiveFigureByLowerName[seat.name.lowercase()]
+                                ?: CuratedCatalog.createCustomHistoricalFigure(
+                                    name = seat.name,
+                                    workType = selectedWorkType,
+                                    voiceGender = seat.gender,
+                                )
+                        }
+                        if (seat.isGenderManual) manualGenderIds += resolved.id
                         resolved
                     }
                     val launchKey = "custom:${chosenWork.disambiguationKey}:${participants.joinToString(",") { it.id }}"
@@ -3340,8 +3500,14 @@ private fun BookClubFigureSeatInput(
     onNameChange: (String) -> Unit,
     gender: VoiceGender,
     onGenderChange: (VoiceGender) -> Unit,
+    researchedProfile: CreatorResearchProfile? = null,
+    autocompleteSuggestions: List<CreatorResearchProfile> = emptyList(),
+    isSearchingAutocomplete: Boolean = false,
+    onSelectSuggestion: (CreatorResearchProfile) -> Unit = {},
 ) {
     val palette = bookClubSeatColors(seatIndex)
+    val extended = MemoriesTheme.extendedColors
+    val reducedMotion = LocalReducedMotion.current
     val haptic = LocalHapticFeedback.current
     OutlinedTextField(
         value = name,
@@ -3351,6 +3517,117 @@ private fun BookClubFigureSeatInput(
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
+    AnimatedVisibility(
+        visible = isSearchingAutocomplete || autocompleteSuggestions.isNotEmpty(),
+        enter = MemoriesMotion.enterFadeExpand(reducedMotion),
+        exit = MemoriesMotion.exitFadeShrink(reducedMotion),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(11.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (isSearchingAutocomplete && autocompleteSuggestions.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accent,
+                        )
+                        Text(
+                            text = "Searching historical figures…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                autocompleteSuggestions.take(5).forEachIndexed { idx, suggestion ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onSelectSuggestion(suggestion) }
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonOutline,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append(suggestion.name)
+                                    if (suggestion.lifespan.isNotBlank()) {
+                                        append(" (${suggestion.lifespan})")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = listOfNotNull(
+                                suggestion.shortBio.trimEnd('.').takeIf { it.isNotBlank() }
+                                    ?: suggestion.eraAndOrigin.takeIf { it.isNotBlank() },
+                                suggestion.voiceGender?.let { if (it == VoiceGender.FEMALE) "Female" else "Male" },
+                            ).joinToString(" · ")
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (researchedProfile != null) {
+        val summary = listOfNotNull(
+            researchedProfile.voiceGender?.let { if (it == VoiceGender.FEMALE) "Female voice" else "Male voice" },
+            researchedProfile.shortBio.trimEnd('.').takeIf { it.isNotBlank() }
+                ?: researchedProfile.eraAndOrigin.takeIf { it.isNotBlank() },
+            researchedProfile.accentHint.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        if (summary.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = extended.statusSuccessContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Auto-populated · $summary",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extended.onStatusSuccessContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                )
+            }
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

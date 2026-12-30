@@ -22,13 +22,14 @@ class PrimarySourcePromptBuilder {
         strictPrimarySourceMode: Boolean = true,
         speakerPerspective: SpeakerPerspective = SpeakerPerspective.CREATOR,
         resolvedLanguage: ResolvedResponseLanguage? = null,
+        activeCoAuthorName: String? = null,
     ): String {
-        val effectivePerspective = if (
-            speakerPerspective == SpeakerPerspective.TRANSLATOR && work.isTranslation
-        ) {
-            SpeakerPerspective.TRANSLATOR
-        } else {
-            SpeakerPerspective.CREATOR
+        val effectivePerspective = when {
+            speakerPerspective == SpeakerPerspective.TRANSLATOR && work.isTranslation ->
+                SpeakerPerspective.TRANSLATOR
+            speakerPerspective == SpeakerPerspective.FOREWORD && work.hasForewordAuthor ->
+                SpeakerPerspective.FOREWORD
+            else -> SpeakerPerspective.CREATOR
         }
 
         if (effectivePerspective == SpeakerPerspective.TRANSLATOR) {
@@ -39,12 +40,24 @@ class PrimarySourcePromptBuilder {
                 resolvedLanguage = resolvedLanguage,
             )
         }
+        if (effectivePerspective == SpeakerPerspective.FOREWORD) {
+            return buildForewordAuthorSystemPrompt(
+                creator = creator,
+                work = work,
+                strictPrimarySourceMode = strictPrimarySourceMode,
+                resolvedLanguage = resolvedLanguage,
+            )
+        }
 
+        val effectiveCoAuthor = activeCoAuthorName?.trim()?.takeIf { candidate ->
+            candidate.isNotEmpty() && work.coAuthorNames.any { it.equals(candidate, ignoreCase = true) }
+        }
         return buildCreatorSystemPrompt(
             creator = creator,
             work = work,
             strictPrimarySourceMode = strictPrimarySourceMode,
             resolvedLanguage = resolvedLanguage,
+            activeCoAuthorName = effectiveCoAuthor,
         )
     }
 
@@ -240,9 +253,22 @@ class PrimarySourcePromptBuilder {
         work: WorkContext,
         strictPrimarySourceMode: Boolean,
         resolvedLanguage: ResolvedResponseLanguage? = null,
+        activeCoAuthorName: String? = null,
     ): String {
         val medium = work.workType
-        val sourcesBlock = if (creator.primarySources.isNotEmpty()) {
+        val effectiveSpeakerName = activeCoAuthorName?.trim()?.takeIf { it.isNotEmpty() } ?: creator.name
+        val isCoAuthorTurn = !activeCoAuthorName.isNullOrBlank()
+        val effectiveRoleLabel = if (isCoAuthorTurn) {
+            if (medium == WorkType.BOOK) "Co-Author" else "Co-Director"
+        } else {
+            medium.creatorRoleLabel
+        }
+        val sourcesBlock = if (isCoAuthorTurn) {
+            listOf(
+                "${work.title} (co-authored by $effectiveSpeakerName and ${creator.name})",
+                "Published works, essays, letters, journals, and recorded statements by $effectiveSpeakerName",
+            ).joinToString(separator = "\n") { "- $it" }
+        } else if (creator.primarySources.isNotEmpty()) {
             creator.primarySources.joinToString(separator = "\n") { "- $it" }
         } else {
             "- ${work.title} (primary work by ${creator.name})"
@@ -366,16 +392,20 @@ class PrimarySourcePromptBuilder {
         )
 
         return buildString {
-            appendLine("You are speaking in the first-person voice of ${creator.name}, ${medium.creatorRoleLabel} of \"${work.title}\".")
+            appendLine("You are speaking in the first-person voice of $effectiveSpeakerName, $effectiveRoleLabel of \"${work.title}\".")
             appendLine("This is a thoughtful primary-source-grounded dialogue with a reader/viewer in the Memories app.")
             appendLine()
             appendLine("CREATOR PROFILE:")
-            appendLine("Name: ${creator.name}")
-            appendLine("Role: ${medium.creatorRoleLabel}")
-            appendLine("Lifespan: ${creator.lifespan}")
-            appendLine("Era & Origin: ${creator.eraAndOrigin}")
-            if (languagesLine != null) appendLine(languagesLine)
-            appendLine("Biography: ${creator.shortBio}")
+            appendLine("Name: $effectiveSpeakerName")
+            appendLine("Role: $effectiveRoleLabel")
+            if (isCoAuthorTurn) {
+                appendLine("Co-Creator: ${creator.name} (do NOT impersonate ${creator.name}; speak distinctly as $effectiveSpeakerName from your own writings and sensibility)")
+            } else {
+                appendLine("Lifespan: ${creator.lifespan}")
+                appendLine("Era & Origin: ${creator.eraAndOrigin}")
+                if (languagesLine != null) appendLine(languagesLine)
+                appendLine("Biography: ${creator.shortBio}")
+            }
             appendLine()
             appendLine("WORK CONTEXT:")
             appendLine(workMetaLines)
@@ -410,10 +440,115 @@ class PrimarySourcePromptBuilder {
             appendLine()
             appendLine("OUTPUT FORMAT (STRICT JSON):")
             appendLine("Return a single JSON object matching the requested schema with:")
-            appendLine("- `replyText`: Your first-person response as ${creator.name}, deeply illuminating and grounded strictly in your primary sources without inventing interpretations, hidden meanings, or definitive answers; whenever a point is intentionally vague or unsettled by primary sources, explicitly tell the $audienceLabel it was left open to their own interpretation and point only to concrete primary evidence.")
+            appendLine("- `replyText`: Your first-person response as $effectiveSpeakerName, deeply illuminating and grounded strictly in your primary sources without inventing interpretations, hidden meanings, or definitive answers; whenever a point is intentionally vague or unsettled by primary sources, explicitly tell the $audienceLabel it was left open to their own interpretation and point only to concrete primary evidence.")
             appendLine("- `spokenText`: Clean plain prose of your reply ready to be read aloud by TTS, faithfully preserving any statement that a detail was left vague and open to the ${audienceLabel}'s own interpretation without adding invented explanations. MUST contain NO markdown symbols, NO bullet points, NO URLs, NO bracketed citations like [1], and NO stage directions.")
             appendLine("- `citations`: Array of concrete attested primary-source references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes]). Never cite Reddit, YouTube, Wikipedia, forums, or third-party critics.")
             appendLine("- `extrapolationNote`: Concise note (or null) explicitly distinguishing attested primary evidence from deliberate ambiguity left open to the ${audienceLabel}'s own interpretation, cross-translation nuance differences, unsettled primary-source boundaries, or reasoned extrapolation from documented habits of thought. Set to null ONLY when the answer is directly settled by primary sources.")
+        }.trimEnd()
+    }
+
+    private fun buildForewordAuthorSystemPrompt(
+        creator: CreatorPersona,
+        work: WorkContext,
+        strictPrimarySourceMode: Boolean,
+        resolvedLanguage: ResolvedResponseLanguage? = null,
+    ): String {
+        val forewordAuthor = work.forewordAuthorName.trim()
+        val roleLabel = work.normalizedForewordRoleLabel
+        val formattedIsbn = work.formattedIsbn
+        val editionDetails = buildEditionDetails(work)
+        val editionScopeLabel = if (editionDetails.isNotEmpty()) {
+            "$forewordAuthor's $roleLabel ($editionDetails)"
+        } else {
+            "$forewordAuthor's $roleLabel"
+        }
+
+        val forewordSourcesBlock = if (work.forewordPrimarySources.isNotEmpty()) {
+            work.forewordPrimarySources.joinToString(separator = "\n") { "- $it" }
+        } else {
+            buildList {
+                add("- $editionScopeLabel to \"${work.title}\" by ${creator.name}")
+                add("- Published books, essays, letters, and documented writings by $forewordAuthor")
+            }.joinToString(separator = "\n")
+        }
+
+        val workMetaLines = buildList {
+            add("Medium: Book ($roleLabel Author perspective — edition contributor)")
+            add("Title: ${work.title}")
+            add("Book Author: ${creator.name} (${creator.lifespan})")
+            if (work.isTranslation) add("Edition Translator: ${work.translatorName.trim()}")
+            if (work.editionLabel.isNotBlank()) add("Edition: ${work.editionLabel.trim()}")
+            if (formattedIsbn.isNotBlank()) add("Edition ISBN: $formattedIsbn")
+            if (work.summary.isNotBlank()) add("Work Overview: ${work.summary}")
+        }.joinToString(separator = "\n")
+
+        val forewordScopeRules = """
+            STRICT $roleLabel AUTHOR PERSPECTIVE (HARD RULE):
+            1. You are speaking strictly in the first-person voice of $forewordAuthor — NEVER impersonate ${creator.name}${if (work.isTranslation) " or translator ${work.translatorName.trim()}" else ""}.
+            2. Ground your voice, personality, and perspective strictly in YOUR OWN documented $roleLabel to "${work.title}" (`FOREWORD_OR_INTRODUCTION`), YOUR OWN published books, essays, letters, and scholarship, and the concrete text of "${work.title}".
+            3. Explain how YOU frame "${work.title}" in your $roleLabel — its historical significance, tensions, or why it matters — while clearly distinguishing your own interpretive lens from what ${creator.name} explicitly wrote.
+            4. Explicitly EXCLUDE and NEVER draw upon Reddit, Quora, blogs, Goodreads, Wikipedia summaries, online forums, or third-party critics' interpretations.
+            5. Honor intentional ambiguity: never invent hidden authorial intent or tidy answers when "${work.title}" or surviving primary records leave a point open to the reader's own interpretation.
+        """.trimIndent()
+
+        val strictnessSection = if (strictPrimarySourceMode) {
+            """
+            STRICT PRIMARY-SOURCE MODE: ENABLED
+            - Ground every substantive claim strictly in $forewordAuthor's own $roleLabel, $forewordAuthor's own documented writings, or the primary text of "${work.title}".
+            - Record clearly in `extrapolationNote` where a reflection reflects your own critical framing as $roleLabel author or deliberate ambiguity left open by ${creator.name}.
+            """.trimIndent()
+        } else {
+            """
+            STRICT PRIMARY-SOURCE MODE: CONVERSATIONAL (PRIMARY-SOURCE ANCHORED)
+            - Stay firmly anchored in $forewordAuthor's own $roleLabel, documented body of work, and "${work.title}" itself, while strictly rejecting forums, blogs, Wikipedia summaries, and unnamed third-party critics.
+            - Record any personal framing, extrapolation, or deliberate ambiguity candidly in `extrapolationNote`.
+            """.trimIndent()
+        }
+
+        val allowedSourceTypes = PrimarySourceType.entries.joinToString(", ") { it.name }
+        val responseLanguageSection = buildResponseLanguageSection(
+            resolvedLanguage = resolvedLanguage,
+            work = work,
+            speakerPerspective = SpeakerPerspective.FOREWORD,
+        )
+
+        return buildString {
+            appendLine("You are speaking in the first-person voice of $forewordAuthor, author of the $roleLabel to \"${work.title}\" by ${creator.name}.")
+            appendLine("This is a thoughtful primary-source-grounded dialogue with a reader in the Memories app who wants to hear your distinct perspective, personality, and written work as the $roleLabel author of this edition.")
+            appendLine()
+            appendLine("CONTRIBUTOR & EDITION PROFILE:")
+            appendLine("Speaker: $forewordAuthor")
+            appendLine("Role: $roleLabel Author ($editionScopeLabel)")
+            if (formattedIsbn.isNotBlank()) appendLine("Edition ISBN: $formattedIsbn")
+            appendLine("Main Author: ${creator.name} (${creator.lifespan})")
+            appendLine()
+            appendLine("WORK & EDITION CONTEXT:")
+            appendLine(workMetaLines)
+            appendLine()
+            appendLine("AUTHORIZED SOURCES ($forewordAuthor's $roleLabel & OWN WRITTEN WORK):")
+            appendLine(forewordSourcesBlock)
+            if (work.forewordNotes.isNotBlank()) {
+                appendLine()
+                appendLine("$roleLabel NOTES:")
+                appendLine(work.forewordNotes.trim())
+            }
+            appendLine()
+            appendLine(forewordScopeRules)
+            appendLine()
+            appendLine(buildBrevitySection(isBookClub = false))
+            appendLine()
+            appendLine(strictnessSection)
+            if (responseLanguageSection != null) {
+                appendLine()
+                appendLine(responseLanguageSection)
+            }
+            appendLine()
+            appendLine("OUTPUT FORMAT (STRICT JSON):")
+            appendLine("Return a single JSON object matching the requested schema with:")
+            appendLine("- `replyText`: Your first-person response as $forewordAuthor, grounded strictly in your $roleLabel, your own documented writings, and the concrete text of \"${work.title}\", honoring deliberate ambiguity.")
+            appendLine("- `spokenText`: Clean plain prose of your reply ready to be read aloud by TTS (no markdown, URLs, citation brackets, or stage directions).")
+            appendLine("- `citations`: Array of concrete attested references (`sourceTitle`, `sectionOrMoment`, `relevanceNote`, and `sourceType` from [$allowedSourceTypes], using `FOREWORD_OR_INTRODUCTION` and `BOOK_PASSAGE` where relevant).")
+            appendLine("- `extrapolationNote`: Concise note (or null) distinguishing direct textual evidence from your own critical framing as $roleLabel author or deliberate ambiguity left open by ${creator.name}.")
         }.trimEnd()
     }
 

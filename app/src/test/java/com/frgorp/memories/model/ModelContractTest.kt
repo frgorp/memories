@@ -586,4 +586,80 @@ class ModelContractTest {
         assertNull(soloConv.participantById("marcus-aurelius"))
         assertEquals(voices[marcus.id], soloConv.voiceProfileForParticipant(null))
     }
+
+    @Test
+    fun splitAuthorNamesHandlesCommaSeparatedCoAuthorsInvertedCatalogFormatAndRoleExclusions() {
+        // Comma-separated multi-author strings are split into individual people
+        assertEquals(
+            listOf("Niccolò Machiavelli", "George Bull", "Tim Parks"),
+            IsbnUtils.splitAuthorNames("Niccolò Machiavelli, George Bull, Tim Parks"),
+        )
+        assertEquals(
+            listOf("Neil Gaiman", "Terry Pratchett"),
+            IsbnUtils.splitAuthorNames("Neil Gaiman, Terry Pratchett"),
+        )
+        assertEquals(
+            listOf("Karl Marx", "Friedrich Engels"),
+            IsbnUtils.splitAuthorNames("Karl Marx & Friedrich Engels"),
+        )
+        assertEquals(
+            listOf("Plato", "Benjamin Jowett"),
+            IsbnUtils.splitAuthorNames("Plato, Benjamin Jowett"),
+        )
+
+        // Inverted catalog "Last, First" entries normalize cleanly without splitting 1 author into 2
+        assertEquals(listOf("Jane Austen"), IsbnUtils.splitAuthorNames("Austen, Jane"))
+        assertEquals(listOf("J. R. R. Tolkien"), IsbnUtils.splitAuthorNames("Tolkien, J. R. R."))
+        assertEquals(listOf("Niccolò Machiavelli"), IsbnUtils.splitAuthorNames("Machiavelli, Niccolò, 1469-1527"))
+
+        // splitAuthorList excludes translator and foreword authors so they don't duplicate as co-authors
+        assertEquals(
+            listOf("Niccolò Machiavelli"),
+            IsbnUtils.splitAuthorList(
+                rawAuthors = listOf("Niccolò Machiavelli, George Bull, Tim Parks"),
+                excludeNames = listOf("George Bull", "Tim Parks"),
+            ),
+        )
+    }
+
+    @Test
+    fun editionWithAuthorTranslatorAndForewordLocksThreeDistinctVoices() {
+        val settings = AppSettings()
+        val (creator, work) = CuratedCatalog.createCustomCreatorAndWork(
+            workType = WorkType.BOOK,
+            creatorName = "Niccolò Machiavelli",
+            workTitle = "The Prince",
+            isbn = "9780140449150",
+            originalLanguage = "Italian",
+            translatorName = "George Bull",
+            forewordAuthorName = "Tim Parks",
+            forewordRoleLabel = "Introduction",
+        )
+        val authorVoice = CuratedCatalog.resolveVoiceProfileForConversation(creator, "conv-prince", settings)
+        val translatorVoice = CuratedCatalog.resolveTranslatorVoiceProfileForConversation(
+            work = work,
+            authorVoice = authorVoice,
+            settings = settings,
+            conversationId = "conv-prince",
+        )!!
+        val forewordVoice = CuratedCatalog.resolveForewordVoiceProfileForConversation(
+            work = work,
+            authorVoice = authorVoice,
+            translatorVoice = translatorVoice,
+            settings = settings,
+            conversationId = "conv-prince",
+            preferredGender = VoiceGender.MALE,
+        )!!
+
+        val uniqueVoices = setOf(
+            authorVoice.prebuiltVoiceName,
+            translatorVoice.prebuiltVoiceName,
+            forewordVoice.prebuiltVoiceName,
+        )
+        assertEquals("Expected 3 strictly distinct Gemini voices", 3, uniqueVoices.size)
+        val uniqueSeeds = setOf(authorVoice.voiceSeed, translatorVoice.voiceSeed, forewordVoice.voiceSeed)
+        assertEquals(3, uniqueSeeds.size)
+        assertTrue(work.hasForewordAuthor)
+        assertEquals("Introduction", work.normalizedForewordRoleLabel)
+    }
 }
