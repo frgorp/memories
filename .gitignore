@@ -9,6 +9,7 @@
 /captures
 .externalNativeBuild
 .cxx
+.mcj-tools/
 # APK & build artifacts
 *.apk
 *.idsig

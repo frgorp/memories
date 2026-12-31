@@ -7,13 +7,7 @@ MCJ_DIR  ?= $(CURDIR)/.mcj
 
 # Resolve mcj binary: explicit MCJ > sibling ../mcj/build/mcj > ~/.local/bin/mcj > local checkout .mcj/build/mcj
 ifndef MCJ
-  ifneq ($(wildcard $(CURDIR)/../mcj/build/mcj),)
-    MCJ_BIN := $(CURDIR)/../mcj/build/mcj
-  else ifneq ($(wildcard $(HOME)/.local/bin/mcj),)
-    MCJ_BIN := $(HOME)/.local/bin/mcj
-  else
-    MCJ_BIN := $(MCJ_DIR)/build/mcj
-  endif
+  MCJ_BIN := $(MCJ_DIR)/build/mcj
 else
   MCJ_BIN := $(MCJ)
 endif
